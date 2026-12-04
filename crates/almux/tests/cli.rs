@@ -1,0 +1,106 @@
+use almux::{parse_args, render_table, Command, DEFAULT_PORT};
+use proxy::status::{LoginStatus, SessionStatus, StatusReport};
+
+fn args(items: &[&str]) -> Vec<String> {
+    items.iter().map(|s| s.to_string()).collect()
+}
+
+#[test]
+fn serve_takes_an_optional_port() {
+    assert_eq!(
+        parse_args(&args(&["serve"])),
+        Ok(Command::Serve { port: DEFAULT_PORT })
+    );
+    assert_eq!(
+        parse_args(&args(&["serve", "--port", "9000"])),
+        Ok(Command::Serve { port: 9000 })
+    );
+    assert_eq!(
+        parse_args(&args(&["serve", "--port", "0"])),
+        Ok(Command::Serve { port: 0 })
+    );
+}
+
+#[test]
+fn status_takes_no_arguments() {
+    assert_eq!(parse_args(&args(&["status"])), Ok(Command::Status));
+    assert!(parse_args(&args(&["status", "extra"])).is_err());
+}
+
+#[test]
+fn bad_input_is_an_error_with_a_usage_text() {
+    for bad in [
+        &[][..],
+        &["nope"],
+        &["serve", "--port"],
+        &["serve", "--port", "abc"],
+        &["serve", "--port", "70000"],
+        &["serve", "--bogus"],
+    ] {
+        let err = parse_args(&args(bad)).unwrap_err();
+        assert!(err.to_lowercase().contains("usage"), "{bad:?}: {err}");
+    }
+}
+
+#[test]
+fn the_table_names_logins_states_utilization_and_sessions() {
+    let report = StatusReport {
+        logins: vec![
+            LoginStatus {
+                name: "personal".into(),
+                state: "resting".into(),
+                five_hour_utilization: Some(0.49),
+                seven_day_utilization: Some(0.12),
+                five_hour_reset: None,
+                seven_day_reset: None,
+                rest_until: Some(1_796_302_800.0),
+                session_count: 0,
+            },
+            LoginStatus {
+                name: "work".into(),
+                state: "healthy".into(),
+                five_hour_utilization: None,
+                seven_day_utilization: None,
+                five_hour_reset: None,
+                seven_day_reset: None,
+                rest_until: None,
+                session_count: 1,
+            },
+        ],
+        sessions: vec![SessionStatus {
+            id: "session-abc".into(),
+            login: "work".into(),
+            requests: 3,
+            input_tokens: 1234,
+            output_tokens: 567,
+            cache_read_tokens: 89,
+            last_seen: 1_796_299_100.0,
+        }],
+    };
+    let text = render_table(&report, 1_796_299_200.0);
+    for needle in [
+        "personal",
+        "resting",
+        "49%",
+        "12%",
+        "work",
+        "healthy",
+        "session-abc",
+        "1234",
+        "567",
+    ] {
+        assert!(text.contains(needle), "missing {needle:?} in:\n{text}");
+    }
+}
+
+#[test]
+fn status_without_a_running_server_fails_and_says_to_start_it() {
+    let home = tempfile::tempdir().unwrap();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_almux"))
+        .arg("status")
+        .env("ALMUX_HOME", home.path())
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("almux serve"));
+}

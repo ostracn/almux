@@ -1,0 +1,75 @@
+use pool::config::{almux_home, expand_dir, parse, LoginConfig, Mode};
+use std::path::{Path, PathBuf};
+
+#[test]
+fn empty_config_is_fallback_with_thirty_minute_cooldown_and_no_logins() {
+    let config = parse("").unwrap();
+    assert_eq!(config.mode, Mode::Fallback);
+    assert_eq!(config.cooldown_minutes, 30.0);
+    assert!(config.logins.is_empty());
+}
+
+#[test]
+fn logins_keep_file_order_and_mode_is_read() {
+    let text = r#"
+mode = "headroom"
+cooldown_minutes = 45
+
+[[login]]
+name = "personal"
+dir = "~/.claude"
+
+[[login]]
+name = "work"
+dir = "/srv/claude-work"
+"#;
+    let config = parse(text).unwrap();
+    assert_eq!(config.mode, Mode::Headroom);
+    assert_eq!(config.cooldown_minutes, 45.0);
+    assert_eq!(
+        config.logins,
+        vec![
+            LoginConfig {
+                name: "personal".into(),
+                dir: "~/.claude".into()
+            },
+            LoginConfig {
+                name: "work".into(),
+                dir: "/srv/claude-work".into()
+            },
+        ]
+    );
+}
+
+#[test]
+fn unknown_mode_is_an_error() {
+    assert!(parse("mode = \"turbo\"").is_err());
+}
+
+#[test]
+fn duplicate_login_names_are_an_error() {
+    let text = "[[login]]\nname = \"a\"\ndir = \"/x\"\n[[login]]\nname = \"a\"\ndir = \"/y\"\n";
+    assert!(parse(text).is_err());
+}
+
+#[test]
+fn malformed_toml_is_an_error() {
+    assert!(parse("mode = ").is_err());
+}
+
+#[test]
+fn almux_home_prefers_the_env_value_and_defaults_under_the_user_home() {
+    let user = Path::new("/home/me");
+    assert_eq!(almux_home(Some("/tmp/x"), user), PathBuf::from("/tmp/x"));
+    assert_eq!(almux_home(None, user), user.join(".almux"));
+    assert_eq!(almux_home(Some(""), user), user.join(".almux"));
+}
+
+#[test]
+fn expand_dir_replaces_a_leading_tilde_only() {
+    let user = Path::new("/home/me");
+    assert_eq!(expand_dir("~/.claude", user), user.join(".claude"));
+    assert_eq!(expand_dir("~", user), user.to_path_buf());
+    assert_eq!(expand_dir("/abs/dir", user), PathBuf::from("/abs/dir"));
+    assert_eq!(expand_dir("a/~/b", user), PathBuf::from("a/~/b"));
+}
