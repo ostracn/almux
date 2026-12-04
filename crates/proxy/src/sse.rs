@@ -120,8 +120,14 @@ impl Decoder {
     fn into_parser(self) -> Parser {
         match self {
             Decoder::Plain(p) | Decoder::Failed(p) => p,
-            Decoder::Gzip(d) => d.finish().unwrap_or_else(|_| Parser::new()),
-            Decoder::Deflate(d) => d.finish().unwrap_or_else(|_| Parser::new()),
+            Decoder::Gzip(mut d) => {
+                let _ = d.try_finish();
+                std::mem::replace(d.get_mut(), Parser::new())
+            }
+            Decoder::Deflate(mut d) => {
+                let _ = d.try_finish();
+                std::mem::replace(d.get_mut(), Parser::new())
+            }
             Decoder::Brotli(d) => (*d).into_inner().unwrap_or_else(|p| p),
         }
     }

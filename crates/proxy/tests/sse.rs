@@ -1,5 +1,8 @@
-use proxy::sse::tokens_from_sse;
+use flate2::write::{GzEncoder, ZlibEncoder};
+use flate2::Compression;
+use proxy::sse::{tokens_from_sse, UsageScanner};
 use state::Tokens;
+use std::io::Write;
 
 const STREAM: &str = concat!(
     "event: message_start\n",
@@ -44,4 +47,29 @@ fn garbage_and_empty_bodies_give_zero() {
         tokens_from_sse(b"data: {not json\n\n\xff\xfe"),
         Tokens::default()
     );
+}
+
+const START_EVENT: &str = "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":7,\"output_tokens\":1}}}\n\n";
+
+fn scan_truncated(encoding: &str, mut compressed: Vec<u8>, trailer_bytes: usize) -> Tokens {
+    compressed.truncate(compressed.len() - trailer_bytes);
+    let mut scanner = UsageScanner::new(Some(encoding));
+    scanner.feed(&compressed);
+    scanner.finish()
+}
+
+#[test]
+fn truncated_gzip_keeps_counted_tokens() {
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+    encoder.write_all(START_EVENT.as_bytes()).unwrap();
+    let tokens = scan_truncated("gzip", encoder.finish().unwrap(), 8);
+    assert_eq!(tokens.input, 7);
+}
+
+#[test]
+fn truncated_deflate_keeps_counted_tokens() {
+    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
+    encoder.write_all(START_EVENT.as_bytes()).unwrap();
+    let tokens = scan_truncated("deflate", encoder.finish().unwrap(), 4);
+    assert_eq!(tokens.input, 7);
 }
