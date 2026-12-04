@@ -33,14 +33,42 @@ impl fmt::Display for ConfigError {
 
 impl std::error::Error for ConfigError {}
 
-pub fn parse(_text: &str) -> Result<Config, ConfigError> {
-    todo!("parse config.toml: mode, cooldown_minutes, [[login]]")
+#[derive(serde::Deserialize)]
+struct Raw {
+    #[serde(default)]
+    mode: Mode,
+    cooldown_minutes: Option<f64>,
+    #[serde(default, rename = "login")]
+    logins: Vec<LoginConfig>,
 }
 
-pub fn almux_home(_env_value: Option<&str>, _user_home: &Path) -> PathBuf {
-    todo!("ALMUX_HOME if set and non-empty, else <user_home>/.almux")
+pub fn parse(text: &str) -> Result<Config, ConfigError> {
+    let raw: Raw = toml::from_str(text).map_err(|e| ConfigError(e.to_string()))?;
+    for (i, login) in raw.logins.iter().enumerate() {
+        if raw.logins[..i].iter().any(|other| other.name == login.name) {
+            return Err(ConfigError(format!("duplicate login name '{}'", login.name)));
+        }
+    }
+    Ok(Config {
+        mode: raw.mode,
+        cooldown_minutes: raw.cooldown_minutes.unwrap_or(30.0),
+        logins: raw.logins,
+    })
 }
 
-pub fn expand_dir(_dir: &str, _user_home: &Path) -> PathBuf {
-    todo!("expand a leading ~ to user_home")
+pub fn almux_home(env_value: Option<&str>, user_home: &Path) -> PathBuf {
+    match env_value {
+        Some(value) if !value.is_empty() => PathBuf::from(value),
+        _ => user_home.join(".almux"),
+    }
+}
+
+pub fn expand_dir(dir: &str, user_home: &Path) -> PathBuf {
+    if dir == "~" {
+        return user_home.to_path_buf();
+    }
+    match dir.strip_prefix("~/") {
+        Some(rest) => user_home.join(rest),
+        None => PathBuf::from(dir),
+    }
 }

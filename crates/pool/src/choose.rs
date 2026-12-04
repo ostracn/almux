@@ -15,16 +15,45 @@ pub struct LoginState {
     pub seven_day: Option<Window>,
 }
 
-pub fn worst_utilization(_login: &LoginState, _now: f64) -> f64 {
-    todo!("max of both windows; a window whose reset has passed counts 0; no data counts 0")
+fn window_utilization(window: &Option<Window>, now: f64) -> f64 {
+    match window {
+        Some(w) if !w.reset.is_some_and(|r| r <= now) => w.utilization,
+        _ => 0.0,
+    }
+}
+
+pub fn worst_utilization(login: &LoginState, now: f64) -> f64 {
+    window_utilization(&login.five_hour, now).max(window_utilization(&login.seven_day, now))
+}
+
+fn available(login: &LoginState, now: f64) -> bool {
+    !login.expired && login.rest_until.is_none_or(|r| r <= now)
 }
 
 pub fn choose(
-    _mode: Mode,
-    _logins: &[LoginState],
-    _sticky: Option<&str>,
-    _now: f64,
-    _exclude: &[&str],
+    mode: Mode,
+    logins: &[LoginState],
+    sticky: Option<&str>,
+    now: f64,
+    exclude: &[&str],
 ) -> Option<String> {
-    todo!("fallback: first available; headroom: sticky if still available else lowest worst utilization")
+    let usable: Vec<&LoginState> = logins
+        .iter()
+        .filter(|l| available(l, now) && !exclude.contains(&l.name.as_str()))
+        .collect();
+    match mode {
+        Mode::Fallback => usable.first().map(|l| l.name.clone()),
+        Mode::Headroom => {
+            if let Some(kept) = usable.iter().find(|l| Some(l.name.as_str()) == sticky) {
+                if worst_utilization(kept, now) < 1.0 {
+                    return Some(kept.name.clone());
+                }
+            }
+            usable
+                .iter()
+                .filter(|l| worst_utilization(l, now) < 1.0)
+                .min_by(|a, b| worst_utilization(a, now).total_cmp(&worst_utilization(b, now)))
+                .map(|l| l.name.clone())
+        }
+    }
 }
