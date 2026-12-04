@@ -395,10 +395,16 @@ async fn when_every_login_is_limited_the_last_429_goes_to_the_client_after_exact
 async fn when_every_login_is_resting_the_request_still_goes_out_and_the_real_429_returns() {
     let reset = now_secs() + 3600.0;
     let rig = Rig::new(move |_| limit_reply(reset)).await;
-    let first = timeout(WAIT, rig.post(b"{}").send()).await.unwrap().unwrap();
+    let first = timeout(WAIT, rig.post(b"{}").send())
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(first.status(), 429);
     let before = rig.seen().len();
-    let again = timeout(WAIT, rig.post(b"{}").send()).await.unwrap().unwrap();
+    let again = timeout(WAIT, rig.post(b"{}").send())
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(again.status(), 429, "no invented 503");
     let seen = rig.seen();
     assert_eq!(seen.len(), before + 1);
@@ -416,7 +422,10 @@ async fn a_failed_retry_on_the_next_login_returns_the_original_429() {
         }
     })
     .await;
-    let resp = timeout(WAIT, rig.post(b"{}").send()).await.unwrap().unwrap();
+    let resp = timeout(WAIT, rig.post(b"{}").send())
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(resp.status(), 429);
     assert!(String::from_utf8_lossy(&resp.bytes().await.unwrap()).contains("usage limit"));
     assert_eq!(rig.seen().len(), 2);
