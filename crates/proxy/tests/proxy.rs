@@ -638,6 +638,7 @@ const TOKEN_FRESH: &str = "sk-ant-oat01-FRESH";
 struct CountingRunner {
     calls: std::sync::atomic::AtomicUsize,
     fresh: bool,
+    removed: std::sync::Mutex<Vec<String>>,
 }
 
 impl CountingRunner {
@@ -645,6 +646,7 @@ impl CountingRunner {
         Arc::new(CountingRunner {
             calls: std::sync::atomic::AtomicUsize::new(0),
             fresh,
+            removed: std::sync::Mutex::new(Vec::new()),
         })
     }
 
@@ -656,6 +658,10 @@ impl CountingRunner {
 impl creds::Runner for CountingRunner {
     fn run(&self, spec: &creds::CommandSpec) -> std::io::Result<()> {
         self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.removed
+            .lock()
+            .unwrap()
+            .extend(spec.env_remove.iter().cloned());
         std::thread::sleep(Duration::from_millis(200));
         if self.fresh {
             let dir = &spec
@@ -692,6 +698,24 @@ async fn an_expired_login_is_refreshed_and_then_used() {
         [format!("Bearer {TOKEN_FRESH}")]
     );
     assert_eq!(runner.calls(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refresh_child_loses_almnc_and_almux_variables_from_the_server_env() {
+    // A unique name no other test reads; set before the server spawns the refresh.
+    std::env::set_var("ALMNC_SCRUB_PROBE", "1");
+    let runner = CountingRunner::new(true);
+    let rig = Rig::custom(ok_reply, runner.clone(), expire_a).await;
+    let resp = timeout(WAIT, rig.post(b"{}").send())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(resp.status(), 200);
+    let removed = runner.removed.lock().unwrap().clone();
+    assert!(
+        removed.iter().any(|n| n == "ALMNC_SCRUB_PROBE"),
+        "{removed:?}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

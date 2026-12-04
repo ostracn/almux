@@ -187,8 +187,13 @@ async fn fresh_authorization(app: &Arc<App>, name: &str, dir: PathBuf) -> Option
         return None;
     }
     let runner = app.runner.clone();
+    // Pass the real environment so refresh children lose every ALMNC_/ALMUX_ variable,
+    // not just the fixed routing names; otherwise a child can route back into this proxy.
+    let env_names: Vec<String> = std::env::vars_os()
+        .map(|(k, _)| k.to_string_lossy().into_owned())
+        .collect();
     let fresh = tokio::task::spawn_blocking(move || {
-        creds::refresh::ensure_fresh(&dir, runner.as_ref(), (now() * 1000.0) as i64, &[])
+        creds::refresh::ensure_fresh(&dir, runner.as_ref(), (now() * 1000.0) as i64, &env_names)
     })
     .await;
     let mut failed = app.refresh_failed_until.lock().unwrap();
