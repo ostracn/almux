@@ -1,4 +1,34 @@
 use state::Tokens;
+use std::io::Read;
+
+pub fn decode(encoding: Option<&str>, body: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let decoded = match encoding.map(|e| e.trim().to_ascii_lowercase()).as_deref() {
+        Some("gzip") | Some("x-gzip") => flate2::read::GzDecoder::new(body).read_to_end(&mut out),
+        Some("deflate") => flate2::read::ZlibDecoder::new(body).read_to_end(&mut out),
+        Some("br") => brotli::Decompressor::new(body, 4096).read_to_end(&mut out),
+        _ => return body.to_vec(),
+    };
+    if decoded.is_err() && out.is_empty() {
+        return body.to_vec();
+    }
+    out
+}
+
+pub fn tokens_from_body(encoding: Option<&str>, body: &[u8]) -> Tokens {
+    let plain = decode(encoding, body);
+    if plain.trim_ascii_start().first() == Some(&b'{') {
+        if let Ok(value) = serde_json::from_slice::<serde_json::Value>(&plain) {
+            let usage = &value["usage"];
+            return Tokens {
+                input: usage["input_tokens"].as_u64().unwrap_or(0),
+                output: usage["output_tokens"].as_u64().unwrap_or(0),
+                cache_read: usage["cache_read_input_tokens"].as_u64().unwrap_or(0),
+            };
+        }
+    }
+    tokens_from_sse(&plain)
+}
 
 pub fn tokens_from_sse(body: &[u8]) -> Tokens {
     let mut tokens = Tokens::default();

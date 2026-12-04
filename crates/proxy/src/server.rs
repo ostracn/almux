@@ -1,4 +1,4 @@
-use crate::sse::tokens_from_sse;
+use crate::sse::tokens_from_body;
 use crate::status::{LoginStatus, SessionStatus, StatusReport};
 use axum::{
     body::Body,
@@ -209,6 +209,7 @@ async fn handle(
         }
         return (builder.body(Body::from(bytes)).unwrap(), limited);
     }
+    let encoding = header_str(resp.headers(), "content-encoding");
     let (tx, rx) = tokio::sync::mpsc::channel::<Result<Bytes, std::io::Error>>(16);
     let app = app.clone();
     let (login, session) = (login.to_string(), session.to_string());
@@ -232,9 +233,12 @@ async fn handle(
         }
         drop(tx);
         if !session.is_empty() {
-            let _ = app
-                .store
-                .record_request(&session, &login, tokens_from_sse(&copy), now());
+            let _ = app.store.record_request(
+                &session,
+                &login,
+                tokens_from_body(encoding.as_deref(), &copy),
+                now(),
+            );
         }
     });
     let body = Body::from_stream(tokio_stream_from(rx));

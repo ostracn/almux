@@ -498,3 +498,125 @@ async fn each_start_gets_its_own_64_hex_char_key() {
     }
     assert_ne!(first.running.key, second.running.key);
 }
+
+fn gzip(data: &[u8]) -> Vec<u8> {
+    use std::io::Write;
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    encoder.write_all(data).unwrap();
+    encoder.finish().unwrap()
+}
+
+fn brotli_compress(data: &[u8]) -> Vec<u8> {
+    use std::io::Write;
+    let mut out = Vec::new();
+    {
+        let mut writer = brotli::CompressorWriter::new(&mut out, 4096, 5, 22);
+        writer.write_all(data).unwrap();
+    }
+    out
+}
+
+async fn assert_recorded(rig: &Rig, login: &str, tokens: (u64, u64, u64)) {
+    let report = rig.status_with_a_session().await;
+    let session = &report.sessions[0];
+    assert_eq!(session.login, login);
+    assert_eq!(
+        (
+            session.input_tokens,
+            session.output_tokens,
+            session.cache_read_tokens
+        ),
+        tokens
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn tokens_are_counted_on_a_gzip_stream_and_the_client_gets_the_compressed_bytes() {
+    let compressed = gzip(SSE.as_bytes());
+    let sent = compressed.clone();
+    let rig = Rig::new(move |_| {
+        Reply::whole(
+            200,
+            &[
+                ("content-type", "text/event-stream"),
+                ("content-encoding", "gzip"),
+            ],
+            &sent,
+        )
+    })
+    .await;
+    let resp = timeout(WAIT, rig.post(b"{}").send())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(resp.headers()["content-encoding"], "gzip");
+    assert_eq!(resp.bytes().await.unwrap().as_ref(), compressed.as_slice());
+    assert_recorded(&rig, "a", (12, 5, 0)).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn tokens_are_counted_on_a_brotli_stream_and_the_client_gets_the_compressed_bytes() {
+    let compressed = brotli_compress(SSE.as_bytes());
+    let sent = compressed.clone();
+    let rig = Rig::new(move |_| {
+        Reply::whole(
+            200,
+            &[
+                ("content-type", "text/event-stream"),
+                ("content-encoding", "br"),
+            ],
+            &sent,
+        )
+    })
+    .await;
+    let resp = timeout(WAIT, rig.post(b"{}").send())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(resp.headers()["content-encoding"], "br");
+    assert_eq!(resp.bytes().await.unwrap().as_ref(), compressed.as_slice());
+    assert_recorded(&rig, "a", (12, 5, 0)).await;
+}
+
+const JSON_REPLY: &str = r#"{"type":"message","content":[],"usage":{"input_tokens":9,"cache_read_input_tokens":3,"output_tokens":4}}"#;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn tokens_are_counted_on_a_plain_json_reply() {
+    let rig = Rig::new(|_| {
+        Reply::whole(
+            200,
+            &[("content-type", "application/json")],
+            JSON_REPLY.as_bytes(),
+        )
+    })
+    .await;
+    let resp = timeout(WAIT, rig.post(b"{}").send())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(resp.bytes().await.unwrap().as_ref(), JSON_REPLY.as_bytes());
+    assert_recorded(&rig, "a", (9, 4, 3)).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn tokens_are_counted_on_the_login_that_answered_after_a_limit_retry() {
+    let reset = now_secs() + 3600.0;
+    let rig = Rig::new(move |seen| {
+        if bearer(seen).ends_with(TOKEN_A) {
+            limit_reply(reset)
+        } else {
+            Reply::whole(
+                200,
+                &[("content-type", "text/event-stream")],
+                SSE.as_bytes(),
+            )
+        }
+    })
+    .await;
+    let resp = timeout(WAIT, rig.post(b"{}").send())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(resp.bytes().await.unwrap().as_ref(), SSE.as_bytes());
+    assert_recorded(&rig, "b", (12, 5, 0)).await;
+}

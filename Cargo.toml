@@ -10,9 +10,11 @@ publish = false
 
 [workspace.dependencies]
 axum = "0.8"
+brotli = "7"
 bytes = "1"
 chrono = "0.4"
 chrono-tz = "0.10"
+flate2 = "1"
 futures-util = "0.3"
 getrandom = { version = "0.2", features = ["std"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream", "json"] }

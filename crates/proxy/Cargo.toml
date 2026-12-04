@@ -10,7 +10,9 @@ pool = { path = "../pool" }
 creds = { path = "../creds" }
 state = { path = "../state" }
 axum.workspace = true
+brotli.workspace = true
 bytes.workspace = true
+flate2.workspace = true
 futures-util.workspace = true
 getrandom.workspace = true
 reqwest.workspace = true
