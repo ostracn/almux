@@ -78,7 +78,11 @@ fn clock_at(s: &str, start: usize) -> Option<(u32, u32, usize)> {
     if b[j..].starts_with(b"at") && byte(b, j + 2).is_ascii_whitespace() {
         j = skip_ws(b, j + 2);
     }
-    let digits = b[j..].iter().take(2).take_while(|c| c.is_ascii_digit()).count();
+    let digits = b[j..]
+        .iter()
+        .take(2)
+        .take_while(|c| c.is_ascii_digit())
+        .count();
     if digits == 0 {
         return None;
     }
@@ -126,7 +130,10 @@ fn zone_after(s: &str, end: usize) -> Option<Tz> {
 }
 
 fn next_wall<Z: TimeZone>(zone: &Z, now: f64, hour: u32, minute: u32) -> Option<f64> {
-    let local = Utc.timestamp_opt(now as i64, 0).single()?.with_timezone(zone);
+    let local = Utc
+        .timestamp_opt(now as i64, 0)
+        .single()?
+        .with_timezone(zone);
     let mut day = local.date_naive();
     for _ in 0..2 {
         let wall = day.and_hms_opt(hour, minute, 0)?;

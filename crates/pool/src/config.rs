@@ -46,7 +46,10 @@ pub fn parse(text: &str) -> Result<Config, ConfigError> {
     let raw: Raw = toml::from_str(text).map_err(|e| ConfigError(e.to_string()))?;
     for (i, login) in raw.logins.iter().enumerate() {
         if raw.logins[..i].iter().any(|other| other.name == login.name) {
-            return Err(ConfigError(format!("duplicate login name '{}'", login.name)));
+            return Err(ConfigError(format!(
+                "duplicate login name '{}'",
+                login.name
+            )));
         }
     }
     Ok(Config {
@@ -67,7 +70,7 @@ pub fn expand_dir(dir: &str, user_home: &Path) -> PathBuf {
     if dir == "~" {
         return user_home.to_path_buf();
     }
-    match dir.strip_prefix("~/") {
+    match dir.strip_prefix("~/").or_else(|| dir.strip_prefix("~\\")) {
         Some(rest) => user_home.join(rest),
         None => PathBuf::from(dir),
     }

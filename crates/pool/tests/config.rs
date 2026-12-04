@@ -73,3 +73,9 @@ fn expand_dir_replaces_a_leading_tilde_only() {
     assert_eq!(expand_dir("/abs/dir", user), PathBuf::from("/abs/dir"));
     assert_eq!(expand_dir("a/~/b", user), PathBuf::from("a/~/b"));
 }
+
+#[test]
+fn expand_dir_also_expands_a_backslash_tilde() {
+    let user = Path::new("/home/me");
+    assert_eq!(expand_dir(r"~\.claude", user), user.join(".claude"));
+}

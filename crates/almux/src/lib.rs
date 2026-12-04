@@ -11,7 +11,12 @@ pub enum Command {
 }
 
 pub fn parse_args(args: &[String]) -> Result<Command, String> {
-    match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+    match args
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .as_slice()
+    {
         ["serve"] => Ok(Command::Serve { port: DEFAULT_PORT }),
         ["serve", "--port", port] => port
             .parse()

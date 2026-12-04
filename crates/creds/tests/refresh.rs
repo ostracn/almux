@@ -150,3 +150,27 @@ fn specs_point_claude_at_the_login_folder_and_strip_routing_env() {
         assert!(!spec.env_remove.iter().any(|n| n == "PATH" || n == "HOME"));
     }
 }
+
+#[test]
+fn specs_also_strip_every_almnc_and_almux_prefixed_name_case_insensitively() {
+    let dir = Path::new("/logins/work");
+    let names: Vec<String> = [
+        "PATH",
+        "ALMNC_PROXY",
+        "ALMUX_HOME",
+        "almux_extra",
+        "Almnc_x",
+    ]
+    .iter()
+    .map(|n| n.to_string())
+    .collect();
+    for spec in [auth_status_spec(dir, &names), haiku_spec(dir, &names)] {
+        for name in ["ALMNC_PROXY", "ALMUX_HOME", "almux_extra", "Almnc_x"] {
+            assert!(
+                spec.env_remove.iter().any(|n| n == name),
+                "{name} should be removed"
+            );
+        }
+        assert!(!spec.env_remove.iter().any(|n| n == "PATH"));
+    }
+}

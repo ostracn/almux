@@ -487,3 +487,14 @@ async fn status_needs_the_key_and_serve_json_holds_it() {
     assert_eq!(file["port"], rig.running.addr.port());
     assert!(rig.running.addr.ip().is_loopback());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn each_start_gets_its_own_64_hex_char_key() {
+    let first = Rig::new(|_| Reply::whole(200, &[], b"{}")).await;
+    let second = Rig::new(|_| Reply::whole(200, &[], b"{}")).await;
+    for key in [&first.running.key, &second.running.key] {
+        assert_eq!(key.len(), 64);
+        assert!(key.chars().all(|c| c.is_ascii_hexdigit()));
+    }
+    assert_ne!(first.running.key, second.running.key);
+}

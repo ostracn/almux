@@ -40,21 +40,39 @@ const ROUTING_ENV: [&str; 8] = [
     "ALMUX_HOME",
 ];
 
-fn claude_spec(dir: &Path, args: &[&str]) -> CommandSpec {
+fn is_scrubbed_prefix(name: &str) -> bool {
+    let upper = name.to_ascii_uppercase();
+    upper.starts_with("ALMNC_") || upper.starts_with("ALMUX_")
+}
+
+fn env_to_remove(env_names: &[String]) -> Vec<String> {
+    let mut names: Vec<String> = ROUTING_ENV.iter().map(|n| n.to_string()).collect();
+    for name in env_names {
+        if is_scrubbed_prefix(name) && !names.contains(name) {
+            names.push(name.clone());
+        }
+    }
+    names
+}
+
+fn claude_spec(dir: &Path, args: &[&str], env_names: &[String]) -> CommandSpec {
     CommandSpec {
         program: "claude".into(),
         args: args.iter().map(|a| a.to_string()).collect(),
-        env_set: vec![("CLAUDE_CONFIG_DIR".into(), dir.to_string_lossy().into_owned())],
-        env_remove: ROUTING_ENV.iter().map(|n| n.to_string()).collect(),
+        env_set: vec![(
+            "CLAUDE_CONFIG_DIR".into(),
+            dir.to_string_lossy().into_owned(),
+        )],
+        env_remove: env_to_remove(env_names),
     }
 }
 
-pub fn auth_status_spec(dir: &Path, _env_names: &[String]) -> CommandSpec {
-    claude_spec(dir, &["auth", "status", "--json"])
+pub fn auth_status_spec(dir: &Path, env_names: &[String]) -> CommandSpec {
+    claude_spec(dir, &["auth", "status", "--json"], env_names)
 }
 
-pub fn haiku_spec(dir: &Path, _env_names: &[String]) -> CommandSpec {
-    claude_spec(dir, &["-p", "ok", "--model", "haiku"])
+pub fn haiku_spec(dir: &Path, env_names: &[String]) -> CommandSpec {
+    claude_spec(dir, &["-p", "ok", "--model", "haiku"], env_names)
 }
 
 pub fn ensure_fresh(
@@ -64,10 +82,7 @@ pub fn ensure_fresh(
     env_names: &[String],
 ) -> Result<Credentials, CredsError> {
     let mut creds = read(dir)?;
-    for spec in [
-        auth_status_spec(dir, env_names),
-        haiku_spec(dir, env_names),
-    ] {
+    for spec in [auth_status_spec(dir, env_names), haiku_spec(dir, env_names)] {
         if creds.is_valid(now_ms) {
             return Ok(creds);
         }

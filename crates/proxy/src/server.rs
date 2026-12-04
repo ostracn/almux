@@ -1,6 +1,3 @@
-use pool::config::Config;
-use std::net::SocketAddr;
-use std::path::PathBuf;
 use crate::sse::tokens_from_sse;
 use crate::status::{LoginStatus, SessionStatus, StatusReport};
 use axum::{
@@ -14,9 +11,10 @@ use axum::{
 use bytes::Bytes;
 use futures_util::StreamExt;
 use pool::choose::{choose, LoginState, Window};
+use pool::config::Config;
 use state::Store;
-use std::collections::hash_map::RandomState;
-use std::hash::{BuildHasher, Hasher};
+use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -54,14 +52,12 @@ fn now() -> f64 {
         .as_secs_f64()
 }
 
-fn random_key() -> String {
-    (0..4)
-        .map(|_| {
-            let mut h = RandomState::new().build_hasher();
-            h.write_u128(SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos());
-            format!("{:016x}", h.finish())
-        })
-        .collect()
+const KEY_BYTES: usize = 32;
+
+fn random_key() -> std::io::Result<String> {
+    let mut bytes = [0u8; KEY_BYTES];
+    getrandom::getrandom(&mut bytes).map_err(std::io::Error::other)?;
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
 fn login_dir(app: &App, dir: &str) -> PathBuf {
@@ -178,7 +174,12 @@ fn header_str(headers: &reqwest::header::HeaderMap, name: &str) -> Option<String
     headers.get(name)?.to_str().ok().map(|s| s.to_string())
 }
 
-async fn handle(app: &Arc<App>, login: &str, session: &str, resp: reqwest::Response) -> (Response, bool) {
+async fn handle(
+    app: &Arc<App>,
+    login: &str,
+    session: &str,
+    resp: reqwest::Response,
+) -> (Response, bool) {
     let usage: Vec<(String, String)> = resp
         .headers()
         .iter()
@@ -301,7 +302,12 @@ async fn status(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
             let rest_until = app.store.rest_until(&l.name).ok().flatten();
             LoginStatus {
                 name: l.name.clone(),
-                state: if rest_until.is_some_and(|r| r > at) { "resting" } else { "healthy" }.into(),
+                state: if rest_until.is_some_and(|r| r > at) {
+                    "resting"
+                } else {
+                    "healthy"
+                }
+                .into(),
                 five_hour_utilization: usage_value(&headers, "5h-utilization"),
                 seven_day_utilization: usage_value(&headers, "7d-utilization"),
                 five_hour_reset: usage_value(&headers, "5h-reset"),
@@ -330,7 +336,7 @@ pub async fn start(options: Options) -> std::io::Result<Running> {
     let store = Store::open(&options.home.join("almux.db")).map_err(std::io::Error::other)?;
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", options.port)).await?;
     let addr = listener.local_addr()?;
-    let key = random_key();
+    let key = random_key()?;
     std::fs::write(
         options.home.join("serve.json"),
         serde_json::json!({"port": addr.port(), "key": key}).to_string(),
@@ -342,7 +348,10 @@ pub async fn start(options: Options) -> std::io::Result<Running> {
         runner: options.runner,
         store,
         key: key.clone(),
-        client: reqwest::Client::builder().no_proxy().build().map_err(std::io::Error::other)?,
+        client: reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .map_err(std::io::Error::other)?,
     });
     let router = Router::new()
         .route("/v1/{*rest}", post(proxy_v1))

@@ -35,9 +35,8 @@ impl Store {
     pub fn open(path: &Path) -> Result<Store> {
         if let Some(parent) = path.parent() {
             if !parent.as_os_str().is_empty() {
-                std::fs::create_dir_all(parent).map_err(|e| {
-                    rusqlite::Error::ToSqlConversionFailure(Box::new(e))
-                })?;
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
             }
         }
         let conn = Connection::open(path)?;
@@ -96,10 +95,7 @@ impl Store {
     pub fn save_usage(&self, login: &str, headers: &[(String, String)], at: f64) -> Result<()> {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
-        tx.execute(
-            "DELETE FROM usage_headers WHERE login = ?1",
-            params![login],
-        )?;
+        tx.execute("DELETE FROM usage_headers WHERE login = ?1", params![login])?;
         for (idx, (name, value)) in headers.iter().enumerate() {
             tx.execute(
                 "INSERT INTO usage_headers (login, idx, name, value) VALUES (?1, ?2, ?3, ?4)",
@@ -126,9 +122,8 @@ impl Store {
         let Some(at) = at else {
             return Ok(None);
         };
-        let mut stmt = conn.prepare(
-            "SELECT name, value FROM usage_headers WHERE login = ?1 ORDER BY idx",
-        )?;
+        let mut stmt =
+            conn.prepare("SELECT name, value FROM usage_headers WHERE login = ?1 ORDER BY idx")?;
         let headers = stmt
             .query_map(params![login], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<Result<Vec<(String, String)>>>()?;

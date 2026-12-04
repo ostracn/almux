@@ -52,7 +52,8 @@ fn serve(port: u16) -> Result<(), String> {
 
 fn status() -> Result<(), String> {
     const NOT_RUNNING: &str = "almux is not running; start it with `almux serve`";
-    let text = std::fs::read_to_string(home().join("serve.json")).map_err(|_| NOT_RUNNING.to_string())?;
+    let text =
+        std::fs::read_to_string(home().join("serve.json")).map_err(|_| NOT_RUNNING.to_string())?;
     let info: serde_json::Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
     let port = info["port"].as_u64().ok_or("serve.json has no port")?;
     let key = info["key"].as_str().ok_or("serve.json has no key")?;
