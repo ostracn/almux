@@ -951,3 +951,36 @@ async fn a_full_window_with_no_reset_stops_excluding_the_login_after_the_cooldow
         [format!("Bearer {TOKEN_A}")]
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_login_without_a_credentials_file_shows_as_no_credentials_before_any_request() {
+    let rig = Rig::custom(ok_reply, Arc::new(NoRunner), |home, _| {
+        std::fs::remove_file(home.join("login-a").join(".credentials.json")).unwrap();
+    })
+    .await;
+    let report = rig.status().await;
+    assert_eq!(report.logins[0].state, "no credentials");
+    assert_eq!(report.logins[1].state, "healthy");
+}
+
+#[test]
+fn missing_logins_names_each_login_whose_credentials_file_is_absent() {
+    let home = tempfile::tempdir().unwrap();
+    write_login(&home.path().join("present"), TOKEN_A);
+    let login = |name: &str, dir: &str| LoginConfig {
+        name: name.into(),
+        dir: dir.into(),
+    };
+    let config = Config {
+        mode: Mode::Fallback,
+        cooldown_minutes: 30.0,
+        logins: vec![
+            login("ok", &home.path().join("present").to_string_lossy()),
+            login("gone", &home.path().join("absent").to_string_lossy()),
+        ],
+    };
+    let missing = proxy::server::missing_logins(&config, home.path());
+    assert_eq!(missing.len(), 1);
+    assert_eq!(missing[0].0, "gone");
+    assert_eq!(missing[0].1, home.path().join("absent"));
+}

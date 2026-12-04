@@ -35,6 +35,12 @@ fn serve(port: u16) -> Result<(), String> {
     let text = std::fs::read_to_string(&path)
         .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
     let config = pool::config::parse(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+    for (name, dir) in proxy::server::missing_logins(&config, &home) {
+        eprintln!(
+            "warning: login '{name}' has no credentials file in {}; run `claude auth login` with CLAUDE_CONFIG_DIR set to that folder",
+            dir.display()
+        );
+    }
     runtime()?.block_on(async {
         let running = proxy::start(proxy::Options {
             home,

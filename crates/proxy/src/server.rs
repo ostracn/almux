@@ -80,12 +80,29 @@ fn random_key() -> std::io::Result<String> {
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
-fn login_dir(app: &App, dir: &str) -> PathBuf {
+fn resolve_dir(dir: &str, fallback_home: &std::path::Path) -> PathBuf {
     let user_home = std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
         .map(PathBuf::from)
-        .unwrap_or_else(|| app.home.clone());
+        .unwrap_or_else(|| fallback_home.to_path_buf());
     pool::config::expand_dir(dir, &user_home)
+}
+
+fn login_dir(app: &App, dir: &str) -> PathBuf {
+    resolve_dir(dir, &app.home)
+}
+
+fn credentials_missing(dir: &std::path::Path) -> bool {
+    !dir.join(creds::credentials::FILE_NAME).exists()
+}
+
+pub fn missing_logins(config: &Config, fallback_home: &std::path::Path) -> Vec<(String, PathBuf)> {
+    config
+        .logins
+        .iter()
+        .map(|l| (l.name.clone(), resolve_dir(&l.dir, fallback_home)))
+        .filter(|(_, dir)| credentials_missing(dir))
+        .collect()
 }
 
 fn usage_value(headers: &[(String, String)], name: &str) -> Option<f64> {
@@ -377,7 +394,9 @@ async fn status(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
                 .map(|u| u.headers)
                 .unwrap_or_default();
             let rest_until = app.store.rest_until(&l.name).ok().flatten();
-            let state = if login_expired(&app, &l.name, &l.dir, at) {
+            let state = if credentials_missing(&login_dir(&app, &l.dir)) {
+                "no credentials"
+            } else if login_expired(&app, &l.name, &l.dir, at) {
                 "expired"
             } else if rest_until.is_some_and(|r| r > at) {
                 "resting"
