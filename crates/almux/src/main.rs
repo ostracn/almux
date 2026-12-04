@@ -1,0 +1,89 @@
+use almux::{parse_args, render_table, Command};
+use proxy::status::StatusReport;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+const UPSTREAM: &str = "https://api.anthropic.com";
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let result = parse_args(&args).and_then(|command| match command {
+        Command::Serve { port } => serve(port),
+        Command::Status => status(),
+    });
+    if let Err(message) = result {
+        eprintln!("{message}");
+        std::process::exit(1);
+    }
+}
+
+fn home() -> PathBuf {
+    let user_home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from)
+        .unwrap_or_default();
+    pool::config::almux_home(std::env::var("ALMUX_HOME").ok().as_deref(), &user_home)
+}
+
+fn runtime() -> Result<tokio::runtime::Runtime, String> {
+    tokio::runtime::Runtime::new().map_err(|e| e.to_string())
+}
+
+fn serve(port: u16) -> Result<(), String> {
+    let home = home();
+    let path = home.join("config.toml");
+    let text = std::fs::read_to_string(&path)
+        .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    let config = pool::config::parse(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+    for (name, dir) in proxy::server::missing_logins(&config, &home) {
+        eprintln!(
+            "warning: login '{name}' has no credentials file in {}; run `claude auth login` with CLAUDE_CONFIG_DIR set to that folder",
+            dir.display()
+        );
+    }
+    runtime()?.block_on(async {
+        let running = proxy::start(proxy::Options {
+            home,
+            config,
+            upstream: UPSTREAM.into(),
+            port,
+            runner: Arc::new(creds::SystemRunner::default()),
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+        println!("almux listening on {}", running.addr);
+        tokio::signal::ctrl_c().await.map_err(|e| e.to_string())
+    })
+}
+
+fn status() -> Result<(), String> {
+    const NOT_RUNNING: &str = "almux is not running; start it with `almux serve`";
+    let text =
+        std::fs::read_to_string(home().join("serve.json")).map_err(|_| NOT_RUNNING.to_string())?;
+    let info: serde_json::Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    let port = info["port"].as_u64().ok_or("serve.json has no port")?;
+    let key = info["key"].as_str().ok_or("serve.json has no key")?;
+    let report: StatusReport = runtime()?.block_on(async {
+        let response = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .map_err(|e| e.to_string())?
+            .get(format!("http://127.0.0.1:{port}/api/status"))
+            .header("x-almux-key", key)
+            .send()
+            .await
+            .map_err(|_| NOT_RUNNING.to_string())?;
+        response
+            .error_for_status()
+            .map_err(|e| e.to_string())?
+            .json()
+            .await
+            .map_err(|e| e.to_string())
+    })?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|e| e.to_string())?
+        .as_secs_f64();
+    print!("{}", render_table(&report, now));
+    Ok(())
+}

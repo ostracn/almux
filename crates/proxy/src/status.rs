@@ -1,0 +1,30 @@
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LoginStatus {
+    pub name: String,
+    pub state: String,
+    pub five_hour_utilization: Option<f64>,
+    pub seven_day_utilization: Option<f64>,
+    pub five_hour_reset: Option<f64>,
+    pub seven_day_reset: Option<f64>,
+    pub rest_until: Option<f64>,
+    pub session_count: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SessionStatus {
+    pub id: String,
+    pub login: String,
+    pub requests: u64,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub last_seen: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StatusReport {
+    pub logins: Vec<LoginStatus>,
+    pub sessions: Vec<SessionStatus>,
+}
