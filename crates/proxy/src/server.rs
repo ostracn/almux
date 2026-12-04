@@ -3,7 +3,7 @@ use crate::status::{LoginStatus, SessionStatus, StatusReport};
 use axum::{
     body::Body,
     extract::{Request, State},
-    http::{header, HeaderMap, StatusCode},
+    http::{header, HeaderMap, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
     routing::{get, post},
     Json, Router,
@@ -13,10 +13,12 @@ use futures_util::StreamExt;
 use pool::choose::{choose, LoginState, Window};
 use pool::config::Config;
 use state::Store;
+use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
+use subtle::ConstantTimeEq;
 
 pub struct Options {
     pub home: PathBuf,
@@ -33,7 +35,22 @@ pub struct Running {
 }
 
 const UNIFIED: &str = "anthropic-ratelimit-unified-";
-const HOP: [&str; 4] = ["host", "content-length", "connection", "transfer-encoding"];
+const HOP: [&str; 10] = [
+    "host",
+    "content-length",
+    "connection",
+    "transfer-encoding",
+    "keep-alive",
+    "te",
+    "trailer",
+    "upgrade",
+    "proxy-authorization",
+    "proxy-connection",
+];
+const CLIENT_KEY: &str = "x-api-key";
+const MAX_REQUEST_BYTES: usize = 32 * 1024 * 1024;
+const MAX_TEE_BYTES: usize = 8 * 1024 * 1024;
+const REFRESH_RETRY_SECS: f64 = 15.0 * 60.0;
 
 struct App {
     config: Config,
@@ -43,6 +60,9 @@ struct App {
     store: Store,
     key: String,
     client: reqwest::Client,
+    port: u16,
+    refresh_locks: HashMap<String, Arc<tokio::sync::Mutex<()>>>,
+    refresh_failed_until: Mutex<HashMap<String, f64>>,
 }
 
 fn now() -> f64 {
@@ -84,34 +104,48 @@ fn window(headers: &[(String, String)], tag: &str) -> Option<Window> {
     })
 }
 
+fn refresh_backed_off(app: &App, name: &str, at: f64) -> bool {
+    app.refresh_failed_until
+        .lock()
+        .unwrap()
+        .get(name)
+        .is_some_and(|until| *until > at)
+}
+
+fn login_expired(app: &App, name: &str, dir: &str, at: f64) -> bool {
+    credentials_invalid(&login_dir(app, dir), at) && refresh_backed_off(app, name, at)
+}
+
+fn credentials_invalid(dir: &std::path::Path, at: f64) -> bool {
+    creds::read(dir)
+        .map(|c| !c.is_valid((at * 1000.0) as i64))
+        .unwrap_or(true)
+}
+
 fn login_states(app: &App) -> Vec<LoginState> {
     let at = now();
     app.config
         .logins
         .iter()
         .map(|l| {
-            let headers = app
-                .store
-                .usage(&l.name)
-                .ok()
-                .flatten()
-                .map(|u| u.headers)
-                .unwrap_or_default();
-            let expired = creds::read(&login_dir(app, &l.dir))
-                .map(|c| !c.is_valid((at * 1000.0) as i64))
-                .unwrap_or(true);
+            let usage = app.store.usage(&l.name).ok().flatten();
+            let stale = usage
+                .as_ref()
+                .is_some_and(|u| u.at < at - app.config.cooldown_minutes * 60.0);
+            let headers = usage.map(|u| u.headers).unwrap_or_default();
+            let expired = login_expired(app, &l.name, &l.dir, at);
             LoginState {
                 name: l.name.clone(),
                 rest_until: app.store.rest_until(&l.name).ok().flatten(),
                 expired,
-                five_hour: window(&headers, "5h"),
-                seven_day: window(&headers, "7d"),
+                five_hour: window(&headers, "5h").filter(|w| !(stale && w.reset.is_none())),
+                seven_day: window(&headers, "7d").filter(|w| !(stale && w.reset.is_none())),
             }
         })
         .collect()
 }
 
-async fn pick(app: &Arc<App>, session: &str, exclude: &[&str]) -> Option<(String, String)> {
+async fn pick(app: &Arc<App>, session: &str, exclude: &[&str]) -> Option<(String, HeaderValue)> {
     let mut skip: Vec<String> = exclude.iter().map(|s| s.to_string()).collect();
     loop {
         let sticky = if session.is_empty() {
@@ -123,34 +157,56 @@ async fn pick(app: &Arc<App>, session: &str, exclude: &[&str]) -> Option<(String
         let excl: Vec<&str> = skip.iter().map(|s| s.as_str()).collect();
         let name = choose(app.config.mode, &states, sticky.as_deref(), now(), &excl)?;
         let dir = login_dir(app, &app.config.logins.iter().find(|l| l.name == name)?.dir);
-        let runner = app.runner.clone();
-        let fresh = tokio::task::spawn_blocking(move || {
-            creds::refresh::ensure_fresh(&dir, runner.as_ref(), (now() * 1000.0) as i64, &[])
-        })
-        .await;
-        match fresh {
-            Ok(Ok(c)) => return Some((name, c.access_token)),
-            _ => skip.push(name),
+        match fresh_authorization(app, &name, dir).await {
+            Some(auth) => return Some((name, auth)),
+            None => skip.push(name),
         }
     }
+}
+
+async fn fresh_authorization(app: &Arc<App>, name: &str, dir: PathBuf) -> Option<HeaderValue> {
+    let lock = app.refresh_locks.get(name)?.clone();
+    let _single_flight = lock.lock().await;
+    if refresh_backed_off(app, name, now()) && credentials_invalid(&dir, now()) {
+        return None;
+    }
+    let runner = app.runner.clone();
+    let fresh = tokio::task::spawn_blocking(move || {
+        creds::refresh::ensure_fresh(&dir, runner.as_ref(), (now() * 1000.0) as i64, &[])
+    })
+    .await;
+    let mut failed = app.refresh_failed_until.lock().unwrap();
+    let Ok(Ok(c)) = fresh else {
+        failed.insert(name.to_string(), now() + REFRESH_RETRY_SECS);
+        return None;
+    };
+    failed.remove(name);
+    let mut auth = HeaderValue::try_from(format!("Bearer {}", c.access_token)).ok()?;
+    auth.set_sensitive(true);
+    Some(auth)
+}
+
+fn is_local_request(headers: &HeaderMap, port: u16) -> bool {
+    if headers.contains_key(header::ORIGIN) {
+        return false;
+    }
+    let host = headers.get(header::HOST).and_then(|v| v.to_str().ok());
+    host.is_some_and(|h| h == format!("127.0.0.1:{port}") || h == format!("localhost:{port}"))
 }
 
 async fn send(
     app: &App,
     parts: &axum::http::request::Parts,
     body: &Bytes,
-    token: &str,
+    authorization: HeaderValue,
 ) -> Result<reqwest::Response, reqwest::Error> {
     let mut headers = HeaderMap::new();
     for (k, v) in &parts.headers {
-        if k != header::AUTHORIZATION && !HOP.contains(&k.as_str()) {
+        if k != header::AUTHORIZATION && k != CLIENT_KEY && !HOP.contains(&k.as_str()) {
             headers.append(k.clone(), v.clone());
         }
     }
-    headers.insert(
-        header::AUTHORIZATION,
-        format!("Bearer {token}").parse().unwrap(),
-    );
+    headers.insert(header::AUTHORIZATION, authorization);
     let pq = parts.uri.path_and_query().map(|p| p.as_str()).unwrap_or("");
     app.client
         .post(format!("{}{}", app.upstream, pq))
@@ -216,13 +272,18 @@ async fn handle(
     tokio::spawn(async move {
         let mut stream = resp.bytes_stream();
         let mut copy = Vec::new();
-        let mut open = true;
-        while let Some(chunk) = stream.next().await {
+        loop {
+            let chunk = tokio::select! {
+                _ = tx.closed() => break,
+                chunk = stream.next() => chunk,
+            };
+            let Some(chunk) = chunk else { break };
             match chunk {
                 Ok(b) => {
-                    copy.extend_from_slice(&b);
-                    if open && tx.send(Ok(b)).await.is_err() {
-                        open = false;
+                    let room = MAX_TEE_BYTES.saturating_sub(copy.len());
+                    copy.extend_from_slice(&b[..b.len().min(room)]);
+                    if tx.send(Ok(b)).await.is_err() {
+                        break;
                     }
                 }
                 Err(e) => {
@@ -251,10 +312,22 @@ fn tokio_stream_from(
     futures_util::stream::unfold(rx, |mut rx| async move { rx.recv().await.map(|i| (i, rx)) })
 }
 
+fn is_length_limit(err: &axum::Error) -> bool {
+    std::error::Error::source(err).is_some_and(|s| {
+        s.downcast_ref::<http_body_util::LengthLimitError>()
+            .is_some()
+    })
+}
+
 async fn proxy_v1(State(app): State<Arc<App>>, req: Request) -> Response {
     let (parts, body) = req.into_parts();
-    let Ok(body) = axum::body::to_bytes(body, usize::MAX).await else {
-        return StatusCode::BAD_REQUEST.into_response();
+    if !is_local_request(&parts.headers, app.port) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let body = match axum::body::to_bytes(body, MAX_REQUEST_BYTES).await {
+        Ok(body) => body,
+        Err(e) if is_length_limit(&e) => return StatusCode::PAYLOAD_TOO_LARGE.into_response(),
+        Err(_) => return StatusCode::BAD_REQUEST.into_response(),
     };
     let session = parts
         .headers
@@ -262,20 +335,20 @@ async fn proxy_v1(State(app): State<Arc<App>>, req: Request) -> Response {
         .and_then(|v| v.to_str().ok())
         .unwrap_or("")
         .to_string();
-    let Some((login, token)) = pick(&app, &session, &[]).await else {
+    let Some((login, auth)) = pick(&app, &session, &[]).await else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
-    let Ok(resp) = send(&app, &parts, &body, &token).await else {
+    let Ok(resp) = send(&app, &parts, &body, auth).await else {
         return StatusCode::BAD_GATEWAY.into_response();
     };
     let (first, limited) = handle(&app, &login, &session, resp).await;
     if !limited {
         return first;
     }
-    let Some((next, token)) = pick(&app, &session, &[login.as_str()]).await else {
+    let Some((next, auth)) = pick(&app, &session, &[login.as_str()]).await else {
         return first;
     };
-    match send(&app, &parts, &body, &token).await {
+    match send(&app, &parts, &body, auth).await {
         Ok(resp) => handle(&app, &next, &session, resp).await.0,
         Err(_) => first,
     }
@@ -285,7 +358,7 @@ async fn status(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
     let ok = headers
         .get("x-almux-key")
         .and_then(|v| v.to_str().ok())
-        .is_some_and(|k| k == app.key);
+        .is_some_and(|k| bool::from(k.as_bytes().ct_eq(app.key.as_bytes())));
     if !ok {
         return StatusCode::UNAUTHORIZED.into_response();
     }
@@ -304,14 +377,16 @@ async fn status(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
                 .map(|u| u.headers)
                 .unwrap_or_default();
             let rest_until = app.store.rest_until(&l.name).ok().flatten();
+            let state = if login_expired(&app, &l.name, &l.dir, at) {
+                "expired"
+            } else if rest_until.is_some_and(|r| r > at) {
+                "resting"
+            } else {
+                "healthy"
+            };
             LoginStatus {
                 name: l.name.clone(),
-                state: if rest_until.is_some_and(|r| r > at) {
-                    "resting"
-                } else {
-                    "healthy"
-                }
-                .into(),
+                state: state.into(),
                 five_hour_utilization: usage_value(&headers, "5h-utilization"),
                 seven_day_utilization: usage_value(&headers, "7d-utilization"),
                 five_hour_reset: usage_value(&headers, "5h-reset"),
@@ -336,15 +411,40 @@ async fn status(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
     Json(StatusReport { logins, sessions }).into_response()
 }
 
+#[cfg(unix)]
+fn write_private(path: &std::path::Path, text: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(path)?;
+    file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    file.write_all(text.as_bytes())
+}
+
+#[cfg(not(unix))]
+fn write_private(path: &std::path::Path, text: &str) -> std::io::Result<()> {
+    std::fs::write(path, text)
+}
+
 pub async fn start(options: Options) -> std::io::Result<Running> {
     let store = Store::open(&options.home.join("almux.db")).map_err(std::io::Error::other)?;
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", options.port)).await?;
     let addr = listener.local_addr()?;
     let key = random_key()?;
-    std::fs::write(
-        options.home.join("serve.json"),
-        serde_json::json!({"port": addr.port(), "key": key}).to_string(),
+    write_private(
+        &options.home.join("serve.json"),
+        &serde_json::json!({"port": addr.port(), "key": key}).to_string(),
     )?;
+    let refresh_locks = options
+        .config
+        .logins
+        .iter()
+        .map(|l| (l.name.clone(), Arc::default()))
+        .collect();
     let app = Arc::new(App {
         config: options.config,
         home: options.home,
@@ -352,6 +452,9 @@ pub async fn start(options: Options) -> std::io::Result<Running> {
         runner: options.runner,
         store,
         key: key.clone(),
+        port: addr.port(),
+        refresh_locks,
+        refresh_failed_until: Mutex::default(),
         client: reqwest::Client::builder()
             .no_proxy()
             .build()

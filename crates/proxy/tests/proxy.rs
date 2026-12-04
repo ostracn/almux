@@ -128,8 +128,11 @@ struct Rig {
 }
 
 fn write_login(dir: &Path, token: &str) {
+    write_login_expiring(dir, token, (now_secs() * 1000.0) as i64 + 3_600_000);
+}
+
+fn write_login_expiring(dir: &Path, token: &str, expires_ms: i64) {
     std::fs::create_dir_all(dir).unwrap();
-    let expires_ms = (now_secs() * 1000.0) as i64 + 3_600_000;
     let text = format!(
         r#"{{"claudeAiOauth":{{"accessToken":"{token}","refreshToken":"r","expiresAt":{expires_ms}}}}}"#
     );
@@ -138,6 +141,14 @@ fn write_login(dir: &Path, token: &str) {
 
 impl Rig {
     async fn new(responder: impl Fn(&Seen) -> Reply + Send + Sync + 'static) -> Rig {
+        Rig::custom(responder, Arc::new(NoRunner), |_, _| {}).await
+    }
+
+    async fn custom(
+        responder: impl Fn(&Seen) -> Reply + Send + Sync + 'static,
+        runner: Arc<dyn creds::Runner>,
+        prepare: impl FnOnce(&Path, &mut Config),
+    ) -> Rig {
         let upstream = Arc::new(Upstream {
             seen: Mutex::new(vec![]),
             responder: Box::new(responder),
@@ -157,17 +168,18 @@ impl Rig {
             name: name.into(),
             dir: dir.to_string_lossy().into_owned(),
         };
-        let config = Config {
+        let mut config = Config {
             mode: Mode::Fallback,
             cooldown_minutes: 30.0,
             logins: vec![login("a", &dir_a), login("b", &dir_b)],
         };
+        prepare(home.path(), &mut config);
         let options = Options {
             home: home.path().to_path_buf(),
             config,
             upstream: format!("http://{upstream_addr}"),
             port: 0,
-            runner: Arc::new(NoRunner),
+            runner,
         };
         let running = timeout(WAIT, start(options))
             .await
@@ -619,4 +631,323 @@ async fn tokens_are_counted_on_the_login_that_answered_after_a_limit_retry() {
         .unwrap();
     assert_eq!(resp.bytes().await.unwrap().as_ref(), SSE.as_bytes());
     assert_recorded(&rig, "b", (12, 5, 0)).await;
+}
+
+const TOKEN_FRESH: &str = "sk-ant-oat01-FRESH";
+
+struct CountingRunner {
+    calls: std::sync::atomic::AtomicUsize,
+    fresh: bool,
+}
+
+impl CountingRunner {
+    fn new(fresh: bool) -> Arc<CountingRunner> {
+        Arc::new(CountingRunner {
+            calls: std::sync::atomic::AtomicUsize::new(0),
+            fresh,
+        })
+    }
+
+    fn calls(&self) -> usize {
+        self.calls.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+impl creds::Runner for CountingRunner {
+    fn run(&self, spec: &creds::CommandSpec) -> std::io::Result<()> {
+        self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(200));
+        if self.fresh {
+            let dir = &spec
+                .env_set
+                .iter()
+                .find(|(k, _)| k == "CLAUDE_CONFIG_DIR")
+                .unwrap()
+                .1;
+            write_login(Path::new(dir), TOKEN_FRESH);
+        }
+        Ok(())
+    }
+}
+
+fn expire_a(home: &Path, _config: &mut Config) {
+    write_login_expiring(&home.join("login-a"), TOKEN_A, 1_000);
+}
+
+fn ok_reply(_: &Seen) -> Reply {
+    Reply::whole(200, &[], b"{}")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_expired_login_is_refreshed_and_then_used() {
+    let runner = CountingRunner::new(true);
+    let rig = Rig::custom(ok_reply, runner.clone(), expire_a).await;
+    let resp = timeout(WAIT, rig.post(b"{}").send())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(resp.status(), 200);
+    assert_eq!(
+        rig.seen()[0].header("authorization"),
+        [format!("Bearer {TOKEN_FRESH}")]
+    );
+    assert_eq!(runner.calls(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn concurrent_requests_share_one_refresh_of_an_expired_login() {
+    let runner = CountingRunner::new(true);
+    let rig = Rig::custom(ok_reply, runner.clone(), expire_a).await;
+    let sends = (0..8).map(|_| rig.post(b"{}").send());
+    for resp in futures_util::future::join_all(sends).await {
+        assert_eq!(resp.unwrap().status(), 200);
+    }
+    assert_eq!(runner.calls(), 1);
+    assert!(rig
+        .seen()
+        .iter()
+        .all(|s| bearer(s) == format!("Bearer {TOKEN_FRESH}")));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_refresh_is_remembered_and_the_login_shows_as_expired() {
+    let runner = CountingRunner::new(false);
+    let rig = Rig::custom(ok_reply, runner.clone(), expire_a).await;
+    for _ in 0..2 {
+        let resp = timeout(WAIT, rig.post(b"{}").send())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(resp.status(), 200);
+    }
+    assert!(rig
+        .seen()
+        .iter()
+        .all(|s| bearer(s) == format!("Bearer {TOKEN_B}")));
+    let after_first_failure = runner.calls();
+    assert!(after_first_failure > 0);
+    rig.post(b"{}").send().await.unwrap();
+    assert_eq!(runner.calls(), after_first_failure);
+    let report = rig.status().await;
+    assert_eq!(report.logins[0].state, "expired");
+    assert_eq!(report.logins[1].state, "healthy");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_token_that_is_not_a_valid_header_makes_the_login_unusable_without_a_panic() {
+    let rig = Rig::custom(ok_reply, Arc::new(NoRunner), |home, _| {
+        write_login(&home.join("login-a"), "bad\\ntoken");
+    })
+    .await;
+    let resp = timeout(WAIT, rig.post(b"{}").send())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(resp.status(), 200);
+    assert_eq!(
+        rig.seen()[0].header("authorization"),
+        [format!("Bearer {TOKEN_B}")]
+    );
+}
+
+async fn status_of_post(rig: &Rig, host: Option<&str>, origin: Option<&str>) -> u16 {
+    let mut req = rig.post(b"{}");
+    if let Some(host) = host {
+        req = req.header("host", host);
+    }
+    if let Some(origin) = origin {
+        req = req.header("origin", origin);
+    }
+    req.send().await.unwrap().status().as_u16()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn v1_rejects_a_foreign_host_or_any_origin_and_accepts_local_hosts() {
+    let rig = Rig::new(ok_reply).await;
+    let port = rig.running.addr.port();
+    assert_eq!(status_of_post(&rig, Some("evil.example"), None).await, 403);
+    assert_eq!(
+        status_of_post(&rig, Some(&format!("evil.example:{port}")), None).await,
+        403
+    );
+    assert_eq!(status_of_post(&rig, Some("127.0.0.1:1"), None).await, 403);
+    assert_eq!(
+        status_of_post(&rig, None, Some("http://evil.example")).await,
+        403
+    );
+    assert_eq!(rig.seen().len(), 0);
+    assert_eq!(status_of_post(&rig, None, None).await, 200);
+    assert_eq!(
+        status_of_post(&rig, Some(&format!("localhost:{port}")), None).await,
+        200
+    );
+    assert_eq!(
+        status_of_post(&rig, Some(&format!("127.0.0.1:{port}")), None).await,
+        200
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn serve_json_is_readable_by_its_owner_only() {
+    use std::os::unix::fs::PermissionsExt;
+    let rig = Rig::new(ok_reply).await;
+    let mode = std::fs::metadata(rig._home.path().join("serve.json"))
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o600);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn hop_by_hop_and_client_key_headers_are_not_forwarded_either_way() {
+    let rig =
+        Rig::new(|_| Reply::whole(200, &[("keep-alive", "timeout=5"), ("x-up", "1")], b"{}")).await;
+    let resp = rig
+        .post(b"{}")
+        .header("x-api-key", "client-secret")
+        .header("keep-alive", "timeout=9")
+        .header("proxy-authorization", "Basic abc")
+        .header("proxy-connection", "keep-alive")
+        .header("te", "trailers")
+        .header("trailer", "x-t")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.headers()["x-up"], "1");
+    assert!(resp.headers().get("keep-alive").is_none());
+    let seen = &rig.seen()[0];
+    for name in [
+        "x-api-key",
+        "keep-alive",
+        "proxy-authorization",
+        "proxy-connection",
+        "te",
+        "trailer",
+    ] {
+        assert!(seen.header(name).is_empty(), "{name} was forwarded");
+    }
+    assert_eq!(seen.header("x-custom"), ["hello"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_body_over_the_cap_is_refused_with_413() {
+    let rig = Rig::new(ok_reply).await;
+    let resp = rig
+        .post(&vec![b'x'; 32 * 1024 * 1024 + 1])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 413);
+    assert_eq!(rig.seen().len(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn token_counting_stops_copying_after_the_cap() {
+    let mut late = SSE.as_bytes().to_vec();
+    late.extend(std::iter::repeat_n(b' ', 9 * 1024 * 1024));
+    late.extend_from_slice(
+        b"\nevent: message_delta\ndata: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":999}}\n\n",
+    );
+    let total = late.len();
+    let rig =
+        Rig::new(move |_| Reply::whole(200, &[("content-type", "text/event-stream")], &late)).await;
+    let resp = rig.post(b"{}").send().await.unwrap();
+    assert_eq!(resp.bytes().await.unwrap().len(), total);
+    let report = rig.status_with_a_session().await;
+    assert_eq!(report.sessions[0].output_tokens, 5);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn upstream_is_released_when_the_client_disconnects() {
+    struct Guard(Arc<std::sync::atomic::AtomicBool>);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+    let released = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let guard_flag = released.clone();
+    let app = Router::new().fallback(move || {
+        let guard = Guard(guard_flag.clone());
+        async move {
+            let stream = futures_util::stream::unfold(guard, |guard| async move {
+                sleep(Duration::from_millis(20)).await;
+                Some((
+                    Ok::<Bytes, std::io::Error>(Bytes::from_static(b"data: {}\n\n")),
+                    guard,
+                ))
+            });
+            Response::new(Body::from_stream(stream))
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let upstream_addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path().join("login-a");
+    write_login(&dir, TOKEN_A);
+    let config = Config {
+        mode: Mode::Fallback,
+        cooldown_minutes: 30.0,
+        logins: vec![LoginConfig {
+            name: "a".into(),
+            dir: dir.to_string_lossy().into_owned(),
+        }],
+    };
+    let running = start(Options {
+        home: home.path().to_path_buf(),
+        config,
+        upstream: format!("http://{upstream_addr}"),
+        port: 0,
+        runner: Arc::new(NoRunner),
+    })
+    .await
+    .unwrap();
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let resp = client
+        .post(format!("http://{}/v1/messages", running.addr))
+        .body("{}")
+        .send()
+        .await
+        .unwrap();
+    let mut stream = resp.bytes_stream();
+    stream.next().await.unwrap().unwrap();
+    drop(stream);
+    for _ in 0..50 {
+        if released.load(std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
+        sleep(Duration::from_millis(100)).await;
+    }
+    panic!("upstream stream was still being drained after the client left");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_full_window_with_no_reset_stops_excluding_the_login_after_the_cooldown() {
+    let rig = Rig::custom(ok_reply, Arc::new(NoRunner), |home, config| {
+        config.mode = Mode::Headroom;
+        let store = state::Store::open(&home.join("almux.db")).unwrap();
+        let header =
+            |name: &str, v: &str| (format!("anthropic-ratelimit-unified-{name}"), v.to_string());
+        let stale = now_secs() - 31.0 * 60.0;
+        store
+            .save_usage("a", &[header("5h-utilization", "1.0")], stale)
+            .unwrap();
+        let reset = (now_secs() + 3600.0).to_string();
+        store
+            .save_usage(
+                "b",
+                &[header("5h-utilization", "0.5"), header("5h-reset", &reset)],
+                now_secs(),
+            )
+            .unwrap();
+    })
+    .await;
+    let resp = rig.post(b"{}").send().await.unwrap();
+    assert_eq!(resp.status(), 200);
+    assert_eq!(
+        rig.seen()[0].header("authorization"),
+        [format!("Bearer {TOKEN_A}")]
+    );
 }

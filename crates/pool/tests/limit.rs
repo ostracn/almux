@@ -129,3 +129,14 @@ fn result_is_clamped_between_one_minute_and_seven_days() {
         NOW + 7.0 * 86400.0
     );
 }
+
+#[test]
+fn a_clock_with_an_hour_outside_1_to_12_or_a_minute_over_59_falls_to_cooldown() {
+    for body in [
+        &b"resets 13pm (UTC)"[..],
+        b"resets 0:30am (UTC)",
+        b"resets 3:75pm (UTC)",
+    ] {
+        assert_eq!(reset_at(None, None, body, NOW, 30.0), NOW + 1800.0);
+    }
+}

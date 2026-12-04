@@ -3,6 +3,7 @@ use chrono_tz::Tz;
 
 const HEAD_BYTES: usize = 2000;
 const MIN_WAIT: f64 = 60.0;
+const MAX_MINUTE: u32 = 59;
 const MAX_WAIT: f64 = 7.0 * 86400.0;
 
 pub fn is_limit(status: u16, body: &[u8], unified_status: Option<&str>) -> bool {
@@ -87,6 +88,9 @@ fn clock_at(s: &str, start: usize) -> Option<(u32, u32, usize)> {
         return None;
     }
     let hour: u32 = s[j..j + digits].parse().ok()?;
+    if !(1..=12).contains(&hour) {
+        return None;
+    }
     j += digits;
     let mut minute = 0;
     if byte(b, j) == b':' {
@@ -94,6 +98,9 @@ fn clock_at(s: &str, start: usize) -> Option<(u32, u32, usize)> {
             return None;
         }
         minute = s[j + 1..j + 3].parse().ok()?;
+        if minute > MAX_MINUTE {
+            return None;
+        }
         j += 3;
     }
     j = skip_ws(b, j);
