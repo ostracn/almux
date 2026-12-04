@@ -1,0 +1,8 @@
+/target/
+.playwright-cli/
+serve.json
+*.db
+*.db-*
+config.toml
+.credentials.json
+.env
