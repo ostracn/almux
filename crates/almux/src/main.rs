@@ -47,7 +47,7 @@ fn serve(port: u16) -> Result<(), String> {
             config,
             upstream: UPSTREAM.into(),
             port,
-            runner: Arc::new(creds::SystemRunner),
+            runner: Arc::new(creds::SystemRunner::default()),
         })
         .await
         .map_err(|e| e.to_string())?;

@@ -1,5 +1,6 @@
 use crate::credentials::{read, Credentials, CredsError};
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommandSpec {
@@ -13,7 +14,20 @@ pub trait Runner: Send + Sync {
     fn run(&self, spec: &CommandSpec) -> std::io::Result<()>;
 }
 
-pub struct SystemRunner;
+pub const REFRESH_TIMEOUT: Duration = Duration::from_secs(60);
+const POLL_INTERVAL: Duration = Duration::from_millis(20);
+
+pub struct SystemRunner {
+    pub timeout: Duration,
+}
+
+impl Default for SystemRunner {
+    fn default() -> Self {
+        SystemRunner {
+            timeout: REFRESH_TIMEOUT,
+        }
+    }
+}
 
 impl Runner for SystemRunner {
     fn run(&self, spec: &CommandSpec) -> std::io::Result<()> {
@@ -21,11 +35,25 @@ impl Runner for SystemRunner {
         command
             .args(&spec.args)
             .envs(spec.env_set.iter().map(|(k, v)| (k, v)))
-            .stdin(std::process::Stdio::null());
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
         for name in &spec.env_remove {
             command.env_remove(name);
         }
-        command.output().map(|_| ())
+        let mut child = command.spawn()?;
+        let deadline = Instant::now() + self.timeout;
+        loop {
+            if child.try_wait()?.is_some() {
+                return Ok(());
+            }
+            if Instant::now() >= deadline {
+                child.kill()?;
+                child.wait()?;
+                return Err(std::io::ErrorKind::TimedOut.into());
+            }
+            std::thread::sleep(POLL_INTERVAL);
+        }
     }
 }
 

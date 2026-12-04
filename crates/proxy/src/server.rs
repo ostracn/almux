@@ -1,4 +1,4 @@
-use crate::sse::tokens_from_body;
+use crate::sse::UsageScanner;
 use crate::status::{LoginStatus, SessionStatus, StatusReport};
 use axum::{
     body::Body,
@@ -49,7 +49,6 @@ const HOP: [&str; 10] = [
 ];
 const CLIENT_KEY: &str = "x-api-key";
 const MAX_REQUEST_BYTES: usize = 32 * 1024 * 1024;
-const MAX_TEE_BYTES: usize = 8 * 1024 * 1024;
 const REFRESH_RETRY_SECS: f64 = 15.0 * 60.0;
 
 struct App {
@@ -288,7 +287,7 @@ async fn handle(
     let (login, session) = (login.to_string(), session.to_string());
     tokio::spawn(async move {
         let mut stream = resp.bytes_stream();
-        let mut copy = Vec::new();
+        let mut scanner = UsageScanner::new(encoding.as_deref());
         loop {
             let chunk = tokio::select! {
                 _ = tx.closed() => break,
@@ -297,8 +296,7 @@ async fn handle(
             let Some(chunk) = chunk else { break };
             match chunk {
                 Ok(b) => {
-                    let room = MAX_TEE_BYTES.saturating_sub(copy.len());
-                    copy.extend_from_slice(&b[..b.len().min(room)]);
+                    scanner.feed(&b);
                     if tx.send(Ok(b)).await.is_err() {
                         break;
                     }
@@ -310,13 +308,9 @@ async fn handle(
             }
         }
         drop(tx);
+        let tokens = scanner.finish();
         if !session.is_empty() {
-            let _ = app.store.record_request(
-                &session,
-                &login,
-                tokens_from_body(encoding.as_deref(), &copy),
-                now(),
-            );
+            let _ = app.store.record_request(&session, &login, tokens, now());
         }
     });
     let body = Body::from_stream(tokio_stream_from(rx));

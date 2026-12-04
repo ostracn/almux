@@ -174,3 +174,31 @@ fn specs_also_strip_every_almnc_and_almux_prefixed_name_case_insensitively() {
         assert!(!spec.env_remove.iter().any(|n| n == "PATH"));
     }
 }
+
+#[test]
+#[ignore]
+fn sleep_for_a_long_time() {
+    std::thread::sleep(std::time::Duration::from_secs(120));
+}
+
+#[test]
+fn system_runner_kills_a_child_that_outlives_its_timeout() {
+    let spec = CommandSpec {
+        program: std::env::current_exe()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned(),
+        args: ["--ignored", "--exact", "sleep_for_a_long_time"]
+            .map(String::from)
+            .to_vec(),
+        env_set: vec![],
+        env_remove: vec![],
+    };
+    let runner = creds::SystemRunner {
+        timeout: std::time::Duration::from_millis(300),
+    };
+    let started = std::time::Instant::now();
+    let err = runner.run(&spec).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
+    assert!(started.elapsed() < std::time::Duration::from_secs(20));
+}

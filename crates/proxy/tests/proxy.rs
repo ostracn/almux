@@ -843,7 +843,7 @@ async fn a_request_body_over_the_cap_is_refused_with_413() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn token_counting_stops_copying_after_the_cap() {
+async fn usage_after_an_oversized_line_is_still_counted() {
     let mut late = SSE.as_bytes().to_vec();
     late.extend(std::iter::repeat_n(b' ', 9 * 1024 * 1024));
     late.extend_from_slice(
@@ -855,7 +855,7 @@ async fn token_counting_stops_copying_after_the_cap() {
     let resp = rig.post(b"{}").send().await.unwrap();
     assert_eq!(resp.bytes().await.unwrap().len(), total);
     let report = rig.status_with_a_session().await;
-    assert_eq!(report.sessions[0].output_tokens, 5);
+    assert_eq!(report.sessions[0].output_tokens, 999);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -983,4 +983,100 @@ fn missing_logins_names_each_login_whose_credentials_file_is_absent() {
     assert_eq!(missing.len(), 1);
     assert_eq!(missing[0].0, "gone");
     assert_eq!(missing[0].1, home.path().join("absent"));
+}
+
+struct HungRunner {
+    calls: std::sync::atomic::AtomicUsize,
+}
+
+impl creds::Runner for HungRunner {
+    fn run(&self, _spec: &creds::CommandSpec) -> std::io::Result<()> {
+        self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(100));
+        Err(std::io::ErrorKind::TimedOut.into())
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refresh_that_times_out_fails_over_and_is_backed_off() {
+    let runner = Arc::new(HungRunner {
+        calls: std::sync::atomic::AtomicUsize::new(0),
+    });
+    let rig = Rig::custom(ok_reply, runner.clone(), expire_a).await;
+    for _ in 0..2 {
+        let resp = timeout(WAIT, rig.post(b"{}").send())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(resp.status(), 200);
+    }
+    assert!(rig
+        .seen()
+        .iter()
+        .all(|s| bearer(s) == format!("Bearer {TOKEN_B}")));
+    assert_eq!(runner.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert_eq!(rig.status().await.logins[0].state, "expired");
+}
+
+const BIG_STREAM_TEXT_BYTES: usize = 14 * 1024 * 1024;
+const PADDING_EVENT_TEXT_BYTES: usize = 4096;
+
+fn big_sse() -> Vec<u8> {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut state: u64 = 0x9E37_79B9_7F4A_7C15;
+    let mut out = Vec::new();
+    out.extend_from_slice(SSE.split("event: message_delta").next().unwrap().as_bytes());
+    for _ in 0..BIG_STREAM_TEXT_BYTES / PADDING_EVENT_TEXT_BYTES {
+        let text: String = (0..PADDING_EVENT_TEXT_BYTES)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                ALPHABET[(state >> 58) as usize] as char
+            })
+            .collect();
+        out.extend_from_slice(
+            format!("event: content_block_delta\ndata: {{\"type\":\"content_block_delta\",\"delta\":{{\"type\":\"text_delta\",\"text\":\"{text}\"}}}}\n\n").as_bytes(),
+        );
+    }
+    out.extend_from_slice(b"event: message_delta\ndata: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":77}}\n\n");
+    out
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn final_usage_survives_an_sse_reply_larger_than_8_mib() {
+    let body = big_sse();
+    let sent = body.clone();
+    let rig =
+        Rig::new(move |_| Reply::whole(200, &[("content-type", "text/event-stream")], &sent)).await;
+    let resp = timeout(Duration::from_secs(60), rig.post(b"{}").send())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(resp.bytes().await.unwrap().len(), body.len());
+    assert_recorded(&rig, "a", (12, 77, 0)).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn final_usage_survives_a_gzip_reply_whose_compressed_size_exceeds_8_mib() {
+    let compressed = gzip(&big_sse());
+    assert!(compressed.len() > 8 * 1024 * 1024);
+    let sent = compressed.clone();
+    let rig = Rig::new(move |_| {
+        Reply::whole(
+            200,
+            &[
+                ("content-type", "text/event-stream"),
+                ("content-encoding", "gzip"),
+            ],
+            &sent,
+        )
+    })
+    .await;
+    let resp = timeout(Duration::from_secs(60), rig.post(b"{}").send())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(resp.bytes().await.unwrap().len(), compressed.len());
+    assert_recorded(&rig, "a", (12, 77, 0)).await;
 }
