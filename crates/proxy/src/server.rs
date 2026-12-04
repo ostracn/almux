@@ -162,6 +162,17 @@ fn login_states(app: &App) -> Vec<LoginState> {
 }
 
 async fn pick(app: &Arc<App>, session: &str, exclude: &[&str]) -> Option<(String, HeaderValue)> {
+    pick_from(app, session, exclude, false).await
+}
+
+// Like almnc: when every login is resting, still send on the first usable one and let
+// the real reply (a 429) reach the client, instead of inventing a 503.
+async fn pick_from(
+    app: &Arc<App>,
+    session: &str,
+    exclude: &[&str],
+    ignore_rest: bool,
+) -> Option<(String, HeaderValue)> {
     let mut skip: Vec<String> = exclude.iter().map(|s| s.to_string()).collect();
     loop {
         let sticky = if session.is_empty() {
@@ -169,7 +180,10 @@ async fn pick(app: &Arc<App>, session: &str, exclude: &[&str]) -> Option<(String
         } else {
             app.store.session(session).ok().flatten().map(|r| r.login)
         };
-        let states = login_states(app);
+        let mut states = login_states(app);
+        if ignore_rest {
+            states.iter_mut().for_each(|l| l.rest_until = None);
+        }
         let excl: Vec<&str> = skip.iter().map(|s| s.as_str()).collect();
         let name = choose(app.config.mode, &states, sticky.as_deref(), now(), &excl)?;
         let dir = login_dir(app, &app.config.logins.iter().find(|l| l.name == name)?.dir);
@@ -351,7 +365,11 @@ async fn proxy_v1(State(app): State<Arc<App>>, req: Request) -> Response {
         .and_then(|v| v.to_str().ok())
         .unwrap_or("")
         .to_string();
-    let Some((login, auth)) = pick(&app, &session, &[]).await else {
+    let picked = match pick(&app, &session, &[]).await {
+        Some(p) => Some(p),
+        None => pick_from(&app, &session, &[], true).await,
+    };
+    let Some((login, auth)) = picked else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
     let Ok(resp) = send(&app, &parts, &body, auth).await else {
@@ -364,9 +382,14 @@ async fn proxy_v1(State(app): State<Arc<App>>, req: Request) -> Response {
     let Some((next, auth)) = pick(&app, &session, &[login.as_str()]).await else {
         return first;
     };
+    // Like almnc: the second login's reply replaces the first 429 only when it succeeded.
     match send(&app, &parts, &body, auth).await {
-        Ok(resp) => handle(&app, &next, &session, resp).await.0,
-        Err(_) => first,
+        Ok(resp) if resp.status().as_u16() < 400 => handle(&app, &next, &session, resp).await.0,
+        Ok(resp) if resp.status().as_u16() == 429 => {
+            handle(&app, &next, &session, resp).await; // marks the second login resting
+            first
+        }
+        _ => first,
     }
 }
 
