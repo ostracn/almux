@@ -20,6 +20,14 @@ pub struct SessionStatus {
     pub input_tokens: u64,
     pub output_tokens: u64,
     pub cache_read_tokens: u64,
+    #[serde(default)]
+    pub elapsed_ms: u64,
+    #[serde(default)]
+    pub cost_usd: Option<f64>,
+    #[serde(default)]
+    pub latest: Option<state::Call>,
+    #[serde(default)]
+    pub cache_write_tokens: u64,
     pub last_seen: f64,
 }
 

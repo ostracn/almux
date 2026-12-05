@@ -74,6 +74,10 @@ fn the_table_names_logins_states_utilization_and_sessions() {
             input_tokens: 1234,
             output_tokens: 567,
             cache_read_tokens: 89,
+            elapsed_ms: 0,
+            cost_usd: None,
+            latest: None,
+            cache_write_tokens: 0,
             last_seen: 1_796_299_100.0,
         }],
     };
