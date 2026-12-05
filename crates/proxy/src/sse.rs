@@ -133,18 +133,22 @@ impl Decoder {
         }
     }
 
-    fn into_parser(self) -> Parser {
+    fn into_parser(self) -> (Parser, bool) {
         match self {
-            Decoder::Plain(p) | Decoder::Failed(p) => p,
+            Decoder::Plain(p) => (p, true),
+            Decoder::Failed(p) => (p, false),
             Decoder::Gzip(mut d) => {
-                let _ = d.try_finish();
-                std::mem::replace(d.get_mut(), Parser::new())
+                let valid = d.try_finish().is_ok();
+                (std::mem::replace(d.get_mut(), Parser::new()), valid)
             }
             Decoder::Deflate(mut d) => {
-                let _ = d.try_finish();
-                std::mem::replace(d.get_mut(), Parser::new())
+                let valid = d.try_finish().is_ok();
+                (std::mem::replace(d.get_mut(), Parser::new()), valid)
             }
-            Decoder::Brotli(d) => (*d).into_inner().unwrap_or_else(|p| p),
+            Decoder::Brotli(d) => match (*d).into_inner() {
+                Ok(p) => (p, true),
+                Err(p) => (p, false),
+            },
         }
     }
 }
@@ -189,7 +193,11 @@ impl UsageScanner {
     }
     pub fn finish_usage(mut self) -> (Tokens, bool) {
         match self.decoder.take() {
-            Some(decoder) => decoder.into_parser().finish(),
+            Some(decoder) => {
+                let (parser, valid) = decoder.into_parser();
+                let (tokens, complete) = parser.finish();
+                (tokens, complete && valid)
+            }
             None => Default::default(),
         }
     }
@@ -206,7 +214,7 @@ fn feed_compressed(mut decoder: Decoder, chunk: &[u8]) -> Decoder {
         return decoder;
     }
     if decoder.parser().consumed > 0 {
-        return Decoder::Failed(decoder.into_parser());
+        return Decoder::Failed(decoder.into_parser().0);
     }
     let mut plain = Parser::new();
     plain.feed(chunk);
