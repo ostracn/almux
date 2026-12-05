@@ -11,3 +11,7 @@ For each session, status groups the five most recently active request IDs and li
 The next Messages request ending in a user turn receives the latest completed inference snapshot after the user content. A retry reuses that body. Send `x-almux-keepalive: 1` to identify maintenance calls and exclude them from inference feedback.
 
 Set `ALMUX_API_RATES` to a JSON object mapping exact model IDs to four USD prices per million tokens in this order: fresh input, output, cache reads, cache writes. Supply rates applicable to the request's pricing tier and cache duration. Complete calls with a matching entry display an API-equivalent estimate.
+
+## Claude mailbox
+
+Start a mailbox-enabled session with `almux mailbox run`. Use `/almux:inbox`, `/almux:reply`, and `/almux:focus` across panes. See the [mailbox guide](plugins/almux/README.md) for live delivery, profile selection, and restart recovery.

@@ -1,0 +1,6 @@
+{
+  "name": "almux",
+  "version": "0.1.0",
+  "description": "Shared mailbox for Claude sessions and their owner.",
+  "license": "MIT"
+}
