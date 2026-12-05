@@ -76,6 +76,11 @@ fn the_table_names_logins_states_utilization_and_sessions() {
             cache_read_tokens: 89,
             elapsed_ms: 0,
             cost_usd: None,
+            recent_attempts: serde_json::from_value(serde_json::json!([
+                {"request_id":"req-a","attempt":1,"login":"personal","http_status":429},
+                {"request_id":"req-a","attempt":2,"login":"work","http_status":200}
+            ]))
+            .unwrap(),
             latest: Some(Default::default()),
             cache_write_tokens: 0,
             last_seen: 1_796_299_100.0,
@@ -96,6 +101,7 @@ fn the_table_names_logins_states_utilization_and_sessions() {
         "work",
         "healthy",
         "session-abc",
+        "request req-a attempt 1: personal (HTTP 429)\n  request req-a attempt 2: work (HTTP 200)",
         "latest: input 3, output 4, cache read 8, write 2, context 13,",
         "1234",
         "567",

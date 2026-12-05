@@ -79,6 +79,16 @@ pub fn render_table(report: &StatusReport, now: f64) -> String {
                 if call.complete {"complete"} else {"partial"},if call.retry {" retry"} else {""},
                 if call.keepalive {" keepalive"} else {""},call.cost_usd.map(|c|format!(", API-equivalent ${c:.6}")).unwrap_or_default());
         }
+        for trace in &s.recent_attempts {
+            let outcome = trace
+                .http_status
+                .map(|code| format!("HTTP {code}"))
+                .unwrap_or_else(|| "transport error".into());
+            out += &format!(
+                "  request {} attempt {}: {} ({outcome})\n",
+                trace.request_id, trace.attempt, trace.login
+            );
+        }
     }
     out
 }

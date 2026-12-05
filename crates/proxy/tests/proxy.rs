@@ -1195,3 +1195,49 @@ async fn meter_feedback_survives_retry_and_partial_stream() {
     assert!(latest.retry);
     assert!(!latest.complete);
 }
+
+#[tokio::test]
+async fn overlapping_requests_in_one_session_keep_separate_retry_traces() {
+    let gate = Arc::new(Notify::new());
+    let held = gate.clone();
+    let rig = Rig::new(move |seen| {
+        if seen.body == b"held" {
+            return Reply {
+                status: 200,
+                headers: vec![],
+                chunks: vec![b"first".to_vec(), b"last".to_vec()],
+                gate: Some(held.clone()),
+            };
+        }
+        if bearer(seen) == format!("Bearer {TOKEN_A}") {
+            return limit_reply(now_secs() + 600.);
+        }
+        Reply::whole(200, &[], b"ok")
+    })
+    .await;
+    let mut response = rig.post(b"held").send().await.unwrap();
+    assert_eq!(response.chunk().await.unwrap().unwrap().as_ref(), b"first");
+    let other = rig.post(b"retry").send().await.unwrap();
+    assert_eq!(other.text().await.unwrap(), "ok");
+    gate.notify_one();
+    assert_eq!(response.bytes().await.unwrap().as_ref(), b"last");
+    let report = rig.status().await;
+    let session = &report.sessions[0];
+    assert_eq!(session.requests, 3);
+    let trace = &session.recent_attempts;
+    assert_eq!(trace.len(), 3);
+    assert_ne!(trace[0].request_id, trace[1].request_id);
+    assert_eq!(trace[1].request_id, trace[2].request_id);
+    let outcomes: Vec<_> = trace
+        .iter()
+        .map(|a| (a.attempt, a.login.as_str(), a.http_status))
+        .collect();
+    assert_eq!(
+        outcomes,
+        [
+            (1, "a", Some(200)),
+            (1, "a", Some(429)),
+            (2, "b", Some(200))
+        ]
+    );
+}
