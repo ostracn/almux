@@ -4,7 +4,7 @@ Shared Claude login pool and agent factory server. Work in progress.
 
 ### Per-call usage
 
-For requests carrying `x-claude-code-session-id`, `almux status` shows session totals and the latest upstream attempt. Context includes fresh input, cache reads and writes, and output for that attempt. Cached share divides session cache reads by all session input. Interrupted streams retain observed tokens and are marked partial.
+For requests carrying `x-claude-code-session-id`, `almux status` shows session totals and the latest upstream attempt. Context includes fresh input, cache reads, and cache writes for that attempt. Output is shown separately. Cached share divides session cache reads by all session input. Interrupted streams retain observed tokens and are marked partial.
 
 The next Messages request ending in a user turn receives the latest completed inference snapshot after the user content. A retry reuses that body. Send `x-almux-keepalive: 1` to identify maintenance calls and exclude them from inference feedback.
 

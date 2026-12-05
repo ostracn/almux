@@ -75,7 +75,7 @@ pub fn render_table(report: &StatusReport, now: f64) -> String {
         if let Some(call) = &s.latest {
             let t = call.tokens;
             out+=&format!("  latest: input {}, output {}, cache read {}, write {}, context {}, {} ms, {}{}{}{}\n",
-                t.input,t.output,t.cache_read,t.cache_write,t.input+t.cache_read+t.cache_write+t.output,call.elapsed_ms,
+                t.input,t.output,t.cache_read,t.cache_write,t.input+t.cache_read+t.cache_write,call.elapsed_ms,
                 if call.complete {"complete"} else {"partial"},if call.retry {" retry"} else {""},
                 if call.keepalive {" keepalive"} else {""},call.cost_usd.map(|c|format!(", API-equivalent ${c:.6}")).unwrap_or_default());
         }

@@ -76,11 +76,17 @@ fn the_table_names_logins_states_utilization_and_sessions() {
             cache_read_tokens: 89,
             elapsed_ms: 0,
             cost_usd: None,
-            latest: None,
+            latest: Some(Default::default()),
             cache_write_tokens: 0,
             last_seen: 1_796_299_100.0,
         }],
     };
+    let mut report = report;
+    let tokens = &mut report.sessions[0].latest.as_mut().unwrap().tokens;
+    tokens.input = 3;
+    tokens.output = 4;
+    tokens.cache_read = 8;
+    tokens.cache_write = 2;
     let text = render_table(&report, 1_796_299_200.0);
     for needle in [
         "personal",
@@ -90,6 +96,7 @@ fn the_table_names_logins_states_utilization_and_sessions() {
         "work",
         "healthy",
         "session-abc",
+        "latest: input 3, output 4, cache read 8, write 2, context 13,",
         "1234",
         "567",
     ] {
