@@ -58,6 +58,27 @@ pub fn render_table(report: &StatusReport, now: f64) -> String {
             "{:<10} {:<12} {:>6} {:>10} {:>10} {:>10} {:>9}m\n",
             s.id, s.login, s.requests, s.input_tokens, s.output_tokens, s.cache_read_tokens, ago
         );
+        let total_input = s.input_tokens + s.cache_read_tokens + s.cache_write_tokens;
+        let share = if total_input == 0 {
+            0.
+        } else {
+            100. * s.cache_read_tokens as f64 / total_input as f64
+        };
+        out += &format!(
+            "  total input {total_input}, cache writes {}, cached {share:.1}%, {} ms{}\n",
+            s.cache_write_tokens,
+            s.elapsed_ms,
+            s.cost_usd
+                .map(|c| format!(", API-equivalent ${c:.6}"))
+                .unwrap_or_default()
+        );
+        if let Some(call) = &s.latest {
+            let t = call.tokens;
+            out+=&format!("  latest: input {}, output {}, cache read {}, write {}, context {}, {} ms, {}{}{}{}\n",
+                t.input,t.output,t.cache_read,t.cache_write,t.input+t.cache_read+t.cache_write+t.output,call.elapsed_ms,
+                if call.complete {"complete"} else {"partial"},if call.retry {" retry"} else {""},
+                if call.keepalive {" keepalive"} else {""},call.cost_usd.map(|c|format!(", API-equivalent ${c:.6}")).unwrap_or_default());
+        }
     }
     out
 }
