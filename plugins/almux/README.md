@@ -57,3 +57,7 @@ Fresh sessions receive the active revision. Resuming a session preserves its rol
 ## Worker completion and recovery
 
 Use the workers tool to inspect children, owner blockers and terminal reports. A child calls finish_worker with its summary and check outcomes. Almux captures the current checkout branch and HEAD, then saves the report and parent mailbox update atomically. Clean exits without a report are listed as exited. After a 30-second launch grace period, status and new delegations reconcile old tasks against the mux pane inventory. An unavailable mux leaves task state intact. Results survive restarts. Check outcomes in a completion report are worker-reported.
+
+## Learning from outcomes
+
+The plugin records failed Claude tool calls from PostToolUseFailure (tool name, invocation ID and reported exit code; no command or output). Worker reports, parent verdicts via review_worker, and explicit role feedback supply additional evidence. A parent can record a correction or rejection with its reason. catalog_outcomes lists the role/profile history with the observed revision. The next session sees recent open evidence in its MCP instructions. Use outcome_ids in catalog_revise to associate a proposed fix. Its checks/verify.mjs receives the selected events as JSON on stdin and must pass before the revision and evidence links are committed together. A linked revision records which change addressed the evidence; it does not assert that later runs improved. Unstructured conversation is not automatically classified as a correction.

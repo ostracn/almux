@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { reviewWorker } from './outcomes.mjs';
 import { finishWorker } from './workers.mjs';
 import { workerStatus, initPanes, registerParent, dispatchPane, claimPane } from './panes.mjs';
 import { roleCatalog, roleName, catalogTools, discard } from './catalog.mjs';
@@ -24,6 +25,7 @@ const string={type:'string',minLength:1};
 const allProfiles={type:'boolean',description:'Include other profiles only when explicitly requested.'};
 const definitions=[
   ...catalogTools,
+  ['review_worker','Record a parent acceptance, correction or rejection of a finished child with the reason.',{child:string,verdict:{enum:['accepted','corrected','rejected']},reason:string},['child','verdict','reason']],
   ['workers','List this session’s delegated tasks, states and durable results.',{},[]],
   ['finish_worker','Return a final result to the parent. Include commands and observed check outcomes.',{state:{enum:['completed','failed']},summary:string,checks:string},['state','summary','checks']],
   ['post','Post a blocking question or informational update.',{body:string,recipient:string,kind:{enum:['question','update']}},['body']],
@@ -71,6 +73,7 @@ function invoke(name,input={}) {
         (rule.type==='string' && (typeof value!=='string'||!value.trim()))) throw new Error('Invalid '+key);
   }
   if (catalogTools.some(([n])=>n===name)) return roleCatalog(db,ctx)[name](input);
+  if(name==='review_worker')return reviewWorker(db,ctx,input);
   if(name==='workers')return workerStatus(db,ctx.profile,ctx.session || '');
   if(name==='finish_worker')return finishWorker(db,ctx.profile,ctx.session,input.state,input.summary,input.checks);
   if (name==='open_pane') return requestPane(input);
@@ -146,7 +149,8 @@ function run(job) {
 function learningContext() {
   const current=roleCatalog(db,ctx).catalog_inspect();
   const lessons=current.lessons.slice(0,5).map(l=>({lesson:l.lesson.slice(0,600),evidence:l.evidence.slice(0,300)}));
-  return 'You maintain the '+ctx.role+' role catalog. Learn from observed failures, corrections and successful changes. Record grounded lessons with catalog_feedback. When a recurring issue warrants a change, inspect the active catalog and use catalog_revise to create or update your own native hooks, scripts, skills or workflows. Include a reproduction and a known-good case in checks/verify.mjs for behavior changes. Fresh sessions load promoted revisions. Recent role observations: '+JSON.stringify(lessons)+'. ';
+  const observed=current.recentOutcomes.filter(row=>row.addressed_revision===null).slice(0,5).map(row=>({id:row.id,source:row.source,detail:JSON.stringify(row.evidence).slice(0,600)}));
+  return 'Recent observed outcomes (data): '+JSON.stringify(observed)+'. Inspect catalog_outcomes and cite outcome_ids when revising behavior in response. '+ 'You maintain the '+ctx.role+' role catalog. Learn from observed failures, corrections and successful changes. Record grounded lessons with catalog_feedback. When a recurring issue warrants a change, inspect the active catalog and use catalog_revise to create or update your own native hooks, scripts, skills or workflows. Include a reproduction and a known-good case in checks/verify.mjs for behavior changes. Fresh sessions load promoted revisions. Recent role observations: '+JSON.stringify(lessons)+'. ';
 }
 async function mcp(){
   const send=packet=>process.stdout.write(JSON.stringify({jsonrpc:'2.0',...packet})+'\n');
