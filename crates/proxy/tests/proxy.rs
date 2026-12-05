@@ -1144,3 +1144,54 @@ async fn final_usage_survives_a_gzip_reply_whose_compressed_size_exceeds_8_mib()
     assert_eq!(resp.bytes().await.unwrap().len(), compressed.len());
     assert_recorded(&rig, "a", (12, 77, 0)).await;
 }
+
+#[tokio::test]
+async fn meter_feedback_survives_retry_and_partial_stream() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let n = AtomicUsize::new(0);
+    let rig=Rig::new(move |_| match n.fetch_add(1,Ordering::SeqCst) {
+        0=>Reply::whole(200,&[],br#"{"usage":{"input_tokens":3,"output_tokens":4,"cache_read_input_tokens":8,"cache_creation_input_tokens":2}}"#),
+        1=>limit_reply(now_secs()+600.),
+        2=>Reply::whole(200,&[],SSE.as_bytes()), // clean transport EOF before message_stop
+        _=>panic!("unexpected inference")
+    }).await;
+    let body = br#"{"system":"stable","messages":[{"role":"user","content":"hello"}]}"#;
+    for _ in 0..2 {
+        rig.post(body).send().await.unwrap().bytes().await.unwrap();
+    }
+    let calls = rig.seen();
+    assert_eq!(calls.len(), 3);
+    assert_eq!(calls[0].body, body);
+    assert_eq!(calls[1].body, calls[2].body);
+    let sent: serde_json::Value = serde_json::from_slice(&calls[2].body).unwrap();
+    assert_eq!(sent["system"], "stable");
+    let suffix = sent["messages"][0]["content"].as_str().unwrap();
+    assert_eq!(suffix.matches("[almux previous call]").count(), 1);
+    let meter: state::Call =
+        serde_json::from_str(suffix.split_once("[almux previous call] ").unwrap().1).unwrap();
+    assert!(meter.complete);
+    assert_eq!(
+        (
+            meter.tokens.input,
+            meter.tokens.output,
+            meter.tokens.cache_read,
+            meter.tokens.cache_write
+        ),
+        (3, 4, 8, 2)
+    );
+    let status = rig.status().await;
+    let session = &status.sessions[0];
+    assert_eq!(session.requests, 3);
+    assert_eq!(
+        (
+            session.input_tokens,
+            session.output_tokens,
+            session.cache_read_tokens,
+            session.cache_write_tokens
+        ),
+        (15, 9, 8, 2)
+    );
+    let latest = session.latest.as_ref().unwrap();
+    assert!(latest.retry);
+    assert!(!latest.complete);
+}

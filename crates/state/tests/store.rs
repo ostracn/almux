@@ -19,6 +19,7 @@ fn tokens(input: u64, output: u64, cache_read: u64) -> Tokens {
         input,
         output,
         cache_read,
+        cache_write: 0,
     }
 }
 

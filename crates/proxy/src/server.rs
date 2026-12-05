@@ -237,7 +237,11 @@ async fn send(
 ) -> Result<reqwest::Response, reqwest::Error> {
     let mut headers = HeaderMap::new();
     for (k, v) in &parts.headers {
-        if k != header::AUTHORIZATION && k != CLIENT_KEY && !HOP.contains(&k.as_str()) {
+        if k.as_str() != "x-almux-keepalive"
+            && k != header::AUTHORIZATION
+            && k != CLIENT_KEY
+            && !HOP.contains(&k.as_str())
+        {
             headers.append(k.clone(), v.clone());
         }
     }
@@ -265,11 +269,89 @@ fn header_str(headers: &reqwest::header::HeaderMap, name: &str) -> Option<String
     headers.get(name)?.to_str().ok().map(|s| s.to_string())
 }
 
+struct Attempt {
+    started: std::time::Instant,
+    retry: bool,
+    keepalive: bool,
+    rates: Option<[f64; 4]>,
+}
+
+impl Attempt {
+    fn record(&self, app: &App, session: &str, login: &str, tokens: state::Tokens, complete: bool) {
+        let cost_usd = self
+            .rates
+            .filter(|_| complete)
+            .map(|[input, output, read, write]| {
+                (tokens.input as f64 * input
+                    + tokens.output as f64 * output
+                    + tokens.cache_read as f64 * read
+                    + tokens.cache_write as f64 * write)
+                    / 1_000_000.
+            });
+        let call = state::Call {
+            tokens,
+            elapsed_ms: self.started.elapsed().as_millis() as u64,
+            complete,
+            retry: self.retry,
+            keepalive: self.keepalive,
+            cost_usd,
+        };
+        if let Err(err) = app.store.record_call(session, login, &call, now()) {
+            eprintln!("almux: recording usage failed: {err}");
+        }
+    }
+}
+
+fn prepare_message(
+    app: &App,
+    session: &str,
+    body: Bytes,
+    keepalive: bool,
+) -> (Bytes, Option<[f64; 4]>) {
+    use serde_json::{json, Value};
+    let Ok(mut request) = serde_json::from_slice::<Value>(&body) else {
+        return (body, None);
+    };
+    let rates = request["model"].as_str().and_then(|model| {
+        let prices: HashMap<String, [f64; 4]> =
+            serde_json::from_str(&std::env::var("ALMUX_API_RATES").ok()?).ok()?;
+        prices
+            .get(model)
+            .copied()
+            .filter(|r| r.iter().all(|v| v.is_finite() && *v >= 0.))
+    });
+    if keepalive || session.is_empty() {
+        return (body, rates);
+    }
+    let Some(message) = request
+        .get_mut("messages")
+        .and_then(Value::as_array_mut)
+        .and_then(|m| m.last_mut())
+        .filter(|m| m["role"] == "user")
+    else {
+        return (body, rates);
+    };
+    let Ok(Some(snapshot)) = app.store.latest(session, true) else {
+        return (body, rates);
+    };
+    let note = format!("[almux previous call] {}", json!(snapshot));
+    match &mut message["content"] {
+        Value::String(text) => {
+            text.push_str("\n\n");
+            text.push_str(&note)
+        }
+        Value::Array(blocks) => blocks.push(json!({"type":"text","text":note})),
+        _ => return (body, rates),
+    }
+    (Bytes::from(request.to_string()), rates)
+}
+
 async fn handle(
     app: &Arc<App>,
     login: &str,
     session: &str,
     resp: reqwest::Response,
+    attempt: Attempt,
 ) -> (Response, bool) {
     let usage: Vec<(String, String)> = resp
         .headers()
@@ -298,6 +380,7 @@ async fn handle(
             );
             let _ = app.store.set_rest_until(login, until);
         }
+        attempt.record(app, session, login, Default::default(), false);
         return (builder.body(Body::from(bytes)).unwrap(), limited);
     }
     let encoding = header_str(resp.headers(), "content-encoding");
@@ -305,6 +388,8 @@ async fn handle(
     let app = app.clone();
     let (login, session) = (login.to_string(), session.to_string());
     tokio::spawn(async move {
+        let success = resp.status().is_success();
+        let mut eof = false;
         let mut stream = resp.bytes_stream();
         let mut scanner = UsageScanner::new(encoding.as_deref());
         loop {
@@ -312,7 +397,10 @@ async fn handle(
                 _ = tx.closed() => break,
                 chunk = stream.next() => chunk,
             };
-            let Some(chunk) = chunk else { break };
+            let Some(chunk) = chunk else {
+                eof = true;
+                break;
+            };
             match chunk {
                 Ok(b) => {
                     scanner.feed(&b);
@@ -326,11 +414,9 @@ async fn handle(
                 }
             }
         }
+        let (tokens, complete) = scanner.finish_usage();
+        attempt.record(&app, &session, &login, tokens, success && eof && complete);
         drop(tx);
-        let tokens = scanner.finish();
-        if !session.is_empty() {
-            let _ = app.store.record_request(&session, &login, tokens, now());
-        }
     });
     let body = Body::from_stream(tokio_stream_from(rx));
     (builder.body(body).unwrap(), false)
@@ -372,10 +458,27 @@ async fn proxy_v1(State(app): State<Arc<App>>, req: Request) -> Response {
     let Some((login, auth)) = picked else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
+    let keepalive = parts
+        .headers
+        .get("x-almux-keepalive")
+        .is_some_and(|v| v == "1");
+    let (body, rates) = if parts.uri.path() == "/v1/messages" {
+        prepare_message(&app, &session, body, keepalive)
+    } else {
+        (body, None)
+    };
+    let attempt = |retry| Attempt {
+        started: std::time::Instant::now(),
+        retry,
+        keepalive,
+        rates,
+    };
+    let first_attempt = attempt(false);
     let Ok(resp) = send(&app, &parts, &body, auth).await else {
+        first_attempt.record(&app, &session, &login, Default::default(), false);
         return StatusCode::BAD_GATEWAY.into_response();
     };
-    let (first, limited) = handle(&app, &login, &session, resp).await;
+    let (first, limited) = handle(&app, &login, &session, resp, first_attempt).await;
     if !limited {
         return first;
     }
@@ -383,13 +486,21 @@ async fn proxy_v1(State(app): State<Arc<App>>, req: Request) -> Response {
         return first;
     };
     // Like almnc: the second login's reply replaces the first 429 only when it succeeded.
+    let retry = attempt(true);
     match send(&app, &parts, &body, auth).await {
-        Ok(resp) if resp.status().as_u16() < 400 => handle(&app, &next, &session, resp).await.0,
-        Ok(resp) if resp.status().as_u16() == 429 => {
-            handle(&app, &next, &session, resp).await; // marks the second login resting
+        Ok(resp) => {
+            let use_reply = resp.status().as_u16() < 400;
+            let (response, _) = handle(&app, &next, &session, resp, retry).await;
+            if use_reply {
+                response
+            } else {
+                first
+            }
+        }
+        Err(_) => {
+            retry.record(&app, &session, &next, Default::default(), false);
             first
         }
-        _ => first,
     }
 }
 
@@ -440,6 +551,10 @@ async fn status(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
     let sessions = sessions
         .into_iter()
         .map(|s| SessionStatus {
+            elapsed_ms: s.elapsed_ms,
+            cost_usd: s.cost_usd,
+            latest: app.store.latest(&s.id, false).ok().flatten(),
+            cache_write_tokens: s.tokens.cache_write,
             id: s.id,
             login: s.login,
             requests: s.requests,
