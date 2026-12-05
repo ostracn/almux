@@ -1,11 +1,3 @@
 # almux
 
 Shared Claude login pool and agent factory server. Work in progress.
-
-### Per-call usage
-
-For requests carrying `x-claude-code-session-id`, `almux status` shows session totals and the latest upstream attempt. Context includes fresh input, cache reads and writes, and output for that attempt. Cached share divides session cache reads by all session input. Interrupted streams retain observed tokens and are marked partial.
-
-The next Messages request ending in a user turn receives the latest completed inference snapshot after the user content. A retry reuses that body. Send `x-almux-keepalive: 1` to identify maintenance calls and exclude them from inference feedback.
-
-Set `ALMUX_API_RATES` to a JSON object mapping exact model IDs to four USD prices per million tokens in this order: fresh input, output, cache reads, cache writes. Supply rates applicable to the request's pricing tier and cache duration. Complete calls with a matching entry display an API-equivalent estimate.

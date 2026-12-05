@@ -12,13 +12,6 @@ enum Mode {
     Json,
 }
 
-#[derive(Default)]
-struct Progress {
-    input: bool,
-    output: bool,
-    stopped: bool,
-}
-
 struct Parser {
     mode: Mode,
     line: Vec<u8>,
@@ -26,7 +19,6 @@ struct Parser {
     json: Vec<u8>,
     tokens: Tokens,
     consumed: u64,
-    progress: Progress,
 }
 
 impl Parser {
@@ -38,7 +30,6 @@ impl Parser {
             json: Vec::new(),
             tokens: Tokens::default(),
             consumed: 0,
-            progress: Progress::default(),
         }
     }
 
@@ -80,25 +71,18 @@ impl Parser {
 
     fn finish_line(&mut self) {
         if !self.line_overflowed {
-            apply_sse_line(
-                &mut self.progress,
-                &mut self.tokens,
-                &String::from_utf8_lossy(&self.line),
-            );
+            apply_sse_line(&mut self.tokens, &String::from_utf8_lossy(&self.line));
         }
         self.line.clear();
         self.line_overflowed = false;
     }
 
-    fn finish(mut self) -> (Tokens, bool) {
+    fn finish(mut self) -> Tokens {
         match self.mode {
             Mode::Json => json_tokens(&self.json).unwrap_or_default(),
             _ => {
                 self.finish_line();
-                (
-                    self.tokens,
-                    self.progress.input && self.progress.output && self.progress.stopped,
-                )
+                self.tokens
             }
         }
     }
@@ -184,13 +168,10 @@ impl UsageScanner {
         });
     }
 
-    pub fn finish(self) -> Tokens {
-        self.finish_usage().0
-    }
-    pub fn finish_usage(mut self) -> (Tokens, bool) {
+    pub fn finish(mut self) -> Tokens {
         match self.decoder.take() {
             Some(decoder) => decoder.into_parser().finish(),
-            None => Default::default(),
+            None => Tokens::default(),
         }
     }
 }
@@ -213,21 +194,17 @@ fn feed_compressed(mut decoder: Decoder, chunk: &[u8]) -> Decoder {
     Decoder::Plain(plain)
 }
 
-fn json_tokens(body: &[u8]) -> Option<(Tokens, bool)> {
+fn json_tokens(body: &[u8]) -> Option<Tokens> {
     let value = serde_json::from_slice::<serde_json::Value>(body).ok()?;
     let usage = &value["usage"];
-    Some((
-        Tokens {
-            cache_write: usage["cache_creation_input_tokens"].as_u64().unwrap_or(0),
-            input: usage["input_tokens"].as_u64().unwrap_or(0),
-            output: usage["output_tokens"].as_u64().unwrap_or(0),
-            cache_read: usage["cache_read_input_tokens"].as_u64().unwrap_or(0),
-        },
-        usage["input_tokens"].is_u64() && usage["output_tokens"].is_u64(),
-    ))
+    Some(Tokens {
+        input: usage["input_tokens"].as_u64().unwrap_or(0),
+        output: usage["output_tokens"].as_u64().unwrap_or(0),
+        cache_read: usage["cache_read_input_tokens"].as_u64().unwrap_or(0),
+    })
 }
 
-fn apply_sse_line(progress: &mut Progress, tokens: &mut Tokens, line: &str) {
+fn apply_sse_line(tokens: &mut Tokens, line: &str) {
     let Some(data) = line.trim_end_matches(['\r', '\n']).strip_prefix("data:") else {
         return;
     };
@@ -237,19 +214,15 @@ fn apply_sse_line(progress: &mut Progress, tokens: &mut Tokens, line: &str) {
     match event["type"].as_str() {
         Some("message_start") => {
             let usage = &event["message"]["usage"];
-            progress.input = usage["input_tokens"].is_u64();
-            tokens.cache_write = usage["cache_creation_input_tokens"].as_u64().unwrap_or(0);
             tokens.input = usage["input_tokens"].as_u64().unwrap_or(0);
             tokens.cache_read = usage["cache_read_input_tokens"].as_u64().unwrap_or(0);
             tokens.output = usage["output_tokens"].as_u64().unwrap_or(0);
         }
         Some("message_delta") => {
             if let Some(output) = event["usage"]["output_tokens"].as_u64() {
-                progress.output = true;
                 tokens.output = output;
             }
         }
-        Some("message_stop") => progress.stopped = true,
         _ => {}
     }
 }
@@ -257,7 +230,7 @@ fn apply_sse_line(progress: &mut Progress, tokens: &mut Tokens, line: &str) {
 pub fn tokens_from_sse(body: &[u8]) -> Tokens {
     let mut tokens = Tokens::default();
     for line in String::from_utf8_lossy(body).lines() {
-        apply_sse_line(&mut Progress::default(), &mut tokens, line);
+        apply_sse_line(&mut tokens, line);
     }
     tokens
 }

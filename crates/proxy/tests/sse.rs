@@ -22,8 +22,7 @@ fn input_from_message_start_and_output_from_the_last_message_delta() {
         Tokens {
             input: 12,
             output: 5,
-            cache_read: 0,
-            cache_write: 0
+            cache_read: 0
         }
     );
 }
@@ -36,8 +35,7 @@ fn cache_read_tokens_are_counted() {
         Tokens {
             input: 4,
             output: 1,
-            cache_read: 900,
-            cache_write: 0
+            cache_read: 900
         }
     );
 }

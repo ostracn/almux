@@ -5,12 +5,11 @@ use rusqlite::{params, Connection, OptionalExtension};
 
 pub type Result<T> = std::result::Result<T, rusqlite::Error>;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Tokens {
     pub input: u64,
     pub output: u64,
     pub cache_read: u64,
-    pub cache_write: u64,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -26,18 +25,6 @@ pub struct SessionRow {
     pub requests: u64,
     pub tokens: Tokens,
     pub last_seen: f64,
-    pub elapsed_ms: u64,
-    pub cost_usd: Option<f64>,
-}
-
-#[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
-pub struct Call {
-    pub tokens: Tokens,
-    pub elapsed_ms: u64,
-    pub complete: bool,
-    pub retry: bool,
-    pub keepalive: bool,
-    pub cost_usd: Option<f64>,
 }
 
 pub struct Store {
@@ -69,12 +56,6 @@ impl Store {
                 value TEXT NOT NULL,
                 PRIMARY KEY (login, idx)
             );
-            CREATE TABLE IF NOT EXISTS calls (
-                session TEXT NOT NULL, login TEXT NOT NULL, input INTEGER, output INTEGER,
-                cache_read INTEGER, cache_write INTEGER, elapsed_ms INTEGER, complete INTEGER,
-                retry INTEGER, keepalive INTEGER, cost_usd REAL
-            );
-            CREATE INDEX IF NOT EXISTS calls_session ON calls(session);
             CREATE TABLE IF NOT EXISTS sessions (
                 id TEXT PRIMARY KEY,
                 login TEXT NOT NULL,
@@ -156,49 +137,7 @@ impl Store {
         tokens: Tokens,
         now: f64,
     ) -> Result<()> {
-        self.record_call(
-            session,
-            login,
-            &Call {
-                tokens,
-                ..Default::default()
-            },
-            now,
-        )
-    }
-
-    pub fn latest(&self, session: &str, feedback: bool) -> Result<Option<Call>> {
-        self.conn.lock().unwrap().query_row("SELECT input,output,cache_read,cache_write,elapsed_ms,complete,retry,keepalive,cost_usd FROM calls WHERE session=?1 AND (?2=0 OR (complete AND NOT keepalive)) ORDER BY rowid DESC LIMIT 1",
-            params![session,feedback], |r| Ok(Call {
-                tokens: Tokens {input:r.get(0)?,output:r.get(1)?,cache_read:r.get(2)?,cache_write:r.get(3)?},
-                elapsed_ms:r.get(4)?,complete:r.get(5)?,retry:r.get(6)?,keepalive:r.get(7)?,cost_usd:r.get(8)?
-            })).optional()
-    }
-
-    pub fn record_call(&self, session: &str, login: &str, call: &Call, now: f64) -> Result<()> {
-        let tokens = call.tokens;
-        let mut conn = self.conn.lock().unwrap();
-        let tx = conn.transaction()?;
-        tx.execute(
-            "INSERT INTO calls VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
-            params![
-                session,
-                login,
-                tokens.input,
-                tokens.output,
-                tokens.cache_read,
-                tokens.cache_write,
-                call.elapsed_ms,
-                call.complete,
-                call.retry,
-                call.keepalive,
-                call.cost_usd
-            ],
-        )?;
-        if session.is_empty() {
-            return tx.commit();
-        }
-        tx.execute(
+        self.conn.lock().unwrap().execute(
             "INSERT INTO sessions (id, login, requests, input, output, cache_read, last_seen)
              VALUES (?1, ?2, 1, ?3, ?4, ?5, ?6)
              ON CONFLICT(id) DO UPDATE SET
@@ -217,7 +156,7 @@ impl Store {
                 now
             ],
         )?;
-        tx.commit()
+        Ok(())
     }
 
     pub fn session(&self, id: &str) -> Result<Option<SessionRow>> {
@@ -225,9 +164,7 @@ impl Store {
             .lock()
             .unwrap()
             .query_row(
-                "SELECT id, login, requests, input, output, cache_read, last_seen, (SELECT COALESCE(SUM(cache_write),0) FROM calls WHERE session=sessions.id),
-                (SELECT COALESCE(SUM(elapsed_ms),0) FROM calls WHERE session=sessions.id),
-                (SELECT CASE WHEN COUNT(cost_usd)=sessions.requests THEN SUM(cost_usd) END FROM calls WHERE session=sessions.id)
+                "SELECT id, login, requests, input, output, cache_read, last_seen
                  FROM sessions WHERE id = ?1",
                 params![id],
                 session_row,
@@ -238,9 +175,7 @@ impl Store {
     pub fn sessions(&self) -> Result<Vec<SessionRow>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
-            "SELECT id, login, requests, input, output, cache_read, last_seen, (SELECT COALESCE(SUM(cache_write),0) FROM calls WHERE session=sessions.id),
-                (SELECT COALESCE(SUM(elapsed_ms),0) FROM calls WHERE session=sessions.id),
-                (SELECT CASE WHEN COUNT(cost_usd)=sessions.requests THEN SUM(cost_usd) END FROM calls WHERE session=sessions.id)
+            "SELECT id, login, requests, input, output, cache_read, last_seen
              FROM sessions ORDER BY last_seen DESC",
         )?;
         let rows = stmt
@@ -259,10 +194,7 @@ fn session_row(r: &rusqlite::Row) -> rusqlite::Result<SessionRow> {
             input: r.get::<_, i64>(3)? as u64,
             output: r.get::<_, i64>(4)? as u64,
             cache_read: r.get::<_, i64>(5)? as u64,
-            cache_write: r.get(7)?,
         },
         last_seen: r.get(6)?,
-        elapsed_ms: r.get(8)?,
-        cost_usd: r.get(9)?,
     })
 }
