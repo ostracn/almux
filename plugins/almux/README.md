@@ -53,3 +53,7 @@ Ask a reviewer, for example: "Capture repeat review failures, build a hook or sk
 A catalog is a native Claude plugin. The role authors skills, scripts, hooks, MCP definitions and workflows, including its own continuation and stopping conditions. See the executable [review-loop example](test/catalog.test.mjs). The plugin name stays stable. Claude validates the candidate and almux runs the role's optional `checks/verify.mjs` in the candidate directory. Failed checks and stale edits leave the active revision intact. These scripts and hooks execute locally under the launching account. They are not sandboxed by the catalog.
 
 Fresh sessions receive the active revision. Resuming a session preserves its role and pinned revision; start a fresh session to adopt new hooks. Almux stores versions, pins and lessons in its local SQLite database and removes per-launch plugin copies on normal exit. Existing Claude project settings and instructions still apply.
+
+## Worker completion and recovery
+
+Use the workers tool to inspect children, owner blockers and terminal reports. A child calls finish_worker with its summary and check outcomes. Almux captures the current checkout branch and HEAD, then saves the report and parent mailbox update atomically. Clean exits without a report are listed as exited. After a 30-second launch grace period, status and new delegations reconcile old tasks against the mux pane inventory. An unavailable mux leaves task state intact. Results survive restarts. Check outcomes in a completion report are worker-reported.

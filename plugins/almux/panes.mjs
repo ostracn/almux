@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
+import { initWorkers, reconcileWorkers, workers } from './workers.mjs';
 import { roleName } from './catalog.mjs';
 import { text } from './store.mjs';
 
@@ -13,6 +14,7 @@ export function initPanes(db) {
     child TEXT PRIMARY KEY, profile TEXT NOT NULL, parent TEXT NOT NULL, task TEXT NOT NULL,
     prompt TEXT, prompt_hash TEXT NOT NULL, context TEXT NOT NULL, pane TEXT, state TEXT NOT NULL, error TEXT, UNIQUE(profile,parent,task)
   );`);
+  initWorkers(db);
 }
 
 export function registerParent(db, ctx, configDir, live, env) {
@@ -31,6 +33,11 @@ function runMux(binary,args,env) {
   return r.stdout.trim();
 }
 
+export function workerStatus(db,profile,parent) {
+  reconcileWorkers(db,profile,parent,runMux);
+  return workers(db,profile,parent);
+}
+
 export function dispatchPane(db, request, {home, script, muxCall=runMux}) {
   const {profile,parent,task,prompt}=request;
   const role=roleName(request.role===undefined?'generic':request.role);
@@ -43,6 +50,7 @@ export function dispatchPane(db, request, {home, script, muxCall=runMux}) {
   const env={...process.env,...JSON.parse(binding.mux_env)};
   const marker=muxCall(binding.mux,['show-options','-pqv','-t',binding.pane,'@almux_mailbox'],env);
   if (marker!==JSON.stringify([profile,parent])) throw new Error('Orchestrator pane is closed or reassigned');
+  reconcileWorkers(db,profile,parent,muxCall);
   const lookup=()=>db.prepare('SELECT child,task,pane,state,error FROM pane_tasks WHERE profile=? AND parent=? AND task=?').get(profile,parent,task);
   const child=randomUUID();
   const hash=createHash('sha256').update(role==='generic'?prompt:JSON.stringify([role,prompt])).digest('hex');
