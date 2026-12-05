@@ -1,0 +1,82 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { roleCatalog, discard } from '../catalog.mjs';
+import { openMailbox } from '../store.mjs';
+
+const hook = `import {readFileSync} from 'node:fs';
+const event=JSON.parse(readFileSync(0,'utf8'));
+if (!event.stop_hook_active && !event.last_assistant_message.includes('verified'))
+  console.log(JSON.stringify({decision:'block',reason:'Check the observed result before finishing.'}));
+`;
+const changes=[
+  {path:'hooks/hooks.json',content:JSON.stringify({hooks:{Stop:[{hooks:[{type:'command',command:'node "${CLAUDE_PLUGIN_ROOT}/scripts/finish.mjs"'}]}]}})},
+  {path:'scripts/finish.mjs',content:hook},
+  {path:'checks/verify.mjs',content:`import assert from 'node:assert/strict';
+import {spawnSync} from 'node:child_process';
+for(const [message,active,expected] of [['unfinished',false,true],['verified',false,false],['unfinished',true,false]]) {
+ const r=spawnSync(process.execPath,['scripts/finish.mjs'],{input:JSON.stringify({last_assistant_message:message,stop_hook_active:active}),encoding:'utf8'});
+ assert.equal(r.status,0,r.stderr);
+ assert.equal(Boolean(r.stdout.trim()),expected);
+}`}
+];
+function fixture(t) {
+  const home=mkdtempSync(join(tmpdir(),'role-'));
+  const db=openMailbox(home);
+  t.after(()=>{db.close();rmSync(home,{recursive:true,force:true});});
+  return db;
+}
+test('role learns a hook and stopping condition; failed, stale and cross-scope edits stay isolated',t=>{
+  const db=fixture(t);
+  const role=(profile='work',name='reviewer')=>roleCatalog(db,{profile,role:name,session:'lead'},()=>{});
+  const reviewer=role();
+  assert.equal(reviewer.launch('original').revision,0);
+  reviewer.catalog_feedback({lesson:'Verify before stopping',evidence:'The prior review skipped its smoke check'});
+  const improve={base:0,changes,reason:'Verify the result',evidence:'Incomplete, verified and repeat-stop cases'};
+  assert.equal(reviewer.catalog_revise(improve).revision,1);
+  assert.throws(()=>reviewer.catalog_revise(improve),/Stale/);
+  assert.equal(reviewer.launch('original').root,null);
+  const loaded=reviewer.launch('new');
+  try{assert.equal(readFileSync(join(loaded.root,'scripts/finish.mjs'),'utf8'),hook);}
+  finally{discard(loaded.root);}
+  assert.throws(()=>reviewer.catalog_revise({...improve,base:1,changes:[{path:'scripts/finish.mjs',content:''}]}),/check failed/);
+  assert.throws(()=>reviewer.catalog_revise({...improve,base:1,changes:[{path:'../elsewhere',content:'bad'}]}),/relative/);
+  assert.equal(reviewer.catalog_inspect().active,1);
+  assert.equal(role('personal').catalog_inspect().active,0);
+  assert.equal(role('work','builder').catalog_inspect().lessons.length,0);
+  assert.throws(()=>role('work','builder').launch('original'),/belongs to role/);
+  assert.equal(reviewer.catalog_rollback({base:1,target:0,reason:'Recover original'}).revision,2);
+  assert.equal(reviewer.catalog_history().length,2);
+  assert.equal(reviewer.catalog_inspect({revision:1,path:'scripts/finish.mjs'}).content,hook);
+  const resumed=reviewer.launch('new');
+  try{assert.equal(resumed.revision,1);}finally{discard(resumed.root);}
+});
+test('installed Claude validates the generated role plugin and its native Stop hook',
+  {skip:spawnSync('claude',['--version']).status!==0}, t=>{
+    const catalog=roleCatalog(fixture(t),{profile:'work',role:'reviewer',session:'test'});
+    assert.equal(catalog.catalog_revise({base:0,reason:'Add hook',evidence:'Replay stop event',changes}).revision,1);
+});
+
+test('a role can inspect revision zero and record lessons through the production MCP endpoint',t=>{
+  const home=mkdtempSync(join(tmpdir(),'catalog-mcp-'));
+  t.after(()=>rmSync(home,{recursive:true,force:true}));
+  const script=fileURLToPath(new URL('../mailbox.mjs',import.meta.url));
+  const call=(id,name,args)=>({jsonrpc:'2.0',id,method:'tools/call',params:{name,arguments:args}});
+  const messages=[
+    call(1,'catalog_feedback',{lesson:'Reproduce first',evidence:'A flaky check passed on retry'}),
+    call(2,'catalog_inspect',{revision:0}),
+    {jsonrpc:'2.0',id:3,method:'initialize',params:{protocolVersion:'2025-06-18'}}
+  ];
+  const r=spawnSync(process.execPath,[script,'mcp'],{
+    encoding:'utf8',env:{...process.env,ALMUX_HOME:home,ALMUX_PROFILE:'work',ALMUX_ROLE:'reviewer',ALMUX_SESSION_ID:'review'},
+    input:messages.map(m=>JSON.stringify(m)).join('\n')+'\n'
+  });
+  assert.equal(r.status,0,r.stderr);
+  const out=r.stdout.trim().split('\n').map(line=>JSON.parse(line).result);
+  assert.equal(JSON.parse(out[1].content[0].text).lessons[0].session,'review');
+  assert.match(out[2].instructions,/Reproduce first/);
+});

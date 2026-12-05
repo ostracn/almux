@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
+import { roleName } from './catalog.mjs';
 import { text } from './store.mjs';
 
 export function initPanes(db) {
@@ -32,6 +33,8 @@ function runMux(binary,args,env) {
 
 export function dispatchPane(db, request, {home, script, muxCall=runMux}) {
   const {profile,parent,task,prompt}=request;
+  const role=roleName(request.role===undefined?'generic':request.role);
+  if(role==='orchestrator')throw new Error('Delegated roles cannot open more panes');
   text(profile,'profile',4096); text(parent,'parent',256); text(prompt,'prompt',16000);
   if (typeof task!=='string' || !/^[a-zA-Z0-9_-]{1,80}$/.test(task)) throw new Error('Use a stable task name up to 80 letters, digits, hyphens or underscores');
   const binding=db.prepare(`SELECT p.*,s.pane,s.mux FROM pane_orchestrators p
@@ -42,8 +45,8 @@ export function dispatchPane(db, request, {home, script, muxCall=runMux}) {
   if (marker!==JSON.stringify([profile,parent])) throw new Error('Orchestrator pane is closed or reassigned');
   const lookup=()=>db.prepare('SELECT child,task,pane,state,error FROM pane_tasks WHERE profile=? AND parent=? AND task=?').get(profile,parent,task);
   const child=randomUUID();
-  const hash=createHash('sha256').update(prompt).digest('hex');
-  const context=JSON.stringify({cwd:binding.cwd,config_dir:binding.config_dir,feature:binding.feature,mux:binding.mux,live:binding.live});
+  const hash=createHash('sha256').update(role==='generic'?prompt:JSON.stringify([role,prompt])).digest('hex');
+  const context=JSON.stringify({role,cwd:binding.cwd,config_dir:binding.config_dir,feature:binding.feature,mux:binding.mux,live:binding.live});
   db.exec('BEGIN IMMEDIATE');
   try {
     const existing=db.prepare('SELECT prompt_hash FROM pane_tasks WHERE profile=? AND parent=? AND task=?').get(profile,parent,task);
