@@ -60,3 +60,38 @@ for(const mux of ['tmux','psmux']) test(mux+' split, retry and interactive Claud
   assert.throws(()=>claimPane(db,job.child),/already claimed/);
   assert.equal(dispatchPane(db,req,options).state,'exited');
 });
+
+test('ordinary pane launch exposes autonomous delegation via MCP; resumed child stays a worker',t=>{
+  const home=mkdtempSync(join(tmpdir(),'almux delegation '));
+  t.after(()=>rmSync(home,{force:true,recursive:true}));
+  const shim=join(home,'client.mjs');
+  writeFileSync(shim,`import cp from 'node:child_process';import {syncBuiltinESMExports} from 'node:module';
+    const spawn=cp.spawnSync;
+    cp.spawnSync=(binary,args,options)=>{
+      if(binary!=='claude')return {status:0,stdout:''};
+      const server=JSON.parse(args[args.indexOf('--mcp-config')+1]).mcpServers['almux-mailbox'];
+      const input=['initialize','tools/list'].map((method,i)=>JSON.stringify({jsonrpc:'2.0',id:i+1,method,params:{}})).join('\\n')+'\\n';
+      const result=spawn(server.command,server.args,{env:options.env,input,encoding:'utf8'});
+      process.stdout.write(result.stdout);
+      return result;
+    };syncBuiltinESMExports();`);
+  const env={...process.env,ALMUX_HOME:home,ALMUX_PROFILE:'work',TMUX_PANE:'%1',ALMUX_MUX:'tmux'};
+  delete env.ALMUX_ROLE;
+  delete env.ALMUX_PARENT_SESSION;
+  const launch=(args=[])=>{
+    const r=spawnSync(process.execPath,['--import',pathToFileURL(shim).href,script,'run',...args],{env,encoding:'utf8'});
+    assert.equal(r.status,0,r.stderr);
+    return r.stdout.trim().split('\n').map(line=>JSON.parse(line).result);
+  };
+  const [init,list]=launch();
+  assert.match(init.instructions,/call open_pane yourself/);
+  assert.ok(list.tools.some(tool=>tool.name==='open_pane'));
+  const child='11111111-1111-4111-8111-111111111111';
+  const db=openMailbox(home);
+  try {
+    db.prepare("INSERT INTO pane_tasks(child,profile,parent,task,prompt_hash,context,state) VALUES(?,'work','parent','review','hash','{}','exited')").run(child);
+  } finally {db.close();}
+  const [worker,workerList]=launch(['--resume',child]);
+  assert.doesNotMatch(worker.instructions,/call open_pane yourself/);
+  assert.ok(!workerList.tools.some(tool=>tool.name==='open_pane'));
+});

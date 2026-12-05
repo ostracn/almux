@@ -38,7 +38,7 @@ For scripting, `almux mailbox inbox`, `statusline`, and `pending` run directly. 
 
 ## Delegate during a conversation
 
-Start `almux serve` from this branch. Inside an existing tmux or psmux pane, run `almux mailbox run --orchestrator`. Ask Claude to delegate a specific task, or use `/almux:delegate`. For example: “Open another pane to review the streaming parser. Ask it to report findings in the mailbox.”
+Start `almux serve` and launch your primary Claude session with `almux mailbox run` inside tmux or psmux. Give Claude the task. When it identifies independent work, Claude can select the child role, write its prompt, and call `open_pane` itself. The primary session retains its own catalog role. Delegated children, including resumed children, do not gain the delegation tool. The explicit `/almux:delegate` command remains available.
 
 The orchestrator calls the MCP tool `open_pane` with a stable task name and a complete initial prompt. The proxy authenticates the local request to `POST /api/panes`, verifies the registered parent pane through the mailbox helper, and splits it in the background. Use a mux version supporting `split-window -d -P -F` and direct command argv after `--`. The split launches an interactive Claude child in the parent's launch directory, with the same config profile, its own session ID, and a generic role. The initial prompt is passed as one Claude argument and consumed from SQLite once. The child has the parent session ID for mailbox updates. This operation shares the working directory; it does not allocate a Git worktree.
 
