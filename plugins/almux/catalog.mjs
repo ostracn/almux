@@ -1,3 +1,4 @@
+import { catalogStartup } from './startup.mjs';
 import { initOutcomes, observe, outcomes } from './outcomes.mjs';
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -98,6 +99,10 @@ export function roleCatalog(db,ctx, validatePlugin = root=>runCheck('claude',['p
       return db.prepare('SELECT role FROM role_pins WHERE profile=? AND session=?').get(ctx.profile,session)?.role;
     },
     pin,
+    startup(session) {
+      const source=filesAt(pin(session))['startup.json'];
+      return source === undefined ? {} : catalogStartup(source);
+    },
     launch(session) {
       const rev=pin(session);
       return {revision:rev,root:rev?snapshot(filesAt(rev)):null};
@@ -144,6 +149,7 @@ export function roleCatalog(db,ctx, validatePlugin = root=>runCheck('claude',['p
         seen.add(key);
         if(key.endsWith('.json'))JSON.parse(files[path]);
       }
+      if(Object.hasOwn(files,'startup.json'))catalogStartup(files['startup.json']);
       if(!Array.isArray(ids) || ids.length>25 || ids.some(id=>!Number.isSafeInteger(id) || id<1) || new Set(ids).size!==ids.length)throw new Error('Invalid outcome IDs');
       const replay=ids.map(id=>{
         const row=db.prepare('SELECT source,evidence FROM role_outcomes WHERE profile=? AND role=? AND id=? AND addressed_revision IS NULL').get(...scope,id);

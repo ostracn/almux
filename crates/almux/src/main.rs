@@ -11,6 +11,11 @@ fn main() {
         Command::Serve { port } => serve(port),
         Command::Status => status(),
         Command::Mailbox(args) => mailbox(&args),
+        Command::Run(args) => {
+            let mut launch = vec!["profile-run".to_owned()];
+            launch.extend(args);
+            mailbox(&launch)
+        }
     });
     if let Err(message) = result {
         eprintln!("{message}");
@@ -46,7 +51,7 @@ fn serve(port: u16) -> Result<(), String> {
         let running = proxy::start(proxy::Options {
             home,
             config,
-            upstream: UPSTREAM.into(),
+            upstream: std::env::var("ALMUX_UPSTREAM").unwrap_or_else(|_| UPSTREAM.into()),
             port,
             runner: Arc::new(creds::SystemRunner::default()),
         })
@@ -98,6 +103,11 @@ fn mailbox(args: &[String]) -> Result<(), String> {
         return Err("set ALMUX_MAILBOX_DIR to the installed plugins/almux directory".into());
     }
     let status = std::process::Command::new("node")
+        .env(
+            "ALMUX_EXECUTABLE",
+            std::env::current_exe().map_err(|e| e.to_string())?,
+        )
+        .env("ALMUX_HOME", home())
         .arg(script)
         .args(args)
         .status()

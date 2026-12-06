@@ -3,6 +3,8 @@ import { reviewWorker } from './outcomes.mjs';
 import { finishWorker } from './workers.mjs';
 import { workerStatus, initPanes, registerParent, dispatchPane, claimPane } from './panes.mjs';
 import { roleCatalog, roleName, catalogTools, discard } from './catalog.mjs';
+import { ensureService } from './service.mjs';
+import { configureStartup, pinStartup, prepareSettings } from './startup.mjs';
 import { randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { homedir } from 'node:os';
@@ -14,9 +16,11 @@ import { mailbox, openMailbox } from './store.mjs';
 const script=fileURLToPath(import.meta.url);
 const env=process.env;
 const home=resolve(process.argv[2]==='pane-child' ? process.argv[4] : env.ALMUX_HOME || join(homedir(), '.almux'));
-const profile=env.ALMUX_PROFILE || resolve(env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude'));
-const ctx={profile,session:env.ALMUX_SESSION_ID,role:env.ALMUX_ROLE || 'generic',feature:env.ALMUX_FEATURE || ''};
 const [command,...args]=process.argv.slice(2);
+const managed=command==='profile-run';
+if(managed){env.ALMUX_PROFILE=args.shift();env.ALMUX_ROLE=roleName(args.shift());}
+let profile=env.ALMUX_PROFILE || resolve(env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude'));
+const ctx={profile,session:env.ALMUX_SESSION_ID,role:env.ALMUX_ROLE || 'generic',feature:env.ALMUX_FEATURE || ''};
 const db=openMailbox(home);
 initPanes(db);
 const box=mailbox(db,ctx);
@@ -95,7 +99,7 @@ async function requestPane({task,prompt,role}) {
   return res.json();
 }
 
-function run(job) {
+async function run(job) {
   let session=randomUUID(), resume=false,live=false,status=false;
   const words=job?[]:[...args];
   if(job){session=job.child;live=Boolean(job.live);}
@@ -104,8 +108,8 @@ function run(job) {
     if(flag==='--resume'){session=words.shift();resume=true;}
     else if(flag==='--live')live=true;
     else if(flag==='--statusline')status=true;
-    else if(flag==='--role')env.ALMUX_ROLE=ctx.role=roleName(words.shift());
-    else if(flag==='--orchestrator')env.ALMUX_ROLE=ctx.role='orchestrator';
+    else if(!managed && flag==='--role')env.ALMUX_ROLE=ctx.role=roleName(words.shift());
+    else if(!managed && flag==='--orchestrator')env.ALMUX_ROLE=ctx.role='orchestrator';
     else throw new Error('Unknown launch option '+flag);
   }
   if(!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(session || ''))throw new Error('Expected session UUID');
@@ -114,7 +118,20 @@ function run(job) {
   if(resume && !args.includes('--role') && !args.includes('--orchestrator') && !env.ALMUX_ROLE) {
     env.ALMUX_ROLE=ctx.role=roleCatalog(db,ctx).pinnedRole(session) || ctx.role;
   }
-  roleCatalog(db,ctx).pin(session);
+  const managedChild=job && db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='startup_sessions'").get()
+    && db.prepare('SELECT 1 FROM startup_sessions WHERE profile=? AND session=?').get(profile,job.parent);
+  const role=roleCatalog(db,ctx);
+  const policy=managed || managedChild
+    ? pinStartup(db,home,profile,ctx.role,session,role.startup(session),job?.config_dir) : null;
+  let prepared;
+  const port=policy ? await ensureService(home,env,policy.nativeHttps || policy.codeMode) : null;
+  const config={mcpServers:{'almux-mailbox':{command:process.execPath,args:[script,'mcp']}}};
+  const startupFlags=[];
+  if(policy) {
+    env.CLAUDE_CONFIG_DIR=policy.configDir;
+    env.ALMUX_HOME=home;
+  }
+  role.pin(session);
   const mux=env.ALMUX_MUX || (process.platform==='win32'?'psmux':'tmux');
   const pane=env.TMUX_PANE || env.PSMUX_PANE || null;
   if(pane){
@@ -128,25 +145,52 @@ function run(job) {
   ).get(ctx.profile,session);
   if(!delegated && pane) registerParent(db,{...ctx,session},resolve(env.CLAUDE_CONFIG_DIR || join(homedir(),'.claude')),live,env);
   else db.prepare('DELETE FROM pane_orchestrators WHERE profile=? AND session=?').run(ctx.profile,session);
-  const config={mcpServers:{'almux-mailbox':{command:process.execPath,args:[script,'mcp']}}};
-  const catalog=roleCatalog(db,ctx).launch(session);
-  const flags=[resume?'--resume':'--session-id',session,'--plugin-dir',dirname(script),'--mcp-config',JSON.stringify(config)];
-  if(catalog.root)flags.push('--plugin-dir',catalog.root);
-  if(live)flags.push('--dangerously-load-development-channels','server:almux-mailbox');
-  if(status)flags.push('--settings',JSON.stringify({statusLine:{type:'command',command:'almux mailbox statusline',refreshInterval:5}}));
-  if(job) words.push('--',job.prompt);
-  console.error('almux mailbox session '+session);
+  const catalog=role.launch(session);
+  const flags=[resume?'--resume':'--session-id',session,'--plugin-dir',dirname(script)];
   try {
-    const child=spawnSync('claude',[...flags,...words],{stdio:'inherit',env:{...env,ALMUX_SESSION_ID:session,ALMUX_MAILBOX_LIVE:live?'1':'0'}});
+    prepared=policy ? prepareSettings(policy,env,startupFlags,words) : {settings:{}};
+    const settings=prepared.settings;
+    if(policy) configureStartup(policy,env,config,startupFlags,settings,port);
+    flags.push('--mcp-config',JSON.stringify(config));
+    flags.unshift(...startupFlags);
+    if(catalog.root)flags.push('--plugin-dir',catalog.root);
+    if(live)flags.push('--dangerously-load-development-channels','server:almux-mailbox');
+    if(status)settings.statusLine={type:'command',command:'almux mailbox statusline',refreshInterval:5};
+    if(Object.keys(settings).length)flags.push('--settings',JSON.stringify(settings));
+    if(job) words.push('--',job.prompt);
+    console.error('almux mailbox session '+session);
+    const launchEnv={...env,ALMUX_SESSION_ID:session,ALMUX_MAILBOX_LIVE:live?'1':'0'};
+    let exe=env.ALMUX_CLAUDE || 'claude';
+    let argv=[...flags,...words];
+    if(policy?.nativeHttps || policy?.codeMode) {
+      launchEnv.ANTHROPIC_CUSTOM_HEADERS=launchEnv.ANTHROPIC_CUSTOM_HEADERS.split('\n').filter(h=>!/^x-almux-startup:/i.test(h)).join('\n');
+      launchEnv.ALMUX_NATIVE_PORT=String(port);
+      launchEnv.ALMUX_NATIVE_TOKEN=policy.token;
+      launchEnv.ALMUX_NATIVE_CODE_MODE=policy.codeMode?'1':'0';
+      exe=env.ALMUX_PYTHON || 'python';
+      argv=['-B',join(dirname(script),'startup','native_https.py'),...argv];
+    }
+    const child=spawnSync(exe,argv,{stdio:'inherit',env:launchEnv});
     if(child.error)throw child.error;
     process.exitCode=child.status ?? 1;
   } finally {
+    discard(prepared?.root);
     discard(catalog.root);
     if(pane) db.prepare('UPDATE mailbox_sessions SET pane=NULL,mux=NULL WHERE profile=? AND session=? AND pane=? AND mux=?')
       .run(profile,session,pane,mux);
   }
 }
 function learningContext() {
+  if(!ctx.session)return currentLearningContext();
+  db.exec('CREATE TABLE IF NOT EXISTS startup_lessons(profile TEXT,session TEXT,role TEXT,instructions TEXT NOT NULL,PRIMARY KEY(profile,session,role))');
+  const scope=[ctx.profile,ctx.session,ctx.role];
+  const read=()=>db.prepare('SELECT instructions FROM startup_lessons WHERE profile=? AND session=? AND role=?').get(...scope);
+  const saved=read();
+  if(saved)return saved.instructions;
+  db.prepare('INSERT OR IGNORE INTO startup_lessons VALUES(?,?,?,?)').run(...scope,currentLearningContext());
+  return read().instructions;
+}
+function currentLearningContext() {
   const current=roleCatalog(db,ctx).catalog_inspect();
   const lessons=current.lessons.slice(0,5).map(l=>({lesson:l.lesson.slice(0,600),evidence:l.evidence.slice(0,300)}));
   const observed=current.recentOutcomes.filter(row=>row.addressed_revision===null).slice(0,5).map(row=>({id:row.id,source:row.source,detail:JSON.stringify(row.evidence).slice(0,600)}));
@@ -207,7 +251,7 @@ try {
     const job=claimPane(db,args[0]);
     try {
       env.ALMUX_HOME=home;
-      env.ALMUX_PROFILE=ctx.profile=job.profile;
+      env.ALMUX_PROFILE=ctx.profile=profile=job.profile;
       env.ALMUX_ROLE=ctx.role=job.role || 'generic';
       env.ALMUX_FEATURE=ctx.feature=job.feature || job.task;
       env.ALMUX_PARENT_SESSION=job.parent;
@@ -215,13 +259,13 @@ try {
       env.CLAUDE_CONFIG_DIR=job.config_dir;
       env.ANTHROPIC_BASE_URL='http://127.0.0.1:'+serviceInfo().port;
       process.chdir(job.cwd);
-      run(job);
+      await run(job);
       finishWorker(db,job.profile,job.child,process.exitCode?'failed':'exited',process.exitCode?'Claude exited with code '+process.exitCode:'Session exited without an explicit completion report');
     } catch(error) {
       finishWorker(db,job.profile,job.child,'failed',error.message);
       throw error;
     }
-  } else if(command==='run')run();
+  } else if(command==='run' || managed)await run();
   else if(command==='mcp')await mcp();
   else if(command==='statusline')console.log('Inbox: '+box.count()+' blocked');
   else console.log(JSON.stringify(await invoke(command,args.length?JSON.parse(args[0]):{}),null,2));

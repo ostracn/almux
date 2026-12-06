@@ -1241,3 +1241,72 @@ async fn overlapping_requests_in_one_session_keep_separate_retry_traces() {
         ]
     );
 }
+
+#[tokio::test]
+async fn profile_startup_reaches_upstream_once_per_attempt_and_preserves_headers() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let count = AtomicUsize::new(0);
+    let rig = Rig::custom(
+        move |_| {
+            if count.fetch_add(1, Ordering::SeqCst) == 1 {
+                limit_reply(now_secs() + 600.)
+            } else {
+                Reply::whole(
+                    200,
+                    &[],
+                    br#"{"usage":{"input_tokens":1,"output_tokens":1}}"#,
+                )
+            }
+        },
+        Arc::new(NoRunner),
+        |home, _| {
+            let ok = std::process::Command::new("python")
+                .args([
+                    "-c",
+                    r#"import sqlite3,sys
+db=sqlite3.connect(sys.argv[1])
+db.execute('CREATE TABLE startup_sessions(profile, role, session, token, policy)')
+db.execute("INSERT INTO startup_sessions VALUES('work','reviewer','s1','local-test','{}')")
+db.commit()"#,
+                ])
+                .arg(home.join("almux.db"))
+                .status()
+                .unwrap();
+            assert!(ok.success());
+        },
+    )
+    .await;
+    let mut body = serde_json::json!({"system":"stable","tools":[{"name":"ToolSearch"},{"name":"Artifact"}],
+        "messages":[{"role":"user","content":"review"}]});
+    for _ in 0..2 {
+        let response = rig
+            .post(body.to_string().as_bytes())
+            .header("x-almux-startup", "local-test")
+            .send()
+            .await
+            .unwrap();
+        assert!(response.status().is_success());
+        response.bytes().await.unwrap();
+        body["messages"].as_array_mut().unwrap().extend([
+            serde_json::json!({"role":"assistant","content":"done"}),
+            serde_json::json!({"role":"user","content":"again"}),
+        ]);
+    }
+    let seen = rig.seen();
+    assert_eq!(seen.len(), 3);
+    assert_eq!(seen[1].body, seen[2].body);
+    for call in &seen {
+        assert!(call.header("x-almux-startup").is_empty());
+        assert_eq!(call.header("anthropic-version"), vec!["2023-06-01"]);
+    }
+    let first: serde_json::Value = serde_json::from_slice(&seen[0].body).unwrap();
+    let second: serde_json::Value = serde_json::from_slice(&seen[1].body).unwrap();
+    assert_eq!(first["tools"][1]["defer_loading"], true);
+    assert_eq!(first["system"], second["system"]);
+    assert_eq!(first["messages"][0], second["messages"][0]);
+    assert_eq!(first["tools"], second["tools"]);
+    assert_eq!(
+        second.to_string().matches("[almux previous call]").count(),
+        1
+    );
+}

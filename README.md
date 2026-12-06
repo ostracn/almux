@@ -2,6 +2,47 @@
 
 Shared Claude login pool and agent factory server. Work in progress.
 
+## Profile and role startup
+
+`almux run default orchestrator` starts Claude in the current working directory. It uses the current Claude config directory, starts or verifies the shared almux service, and loads the orchestrator's pinned catalog. Run inside tmux or psmux for Claude-initiated pane delegation. The pool still needs its ordinary `ALMUX_HOME/config.toml`. The launcher needs Node 22.13+ and Python 3.10+ on PATH. Set `ALMUX_PYTHON` or `ALMUX_CLAUDE` to select a particular executable.
+
+Named profiles live in `ALMUX_HOME/profiles.json`. Each named profile selects an absolute Claude configuration directory, independent of which upstream login answers an inference. For example:
+
+```json
+{
+  "work": {
+    "configDir": "C:/Claude/profiles/work",
+    "defaults": { "memory": true },
+    "roles": {
+      "orchestrator": { "rewrite": { "tools": { "hot": ["Agent"] } } },
+      "reviewer": {
+        "instructions": "Report observed failures and the checks that establish them.",
+        "rewrite": { "skills": { "always_full": ["review:"] } }
+      }
+    }
+  }
+}
+```
+
+```powershell
+almux run work orchestrator --statusline
+almux run work reviewer -- "Review the current diff"
+almux run work reviewer --resume YOUR-SESSION-UUID
+```
+
+Profile defaults apply first, then the selected role, then the pinned role catalog's optional `startup.json`. Objects merge recursively and arrays replace the inherited list. A catalog revision can change its own `instructions`, Claude `settings`, and `rewrite` options. New sessions adopt it after validation. Resuming retains the original policy and revision. A delegated pane selects the child role under the parent's profile. Normal Claude project settings still apply.
+
+| Profile or role option | Behavior |
+|---|---|
+| `settings`, `plugins`, `instructions` | Claude settings overlay, absolute plugin directories, and optional role instructions. |
+| `filter` | Set `off_plugins`, `off_hooks`, or `off_skills` arrays to launch with a filtered copy of the user's settings, skills, agents, commands and instructions. Project-local hooks remain active. |
+| `rewrite` | Configure skill and agent listing lengths, full or on-demand skills, recent-use windows, hot and cold tools, optional specialist restrictions, subagent cache TTL, and optional system-prefix relocation. These decisions are frozen per conversation. Tool deferral requires ToolSearch. |
+| `memory`, `memoryHome` | Attach almnc memory MCP, project recall, and the user-facing session banner. Optionally select an absolute almnc store directory. |
+| `scanOnLaunch` | Invoke the installed almnc skill scanner for the selected Claude configuration. |
+| `nativeHttps`, `codeMode` | Use the installed almnc session-scoped HTTPS transport for native Claude features. Code Mode selects this transport automatically. Messages go through almux for rewriting, routing and accounting. Requires the direct Anthropic endpoint, compatible almnc and OpenSSL. |
+
+Memory, scanning, and native HTTPS integrations are opt-in and require almnc installed for the selected Python. The core profile and role launcher and its request rewriter run without almnc. The proxy reuses a Python stdio worker and applies startup rewrites before the retry loop. Unmanaged requests retain the existing proxy behavior. Configure a custom service endpoint with `ALMUX_UPSTREAM`. A launch using an existing gateway checks that the shared service uses the same endpoint.
+
 ### Per-call usage
 
 For requests carrying `x-claude-code-session-id`, `almux status` shows session totals and the latest upstream attempt. Context includes fresh input, cache reads, and cache writes for that attempt. Output is shown separately. Cached share divides session cache reads by all session input. Interrupted streams retain observed tokens and are marked partial.
