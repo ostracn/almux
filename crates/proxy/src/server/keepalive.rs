@@ -40,7 +40,10 @@ fn delay_for(body: &Value) -> Option<f64> {
 /// The smallest max_tokens that keeps the request valid. Thinking with a budget needs max_tokens above the budget.
 pub fn ping_tokens(body: &Value) -> u64 {
     let thinking = &body["thinking"];
-    match (thinking["type"].as_str(), thinking["budget_tokens"].as_u64()) {
+    match (
+        thinking["type"].as_str(),
+        thinking["budget_tokens"].as_u64(),
+    ) {
         (Some("enabled"), Some(budget)) => budget + 1,
         _ => 1,
     }
@@ -68,7 +71,11 @@ fn typed_text(message: &Value) -> String {
         return String::new();
     }
     let (mut parts, mut after_command) = (vec![], false);
-    for text in blocks.iter().filter(|b| b["type"] == "text").filter_map(|b| b["text"].as_str()) {
+    for text in blocks
+        .iter()
+        .filter(|b| b["type"] == "text")
+        .filter_map(|b| b["text"].as_str())
+    {
         let head = text.trim_start();
         if head.is_empty() || head.starts_with("<system-reminder>") {
             continue;
@@ -79,13 +86,25 @@ fn typed_text(message: &Value) -> String {
             parts.push(text);
         }
     }
-    parts.iter().filter(|p| !p.trim().is_empty()).copied().collect::<Vec<_>>().join("\n").trim().to_string()
+    parts
+        .iter()
+        .filter(|p| !p.trim().is_empty())
+        .copied()
+        .collect::<Vec<_>>()
+        .join("\n")
+        .trim()
+        .to_string()
 }
 
 /// One conversation thread: the session and its first human text (so `/clear` starts a new lane), or None when
 /// the request is not the main thread: no tools (titles, classifiers), a sub-agent, a fork, or a non-main class.
 fn lane_for(headers: &HeaderMap, session: &str, request: &Value) -> Option<String> {
-    let text = |name: &str| headers.get(name).and_then(|v| v.to_str().ok()).unwrap_or("");
+    let text = |name: &str| {
+        headers
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+    };
     let has_tools = request["tools"].as_array().is_some_and(|t| !t.is_empty());
     let main = matches!(text("x-claude-code-request-class"), "" | "main")
         && text("x-claude-code-agent-id").is_empty()
@@ -113,6 +132,7 @@ pub(super) struct Entry {
     path: String,
     body: Bytes,
     headers: HeaderMap,
+    rates: Option<[f64; 4]>,
     delay: Option<f64>,
     armed: f64,
     due: Mutex<f64>,
@@ -126,27 +146,47 @@ pub(super) struct Kept {
     session: String,
     path: String,
     body: Bytes,
+    rates: Option<[f64; 4]>,
     delay: Option<f64>,
 }
 
 impl Kept {
     /// None unless keepalive is on and this is a main-thread Messages request that is not itself a maintenance call.
-    pub(super) fn new(app: &App, parts: &axum::http::request::Parts, session: &str, body: &Bytes, wanted: bool) -> Option<Kept> {
+    pub(super) fn new(
+        app: &App,
+        parts: &axum::http::request::Parts,
+        session: &str,
+        body: &Bytes,
+        client: &Bytes,
+        rates: Option<[f64; 4]>,
+        wanted: bool,
+    ) -> Option<Kept> {
         if !app.config.keepalive.enabled || !wanted {
             return None;
         }
         let request: Value = serde_json::from_slice(body).ok()?;
-        let lane = lane_for(&parts.headers, session, &request)?;
+        let lane = lane_for(
+            &parts.headers,
+            session,
+            &serde_json::from_slice(client).ok()?,
+        )?;
         Some(Kept {
             lane,
             session: session.to_string(),
-            path: parts.uri.path_and_query().map(|p| p.as_str()).unwrap_or("").to_string(),
+            path: parts
+                .uri
+                .path_and_query()
+                .map(|p| p.as_str())
+                .unwrap_or("")
+                .to_string(),
             body: body.clone(),
+            rates,
             delay: delay_for(&request),
         })
     }
 
-    pub(super) fn entry(&self, login: &str, headers: HeaderMap) -> Entry {
+    pub(super) fn entry(&self, login: &str, mut headers: HeaderMap) -> Entry {
+        headers.insert("accept-encoding", HeaderValue::from_static("identity"));
         Entry {
             lane: self.lane.clone(),
             session: self.session.clone(),
@@ -154,6 +194,7 @@ impl Kept {
             path: self.path.clone(),
             body: self.body.clone(),
             headers,
+            rates: self.rates,
             delay: self.delay,
             armed: now(),
             due: Mutex::new(0.0),
@@ -213,7 +254,12 @@ impl Keepalive {
 
     pub(super) fn drop_session(&self, session: &str) {
         let mut state = self.state.lock().unwrap();
-        let lanes: Vec<String> = state.lanes.iter().filter(|e| !session.is_empty() && e.session == session).map(|e| e.lane.clone()).collect();
+        let lanes: Vec<String> = state
+            .lanes
+            .iter()
+            .filter(|e| !session.is_empty() && e.session == session)
+            .map(|e| e.lane.clone())
+            .collect();
         lanes.iter().for_each(|lane| state.remove(lane));
     }
 
@@ -283,11 +329,20 @@ async fn tick(app: &Arc<App>, entry: Arc<Entry>) {
         complete: ok,
         retry: false,
         keepalive: true,
-        cost_usd: None,
+        cost_usd: ok.then_some(entry.rates).flatten().map(|[i, o, r, w]| {
+            (tokens.input as f64 * i
+                + tokens.output as f64 * o
+                + tokens.cache_read as f64 * r
+                + tokens.cache_write as f64 * w)
+                / 1_000_000.
+        }),
     };
     let id = random_key().unwrap_or_default();
     let trace = Some((id.as_str(), 1, Some(status).filter(|s| *s > 0)));
-    if let Err(err) = app.store.record_attempt(&entry.session, &entry.login, &call, now(), trace) {
+    if let Err(err) = app
+        .store
+        .record_attempt(&entry.session, &entry.login, &call, now(), trace)
+    {
         eprintln!("almux: recording keepalive failed: {err}");
     }
     if (400..500).contains(&status) {
@@ -313,7 +368,6 @@ async fn send(app: &App, entry: &Entry) -> (u16, state::Tokens) {
         .client
         .post(format!("{}{}", app.upstream, entry.path))
         .headers(entry.headers.clone())
-        .header(header::ACCEPT_ENCODING, "identity")
         .timeout(PING_TIMEOUT)
         .body(body)
         .send()
@@ -339,11 +393,24 @@ impl Control {
     /// Each live lane with the seconds its next ping was scheduled for.
     pub fn pending(&self) -> Vec<(String, f64)> {
         let state = self.0.keepalive.state.lock().unwrap();
-        state.lanes.iter().map(|e| (e.lane.clone(), *e.due.lock().unwrap())).collect()
+        state
+            .lanes
+            .iter()
+            .map(|e| (e.lane.clone(), *e.due.lock().unwrap()))
+            .collect()
     }
 
     pub async fn fire(&self, lane: &str) {
-        let entry = self.0.keepalive.state.lock().unwrap().lanes.iter().find(|e| e.lane == lane).cloned();
+        let entry = self
+            .0
+            .keepalive
+            .state
+            .lock()
+            .unwrap()
+            .lanes
+            .iter()
+            .find(|e| e.lane == lane)
+            .cloned();
         if let Some(entry) = entry {
             tick(&self.0, entry).await;
         }
@@ -351,7 +418,15 @@ impl Control {
 
     /// What a Busy guard does: a real request in flight on the lane.
     pub fn hold(&self, lane: &str) -> impl Drop {
-        *self.0.keepalive.state.lock().unwrap().busy.entry(lane.to_string()).or_default() += 1;
+        *self
+            .0
+            .keepalive
+            .state
+            .lock()
+            .unwrap()
+            .busy
+            .entry(lane.to_string())
+            .or_default() += 1;
         Busy(self.0.clone(), lane.to_string())
     }
 }

@@ -39,7 +39,10 @@ struct Upstream {
 
 async fn upstream(State(up): State<Arc<Upstream>>, req: Request) -> Response {
     let (parts, body) = req.into_parts();
-    let body = axum::body::to_bytes(body, usize::MAX).await.unwrap().to_vec();
+    let body = axum::body::to_bytes(body, usize::MAX)
+        .await
+        .unwrap()
+        .to_vec();
     let streaming = serde_json::from_slice::<Value>(&body).is_ok_and(|b| b["stream"] == true);
     up.seen.lock().unwrap().push(Seen {
         path: parts.uri.path_and_query().unwrap().to_string(),
@@ -52,7 +55,10 @@ async fn upstream(State(up): State<Arc<Upstream>>, req: Request) -> Response {
         let read = *up.ping_cache_read.lock().unwrap();
         (*up.ping_status.lock().unwrap(), json!({"usage": {"input_tokens": 3, "cache_read_input_tokens": read, "output_tokens": 1}}).to_string())
     };
-    Response::builder().status(status).body(Body::from(text)).unwrap()
+    Response::builder()
+        .status(status)
+        .body(Body::from(text))
+        .unwrap()
 }
 
 struct Rig {
@@ -64,7 +70,12 @@ struct Rig {
 
 impl Rig {
     async fn new() -> Rig {
-        Rig::with(Keepalive { enabled: true, manual_timers: true, ..Default::default() }).await
+        Rig::with(Keepalive {
+            enabled: true,
+            manual_timers: true,
+            ..Default::default()
+        })
+        .await
     }
 
     async fn with(keepalive: Keepalive) -> Rig {
@@ -81,7 +92,11 @@ impl Rig {
         let home = tempfile::tempdir().unwrap();
         let dir = home.path().join("login-a");
         std::fs::create_dir_all(&dir).unwrap();
-        let expires = (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64) + 3_600_000;
+        let expires = (std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64)
+            + 3_600_000;
         std::fs::write(
             dir.join(".credentials.json"),
             format!(r#"{{"claudeAiOauth":{{"accessToken":"{TOKEN}","refreshToken":"r","expiresAt":{expires}}}}}"#),
@@ -91,7 +106,10 @@ impl Rig {
             mode: Mode::Fallback,
             cooldown_minutes: 30.0,
             keepalive,
-            logins: vec![LoginConfig { name: "a".into(), dir: dir.to_string_lossy().into_owned() }],
+            logins: vec![LoginConfig {
+                name: "a".into(),
+                dir: dir.to_string_lossy().into_owned(),
+            }],
         };
         let running = start(Options {
             home: home.path().to_path_buf(),
@@ -102,7 +120,12 @@ impl Rig {
         })
         .await
         .unwrap();
-        Rig { up, running, client: reqwest::Client::builder().no_proxy().build().unwrap(), home }
+        Rig {
+            up,
+            running,
+            client: reqwest::Client::builder().no_proxy().build().unwrap(),
+            home,
+        }
     }
 
     /// A real request; returns once its body has been read to the end, which is after the lane was armed.
@@ -113,7 +136,10 @@ impl Rig {
     async fn real_with(&self, body: &Value, session: &str, headers: &[(&str, &str)]) -> u16 {
         let mut request = self
             .client
-            .post(format!("http://{}/v1/messages?beta=true", self.running.addr))
+            .post(format!(
+                "http://{}/v1/messages?beta=true",
+                self.running.addr
+            ))
             .header("x-claude-code-session-id", session)
             .header("content-type", "application/json")
             .body(body.to_string());
@@ -131,7 +157,12 @@ impl Rig {
     }
 
     fn timers(&self) -> Vec<f64> {
-        self.running.keepalive.pending().into_iter().map(|(_, secs)| secs).collect()
+        self.running
+            .keepalive
+            .pending()
+            .into_iter()
+            .map(|(_, secs)| secs)
+            .collect()
     }
 
     fn lane(&self) -> String {
@@ -171,7 +202,8 @@ fn body(ttl: Option<&str>, text: &str, tools: bool) -> Value {
         "system": [{"type": "text", "text": "system", "cache_control": mark}],
         "messages": [{"role": "user", "content": text}]});
     if tools {
-        out["tools"] = json!([{"name": "Bash", "description": "run", "input_schema": {"type": "object"}}]);
+        out["tools"] =
+            json!([{"name": "Bash", "description": "run", "input_schema": {"type": "object"}}]);
     }
     out
 }
@@ -183,7 +215,11 @@ fn plain() -> Value {
 #[tokio::test(flavor = "multi_thread")]
 async fn off_by_default() {
     assert!(!Keepalive::default().enabled);
-    let rig = Rig::with(Keepalive { manual_timers: true, ..Default::default() }).await;
+    let rig = Rig::with(Keepalive {
+        manual_timers: true,
+        ..Default::default()
+    })
+    .await;
     rig.real(&plain()).await;
     assert!(rig.stopped());
 }
@@ -230,17 +266,29 @@ async fn a_request_without_tools_is_never_pinged() {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_auxiliary_class_request_creates_no_lane() {
     let rig = Rig::new().await;
-    rig.real_with(&plain(), SESSION, &[("x-claude-code-request-class", "auxiliary")]).await;
+    rig.real_with(
+        &plain(),
+        SESSION,
+        &[("x-claude-code-request-class", "auxiliary")],
+    )
+    .await;
     assert!(rig.stopped());
-    rig.real_with(&plain(), SESSION, &[("x-claude-code-request-class", "main")]).await;
+    rig.real_with(
+        &plain(),
+        SESSION,
+        &[("x-claude-code-request-class", "main")],
+    )
+    .await;
     assert_eq!(rig.timers().len(), 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_sub_agent_or_fork_is_never_pinged() {
     let rig = Rig::new().await;
-    rig.real_with(&plain(), SESSION, &[("x-claude-code-agent-id", "a1")]).await;
-    rig.real_with(&plain(), SESSION, &[("x-claude-code-agent-type", "fork")]).await;
+    rig.real_with(&plain(), SESSION, &[("x-claude-code-agent-id", "a1")])
+        .await;
+    rig.real_with(&plain(), SESSION, &[("x-claude-code-agent-type", "fork")])
+        .await;
     assert!(rig.stopped());
 }
 
@@ -262,14 +310,34 @@ async fn a_new_request_rearms_the_lane() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_oldest_lane_is_evicted_over_the_limit() {
-    let rig = Rig::with(Keepalive { enabled: true, manual_timers: true, max_lanes: 2, ..Default::default() }).await;
+    let rig = Rig::with(Keepalive {
+        enabled: true,
+        manual_timers: true,
+        max_lanes: 2,
+        ..Default::default()
+    })
+    .await;
     for n in 0..3 {
-        rig.real_with(&body(None, &format!("conversation {n}"), true), SESSION, &[]).await;
+        rig.real_with(
+            &body(None, &format!("conversation {n}"), true),
+            SESSION,
+            &[],
+        )
+        .await;
     }
     assert_eq!(rig.timers().len(), 2);
     let first = rig.running.keepalive.pending();
-    rig.real_with(&body(None, "conversation 0", true), SESSION, &[]).await;
-    assert_ne!(first.iter().map(|l| &l.0).collect::<Vec<_>>(), rig.running.keepalive.pending().iter().map(|l| &l.0).collect::<Vec<_>>());
+    rig.real_with(&body(None, "conversation 0", true), SESSION, &[])
+        .await;
+    assert_ne!(
+        first.iter().map(|l| &l.0).collect::<Vec<_>>(),
+        rig.running
+            .keepalive
+            .pending()
+            .iter()
+            .map(|l| &l.0)
+            .collect::<Vec<_>>()
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -281,12 +349,18 @@ async fn a_ping_changes_only_stream_and_max_tokens() {
     assert_eq!(seen.len(), 2);
     assert_eq!(seen[1].path, seen[0].path);
     assert_eq!(seen[1].authorization, format!("Bearer {TOKEN}"));
-    let (mut a, b): (Value, Value) = (serde_json::from_slice(&seen[0].body).unwrap(), serde_json::from_slice(&seen[1].body).unwrap());
+    let (mut a, b): (Value, Value) = (
+        serde_json::from_slice(&seen[0].body).unwrap(),
+        serde_json::from_slice(&seen[1].body).unwrap(),
+    );
     assert_eq!((&b["stream"], &b["max_tokens"]), (&json!(false), &json!(1)));
     a["stream"] = json!(false);
     a["max_tokens"] = json!(1);
     assert_eq!(a, b);
-    assert_eq!(a.as_object().unwrap().keys().collect::<Vec<_>>(), b.as_object().unwrap().keys().collect::<Vec<_>>());
+    assert_eq!(
+        a.as_object().unwrap().keys().collect::<Vec<_>>(),
+        b.as_object().unwrap().keys().collect::<Vec<_>>()
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -308,8 +382,12 @@ fn a_thinking_budget_is_kept_and_max_tokens_stays_above_it() {
     let mut sent = sent;
     sent["thinking"] = thinking.clone();
     sent["output_config"] = json!({"effort": "low"});
-    let out: Value = serde_json::from_slice(&ping_body(sent.to_string().as_bytes()).unwrap()).unwrap();
-    assert_eq!((&out["max_tokens"], &out["thinking"], &out["output_config"]), (&json!(2049), &thinking, &json!({"effort": "low"})));
+    let out: Value =
+        serde_json::from_slice(&ping_body(sent.to_string().as_bytes()).unwrap()).unwrap();
+    assert_eq!(
+        (&out["max_tokens"], &out["thinking"], &out["output_config"]),
+        (&json!(2049), &thinking, &json!({"effort": "low"}))
+    );
     assert_eq!(ping_tokens(&json!({"thinking": {"type": "adaptive"}})), 1);
 }
 
@@ -393,7 +471,13 @@ async fn a_success_resets_the_failure_count() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_idle_cap_stops_the_lane_without_a_ping() {
-    let rig = Rig::with(Keepalive { enabled: true, manual_timers: true, max_idle_minutes: 0.001, ..Default::default() }).await;
+    let rig = Rig::with(Keepalive {
+        enabled: true,
+        manual_timers: true,
+        max_idle_minutes: 0.001,
+        ..Default::default()
+    })
+    .await;
     rig.real(&plain()).await;
     tokio::time::sleep(Duration::from_millis(150)).await;
     rig.fire().await;
@@ -406,7 +490,8 @@ async fn the_session_end_endpoint_drops_only_that_sessions_lanes() {
     let rig = Rig::new().await;
     let other = "2bbbbbbb-2222-3333-4444-555555555555";
     rig.real(&plain()).await;
-    rig.real_with(&body(None, "other chat", true), other, &[]).await;
+    rig.real_with(&body(None, "other chat", true), other, &[])
+        .await;
     assert_eq!(rig.timers().len(), 2);
     let end = |key: &str| {
         rig.client
@@ -433,7 +518,10 @@ async fn the_login_is_never_written_to_disk() {
             stack.extend(std::fs::read_dir(&path).unwrap().map(|e| e.unwrap().path()));
         } else if !path.ends_with(".credentials.json") {
             let bytes = std::fs::read(&path).unwrap();
-            assert!(!bytes.windows(TOKEN.len()).any(|w| w == TOKEN.as_bytes()), "{path:?}");
+            assert!(
+                !bytes.windows(TOKEN.len()).any(|w| w == TOKEN.as_bytes()),
+                "{path:?}"
+            );
         }
     }
 }

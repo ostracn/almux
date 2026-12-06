@@ -379,6 +379,7 @@ async fn handle(
     resp: reqwest::Response,
     mut attempt: Attempt,
     arm: Option<keepalive::Entry>,
+    busy: Option<keepalive::Busy>,
 ) -> (Response, bool) {
     attempt.http_status = Some(resp.status().as_u16());
     let usage: Vec<(String, String)> = resp
@@ -419,6 +420,7 @@ async fn handle(
     let app = app.clone();
     let (login, session) = (login.to_string(), session.to_string());
     tokio::spawn(async move {
+        let _busy = busy; // the lane stays busy until the body ends
         let status = resp.status().as_u16();
         let success = resp.status().is_success();
         let mut eof = false;
@@ -520,6 +522,7 @@ where
     } else {
         body
     };
+    let client = body.clone();
     let (body, rates) = if messages {
         prepare_message(&app, &session, body, keepalive)
     } else {
@@ -528,8 +531,15 @@ where
     let Ok(request_id) = random_key() else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
-    let kept = keepalive::Kept::new(&app, &parts, &session, &body, messages && !keepalive);
-    let _busy = kept.as_ref().map(|k| k.busy(&app));
+    let kept = keepalive::Kept::new(
+        &app,
+        &parts,
+        &session,
+        &body,
+        &client,
+        rates,
+        messages && !keepalive,
+    );
     let arm = |login: &str, auth: &HeaderValue| {
         kept.as_ref()
             .map(|k| k.entry(login, upstream_headers(&parts.headers, auth.clone())))
@@ -544,11 +554,21 @@ where
     };
     let first_attempt = attempt(1);
     let first_arm = arm(&login, &auth);
+    let first_busy = kept.as_ref().map(|k| k.busy(&app));
     let Ok(resp) = send(upstream_request(&app, &parts, &body, auth)).await else {
         first_attempt.record(&app, &session, &login, Default::default(), false);
         return StatusCode::BAD_GATEWAY.into_response();
     };
-    let (first, limited) = handle(&app, &login, &session, resp, first_attempt, first_arm).await;
+    let (first, limited) = handle(
+        &app,
+        &login,
+        &session,
+        resp,
+        first_attempt,
+        first_arm,
+        first_busy,
+    )
+    .await;
     if !limited {
         return first;
     }
@@ -558,10 +578,12 @@ where
     // Like almnc: the second login's reply replaces the first 429 only when it succeeded.
     let retry = attempt(2);
     let retry_arm = arm(&next, &auth);
+    let retry_busy = kept.as_ref().map(|k| k.busy(&app));
     match send(upstream_request(&app, &parts, &body, auth)).await {
         Ok(resp) => {
             let use_reply = resp.status().as_u16() < 400;
-            let (response, _) = handle(&app, &next, &session, resp, retry, retry_arm).await;
+            let (response, _) =
+                handle(&app, &next, &session, resp, retry, retry_arm, retry_busy).await;
             if use_reply {
                 response
             } else {
@@ -658,11 +680,16 @@ fn control_key_matches(app: &App, headers: &HeaderMap) -> bool {
 }
 
 /// A session ended: stop pinging its lanes. Needs the control key; forwards nothing.
-async fn session_end(State(app): State<Arc<App>>, headers: HeaderMap, Json(body): Json<serde_json::Value>) -> Response {
+async fn session_end(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    Json(body): Json<serde_json::Value>,
+) -> Response {
     if !is_local_request(&headers, app.port) || !control_key_matches(&app, &headers) {
         return StatusCode::FORBIDDEN.into_response();
     }
-    app.keepalive.drop_session(body["session_id"].as_str().unwrap_or(""));
+    app.keepalive
+        .drop_session(body["session_id"].as_str().unwrap_or(""));
     Json(serde_json::json!({"ended": true})).into_response()
 }
 
@@ -804,7 +831,12 @@ pub async fn start(options: Options) -> std::io::Result<Running> {
     let handle = tokio::spawn(async move {
         let _ = axum::serve(listener, router).await;
     });
-    Ok(Running { addr, key, handle, keepalive: control })
+    Ok(Running {
+        addr,
+        key,
+        handle,
+        keepalive: control,
+    })
 }
 
 #[cfg(test)]
