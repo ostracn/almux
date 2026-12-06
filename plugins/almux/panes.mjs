@@ -31,8 +31,12 @@ function runMux(binary,args,env) {
   return r.stdout.trim();
 }
 
-function runGit(cwd,args) {
-  const r=spawnSync('git',['-C',cwd,...args],{encoding:'utf8',timeout:30000,windowsHide:true});
+// The proxy kills the whole dispatch after 25 s; Git gets what is left of 15 s so the 8 s split still fits
+// and a slow checkout ends as a failed task, not a row stuck in 'opening'.
+function runGit(cwd,args,deadline=Date.now()+15000) {
+  const timeout=deadline-Date.now();
+  if (timeout<=0) throw new Error('git timed out');
+  const r=spawnSync('git',['-C',cwd,...args],{encoding:'utf8',timeout,killSignal:'SIGKILL',windowsHide:true});
   if (r.error || r.status!==0) throw new Error(r.error?.message || r.stderr.trim() || 'git failed');
   return r.stdout.trim();
 }
@@ -49,7 +53,9 @@ export function allocateWorktree(cwd,task,git=runGit) {
   return {cwd:path,branch};
 }
 
-export function dispatchPane(db, request, {home, script, muxCall=runMux, git=runGit}) {
+export function dispatchPane(db, request, {home, script, muxCall=runMux, git}) {
+  const deadline=Date.now()+15000;
+  git ??= (cwd,args)=>runGit(cwd,args,deadline);
   const {profile,parent,task,prompt}=request;
   text(profile,'profile',4096); text(parent,'parent',256); text(prompt,'prompt',16000);
   if (typeof task!=='string' || !/^[a-zA-Z0-9_-]{1,80}$/.test(task)) throw new Error('Use a stable task name up to 80 letters, digits, hyphens or underscores');

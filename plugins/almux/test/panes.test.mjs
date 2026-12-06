@@ -87,10 +87,10 @@ test('each child gets its own worktree in <repo>-wt named after its branch',t=>{
   git('-c','user.name=t','-c','user.email=t@t','commit','-q','--allow-empty','-m','init');
   const tree=allocateWorktree(repo,'fix-login');
   assert.equal(tree.branch,'pane/fix-login');
-  assert.equal(realpathSync(tree.cwd),realpathSync(join(root,'proj-wt','pane-fix-login')));
+  assert.equal(realpathSync.native(tree.cwd),realpathSync.native(join(root,'proj-wt','pane-fix-login')));
   assert.equal(spawnSync('git',['-C',tree.cwd,'branch','--show-current'],{encoding:'utf8'}).stdout.trim(),'pane/fix-login');
   // From inside a worktree the folder still sits beside the main checkout.
-  assert.equal(realpathSync(allocateWorktree(tree.cwd,'second').cwd),realpathSync(join(root,'proj-wt','pane-second')));
+  assert.equal(realpathSync.native(allocateWorktree(tree.cwd,'second').cwd),realpathSync.native(join(root,'proj-wt','pane-second')));
   assert.throws(()=>allocateWorktree(repo,'fix-login'),/already exists/);
   assert.deepEqual(allocateWorktree(root,'x'),{cwd:root});
 });
@@ -111,4 +111,16 @@ test('dispatch launches the child in its worktree and fails the task when alloca
   assert.equal(claimPane(db,job.child).cwd,dir);
   const bad=dispatchPane(db,{profile:'work',parent:'parent',prompt:'p',task:'bad'},{home,script,muxCall,git});
   assert.equal(bad.state,'failed'); assert.match(bad.error,/Worktree: branch exists/);
+});
+
+test('a git call that outlives the dispatch budget fails the task instead of hanging',t=>{
+  const home=mkdtempSync(join(tmpdir(),'almux pane slow '));
+  const db=openMailbox(home);
+  t.after(()=>{db.close();rmSync(home,{force:true,recursive:true});});
+  initPanes(db);
+  db.prepare('INSERT INTO mailbox_sessions VALUES(?,?,?,?)').run('work','parent','%3','tmux');
+  registerParent(db,{profile:'work',session:'parent',feature:'f'},home,false,{});
+  const muxCall=(b,args)=>args[0]==='show-options'?JSON.stringify(['work','parent']):'%5';
+  const job=dispatchPane(db,{profile:'work',parent:'parent',prompt:'p',task:'slow'},{home,script,muxCall,git:()=>{throw new Error('git timed out');}});
+  assert.equal(job.state,'failed'); assert.match(job.error,/timed out/);
 });
