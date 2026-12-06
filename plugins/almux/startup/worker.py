@@ -1,4 +1,5 @@
 """Local stdio worker. Only the proxy knows its pipes. No network or model calls."""
+import copy
 import json
 import sqlite3
 import sys
@@ -7,6 +8,7 @@ from types import SimpleNamespace
 
 from .prefix import SysPrefixLayer
 from . import request
+from . import engine_almnc
 from .layers import AgentsLayer, ForceAgentsLayer, SkillsLayer, SubTtlLayer, ToolsLayer
 
 DEFAULTS = {
@@ -82,8 +84,23 @@ def rewrite(db, sessions, token, headers, body):
         if note:
             from .layers import _insert_before_last
             _insert_before_last(messages[turns[0]],note)
-    for layer in LAYERS:
-        layer.transform(body,ctx)
+    engine = policy.get("startupEngine") or "almux"
+    if engine == "almux":
+        for layer in LAYERS:
+            layer.transform(body,ctx)
+    else:
+        sent = engine_almnc.rewrite(body, session, headers, profile, role, cfg)
+        if engine == "compare" or sent is None:  # almux's copy decides what is sent until the two agree
+            ours = copy.deepcopy(body)
+            for layer in LAYERS:
+                layer.transform(ours,ctx)
+            if engine == "compare":
+                engine_almnc.compare(Path(sys.argv[1]) if len(sys.argv) > 1 else Path("."), session, ctx.lane, ours, sent)
+            body.clear()
+            body.update(ours)
+        else:
+            body.clear()
+            body.update(sent)
     uses = set()
     for msg in messages:
         for block in request.blocks(msg):

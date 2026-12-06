@@ -37,6 +37,7 @@ Profile defaults apply first, then the selected role, then the pinned role catal
 | `settings`, `plugins`, `instructions` | Claude settings overlay, absolute plugin directories, and optional role instructions. |
 | `filter` | Set `off_plugins`, `off_hooks`, or `off_skills` arrays to launch with a filtered copy of the user's settings, skills, agents, commands and instructions. Project-local hooks remain active. |
 | `rewrite` | Configure skill and agent listing lengths, full or on-demand skills, recent-use windows, hot and cold tools, optional specialist restrictions, subagent cache TTL, and optional system-prefix relocation. These decisions are frozen per conversation. Tool deferral requires ToolSearch. |
+| `startupEngine` | Which code shortens the startup listings: `almux` (default, almux's own copy), `almnc` (`almnc worker`, falling back to almux's copy if it fails), or `compare` (send almux's result and log whether almnc's matched to `startup-compare.jsonl` in the almux home). |
 | `memory`, `memoryHome` | Attach almnc memory MCP, project recall, and the user-facing session banner. Optionally select an absolute almnc store directory. |
 | `scanOnLaunch` | Invoke the installed almnc skill scanner for the selected Claude configuration. |
 | `nativeHttps`, `codeMode` | Use the installed almnc session-scoped HTTPS transport for native Claude features. Code Mode selects this transport automatically. Messages go through almux for rewriting, routing and accounting. Requires the direct Anthropic endpoint, compatible almnc and OpenSSL. |
