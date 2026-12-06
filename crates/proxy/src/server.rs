@@ -52,6 +52,7 @@ const MAX_REQUEST_BYTES: usize = 32 * 1024 * 1024;
 const REFRESH_RETRY_SECS: f64 = 15.0 * 60.0;
 
 struct App {
+    startup: crate::startup::Startup,
     config: Config,
     home: PathBuf,
     upstream: String,
@@ -486,7 +487,19 @@ async fn proxy_v1(State(app): State<Arc<App>>, req: Request) -> Response {
         .headers
         .get("x-almux-keepalive")
         .is_some_and(|v| v == "1");
-    let (body, rates) = if parts.uri.path() == "/v1/messages" {
+    let messages = parts.uri.path() == "/v1/messages";
+    let body = if !keepalive && (messages || parts.uri.path() == "/v1/messages/count_tokens") {
+        match app.startup.apply(&app.home, &parts.headers, body).await {
+            Ok(body) => body,
+            Err(error) => {
+                eprintln!("almux startup: {error}");
+                return StatusCode::SERVICE_UNAVAILABLE.into_response();
+            }
+        }
+    } else {
+        body
+    };
+    let (body, rates) = if messages {
         prepare_message(&app, &session, body, keepalive)
     } else {
         (body, None)
@@ -615,6 +628,22 @@ fn control_key_matches(app: &App, headers: &HeaderMap) -> bool {
         .is_some_and(|k| bool::from(k.as_bytes().ct_eq(app.key.as_bytes())))
 }
 
+async fn startup_service(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
+    use sha2::{Digest, Sha256};
+    if !is_local_request(&headers, app.port) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let Some(challenge) = headers
+        .get("x-almux-challenge")
+        .and_then(|h| h.to_str().ok())
+        .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+    else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let proof = Sha256::digest(format!("almux-startup-v1/{challenge}/{}", app.key));
+    Json(serde_json::json!({"proof":format!("{proof:x}"),"upstreamHash":format!("{:x}",Sha256::digest(app.upstream.as_bytes()))})).into_response()
+}
+
 async fn status(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
     if !control_key_matches(&app, &headers) {
         return StatusCode::UNAUTHORIZED.into_response();
@@ -710,6 +739,7 @@ pub async fn start(options: Options) -> std::io::Result<Running> {
         .map(|l| (l.name.clone(), Arc::default()))
         .collect();
     let app = Arc::new(App {
+        startup: Default::default(),
         config: options.config,
         home: options.home,
         upstream: options.upstream.trim_end_matches('/').to_string(),
@@ -727,6 +757,7 @@ pub async fn start(options: Options) -> std::io::Result<Running> {
     let router = Router::new()
         .route("/v1/{*rest}", post(proxy_v1))
         .route("/api/status", get(status))
+        .route("/api/startup", get(startup_service))
         .route("/api/panes", post(open_pane))
         .with_state(app);
     let handle = tokio::spawn(async move {
@@ -743,6 +774,7 @@ mod pane_tests {
     async fn authenticate_orchestrator_control_before_dispatch() {
         let home = tempfile::tempdir().unwrap();
         let app = Arc::new(App {
+            startup: Default::default(),
             config: pool::config::parse("").unwrap(),
             home: home.path().to_owned(),
             upstream: String::new(),

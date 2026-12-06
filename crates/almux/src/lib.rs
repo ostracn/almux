@@ -2,13 +2,14 @@ use proxy::status::StatusReport;
 
 pub const DEFAULT_PORT: u16 = 7878;
 
-const USAGE: &str = "usage: almux serve [--port N] | almux status | almux mailbox <command> [args]";
+const USAGE: &str = "usage: almux serve [--port N] | almux run <profile> <role> [-- <claude args>] | almux status | almux mailbox <command> [args]";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
     Serve { port: u16 },
     Status,
     Mailbox(Vec<String>),
+    Run(Vec<String>),
 }
 
 pub fn parse_args(args: &[String]) -> Result<Command, String> {
@@ -28,6 +29,7 @@ pub fn parse_args(args: &[String]) -> Result<Command, String> {
                 .chain(rest.iter().map(|s| s.to_string()))
                 .collect(),
         )),
+        ["run", _, _, ..] => Ok(Command::Run(args[1..].to_vec())),
         ["status"] => Ok(Command::Status),
         _ => Err(USAGE.to_string()),
     }
