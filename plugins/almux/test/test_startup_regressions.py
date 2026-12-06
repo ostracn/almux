@@ -8,6 +8,7 @@ from unittest.mock import Mock
 from types import SimpleNamespace
 
 
+@unittest.skipUnless(find_spec("getalmnc"), "almnc not installed")
 class NativeRouting(unittest.TestCase):
     def test_only_model_routes_receive_the_local_startup_header(self):
         from startup.native_https import NativeRequest

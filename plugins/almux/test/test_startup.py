@@ -4,6 +4,7 @@ import contextlib
 import email.message
 import io
 import json
+import os
 import sqlite3
 import subprocess
 import sys
@@ -51,8 +52,20 @@ def text_of(body, at=0):
 SUB = {"x-claude-code-agent-id": "a1", "x-claude-code-agent-type": "reviewer"}
 
 
+def fake_almnc(body, *args):
+    """Stands in for almnc in these tests: defers the cold Artifact tool, as almnc's startup layers do."""
+    out = copy.deepcopy(body)
+    for tool in out.get("tools") or []:
+        if tool.get("name") == "Artifact":
+            tool["defer_loading"] = True
+    return out
+
+
 class Harness(unittest.TestCase):
     def setUp(self):
+        patcher = mock.patch("startup.almnc.rewrite", side_effect=fake_almnc)
+        patcher.start()
+        self.addCleanup(patcher.stop)
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.home = Path(self.tmp.name)
@@ -163,7 +176,7 @@ class TestMemoryRecall(Harness):
         with mock.patch.dict(sys.modules, gone), contextlib.redirect_stderr(io.StringIO()) as err:
             self.assertIs(self.go(body), body)
         self.assertIn("ModuleNotFoundError", err.getvalue())
-        self.assertEqual(len(request.blocks(body["messages"][0])), 2)  # reminder + typed text, no note
+        self.assertEqual(len(request.blocks(body["messages"][0])), 1)  # typed text only, no note
 
     def test_failure_is_frozen_for_the_conversation(self):
         self.pin(memory=True, memoryHome=str(self.home))
@@ -197,12 +210,13 @@ class TestWorkerProcess(Harness):
                  json.dumps({"token": "good", "headers": {"x-claude-code-request-class": "title"}, "body": body})]
         self.sessions.close()
         run = subprocess.run([sys.executable, "-B", "-m", "startup.worker", str(self.home)], cwd=ROOT,
-                             input=("\n".join(lines) + "\n").encode(), capture_output=True, timeout=60)
+                             input=("\n".join(lines) + "\n").encode(), capture_output=True, timeout=60,
+                             env={**os.environ, "ALMUX_ALMNC": str(self.home / "no-almnc")})  # never the owner's almnc
         self.sessions = sqlite3.connect(self.home / "almux.db")
         self.assertEqual(run.returncode, 0, run.stderr)
         replies = [json.loads(x) for x in run.stdout.decode().splitlines()]
         self.assertEqual(len(replies), 4)
-        self.assertTrue(replies[0]["body"]["tools"][1]["defer_loading"])
+        self.assertIsNone(replies[0]["body"])  # without almnc the request goes unshortened
         self.assertEqual(replies[1], {"error": "startup rewrite failed"})
         self.assertEqual(replies[2], {"error": "startup rewrite failed"})
         self.assertEqual(replies[3], {"body": None})  # a title request is not a thread

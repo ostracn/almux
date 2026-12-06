@@ -13,6 +13,7 @@ import sys
 import time
 
 _worker = None
+_incompatible = False  # an almnc without startup_only is not launched again
 _lines = None
 _n = 0
 WAIT = 8  # seconds; well inside the proxy's 20s for the whole startup exchange
@@ -20,7 +21,7 @@ WAIT = 8  # seconds; well inside the proxy's 20s for the whole startup exchange
 
 def _start():
     """Start almnc, and use it only if it says it can run the startup layers alone (almnc #228 and later)."""
-    global _lines
+    global _lines, _incompatible
     command = os.environ.get("ALMUX_ALMNC", "almnc")
     proc = subprocess.Popen([command, "worker"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                             text=True, encoding="utf-8")
@@ -35,6 +36,7 @@ def _start():
         raise
     if "startup_only" not in (hello.get("capabilities") or []):
         proc.kill()
+        _incompatible = True
         raise ValueError("this almnc cannot run the startup layers alone; update almnc")
     return proc
 
@@ -42,6 +44,8 @@ def _start():
 def rewrite(body, session, headers, profile, role, settings):
     """The body almnc would send, or None when almnc is unavailable or fails."""
     global _worker, _n
+    if _incompatible:
+        return None
     try:
         if _worker is None or _worker.poll() is not None:
             _worker = _start()
