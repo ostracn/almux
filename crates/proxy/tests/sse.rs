@@ -75,3 +75,21 @@ fn truncated_deflate_keeps_counted_tokens() {
     let tokens = scan_truncated("deflate", encoder.finish().unwrap(), 4);
     assert_eq!(tokens.input, 7);
 }
+
+#[test]
+fn invalid_gzip_trailer_preserves_observed_usage_as_partial() {
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+    encoder.write_all(STREAM.as_bytes()).unwrap();
+    encoder
+        .write_all(b"data: {\"type\":\"message_stop\"}\n\n")
+        .unwrap();
+    let mut bytes = encoder.finish().unwrap();
+    let trailer = bytes.len() - 8;
+    bytes[trailer] ^= 1;
+    let mut scanner = UsageScanner::new(Some("gzip"));
+    scanner.feed(&bytes[..trailer]);
+    scanner.feed(&bytes[trailer..]);
+    let (usage, complete) = scanner.finish_usage();
+    assert_eq!(usage.output, 5);
+    assert!(!complete);
+}

@@ -229,23 +229,38 @@ fn is_local_request(headers: &HeaderMap, port: u16) -> bool {
     host.is_some_and(|h| h == format!("127.0.0.1:{port}") || h == format!("localhost:{port}"))
 }
 
+fn hop_header(headers: &HeaderMap, name: &header::HeaderName) -> bool {
+    HOP.contains(&name.as_str())
+        || headers
+            .get_all(header::CONNECTION)
+            .iter()
+            .filter_map(|value| value.to_str().ok())
+            .flat_map(|value| value.split(','))
+            .any(|token| token.trim().eq_ignore_ascii_case(name.as_str()))
+}
+
+fn upstream_headers(incoming: &HeaderMap, authorization: HeaderValue) -> HeaderMap {
+    let mut headers = HeaderMap::new();
+    for (k, v) in incoming {
+        if !k.as_str().starts_with("x-almux-")
+            && k != header::AUTHORIZATION
+            && k != CLIENT_KEY
+            && !hop_header(incoming, k)
+        {
+            headers.append(k.clone(), v.clone());
+        }
+    }
+    headers.insert(header::AUTHORIZATION, authorization);
+    headers
+}
+
 async fn send(
     app: &App,
     parts: &axum::http::request::Parts,
     body: &Bytes,
     authorization: HeaderValue,
 ) -> Result<reqwest::Response, reqwest::Error> {
-    let mut headers = HeaderMap::new();
-    for (k, v) in &parts.headers {
-        if k.as_str() != "x-almux-keepalive"
-            && k != header::AUTHORIZATION
-            && k != CLIENT_KEY
-            && !HOP.contains(&k.as_str())
-        {
-            headers.append(k.clone(), v.clone());
-        }
-    }
-    headers.insert(header::AUTHORIZATION, authorization);
+    let headers = upstream_headers(&parts.headers, authorization);
     let pq = parts.uri.path_and_query().map(|p| p.as_str()).unwrap_or("");
     app.client
         .post(format!("{}{}", app.upstream, pq))
@@ -258,7 +273,7 @@ async fn send(
 fn response_builder(resp: &reqwest::Response) -> axum::http::response::Builder {
     let mut builder = Response::builder().status(resp.status().as_u16());
     for (k, v) in resp.headers() {
-        if !HOP.contains(&k.as_str()) {
+        if !hop_header(resp.headers(), k) {
             builder = builder.header(k, v);
         }
     }
@@ -774,5 +789,30 @@ mod pane_tests {
             .await
             .unwrap();
         assert!(std::str::from_utf8(&body).unwrap().contains("orchestrator"));
+    }
+}
+
+#[cfg(test)]
+mod forwarding_tests {
+    use super::*;
+    #[test]
+    fn local_controls_and_connection_options_stay_on_the_local_hop() {
+        let mut incoming = HeaderMap::new();
+        for name in [
+            "x-almux-key",
+            "x-almux-keepalive",
+            "x-local-only",
+            "anthropic-version",
+        ] {
+            incoming.insert(name, HeaderValue::from_static("example"));
+        }
+        incoming.insert(
+            header::CONNECTION,
+            HeaderValue::from_static("keep-alive, X-Local-Only"),
+        );
+        let sent = upstream_headers(&incoming, HeaderValue::from_static("Bearer upstream"));
+        assert_eq!(sent.len(), 2);
+        assert_eq!(sent[header::AUTHORIZATION], "Bearer upstream");
+        assert_eq!(sent["anthropic-version"], "example");
     }
 }

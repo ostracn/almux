@@ -23,9 +23,14 @@ test('completion survives restart; dead panes release capacity and unavailable m
   assert.match(result.commit,/^[0-9a-f]{40}$/);
   db.close();db=openMailbox(home);initPanes(db);
   assert.deepEqual(finishWorker(db,'work','one','exited','later'),result);
+  assert.deepEqual(finishWorker(db,'work','one','completed','Reviewed','node --test: passed',true),result);
+  assert.throws(()=>finishWorker(db,'work','one','failed','Different report','checks failed',true),/different terminal report/);
   db.exec('UPDATE worker_lifecycle SET created=0');
   reconcileWorkers(db,'work','lead',()=>{throw Error('offline');});
-  assert.equal(workers(db,'work','lead')[0].state,'starting');
+  for(const listing of ['', '%1 ["other","lead"]']) {
+    reconcileWorkers(db,'work','lead',()=>listing);
+    assert.equal(workers(db,'work','lead')[0].state,'starting');
+  }
   reconcileWorkers(db,'work','lead',()=>'%1 ["work","lead"]');
   assert.equal(workers(db,'work','lead')[0].state,'disappeared');
   assert.equal(db.prepare("SELECT count(*) n FROM mailbox_items WHERE recipient='lead'").get().n,2);

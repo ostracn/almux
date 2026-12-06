@@ -76,7 +76,7 @@ function invoke(name,input={}) {
     box.post({body:'Approve role '+role+' catalog proposal '+proposal+' ('+reason+'), changing '+review.join(', ')+(risky.length?' (runs code or grants tools: '+risky.join(', ')+')':'')+'? Run: almux mailbox catalog-approve '+JSON.stringify({role,proposal})+' (add "reject":true to refuse).'}))[name](input);
   if(name==='review_worker')return reviewWorker(db,ctx,input);
   if(name==='workers')return workerStatus(db,ctx.profile,ctx.session || '');
-  if(name==='finish_worker')return finishWorker(db,ctx.profile,ctx.session,input.state,input.summary,input.checks);
+  if(name==='finish_worker')return finishWorker(db,ctx.profile,ctx.session,input.state,input.summary,input.checks,true);
   if (name==='open_pane') return requestPane(input);
   return name==='focus'?focus(input):box[name](input);
 }

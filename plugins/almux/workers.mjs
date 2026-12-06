@@ -16,7 +16,7 @@ function git(cwd,args) {
   return r.status===0?r.stdout.trim() || null:null;
 }
 
-export function finishWorker(db,profile,child,state,summary,checks='') {
+export function finishWorker(db,profile,child,state,summary,checks='',explicit=false) {
   const task=db.prepare('SELECT * FROM pane_tasks WHERE profile=? AND child=?').get(profile,child);
   if(!task)throw new Error('Unknown delegated worker');
   const ctx=JSON.parse(task.context);
@@ -26,8 +26,11 @@ export function finishWorker(db,profile,child,state,summary,checks='') {
   try {
     const old=db.prepare('SELECT report FROM worker_lifecycle WHERE child=?').get(child);
     if(old?.report) {
+      const saved=JSON.parse(old.report);
+      if(explicit && (saved.state!==state || saved.summary!==summary || saved.checks!==checks))
+        throw new Error('Worker already has a different terminal report');
       db.exec('COMMIT');
-      return JSON.parse(old.report);
+      return saved;
     }
     const report={task:task.task,child,state,summary,branch,commit,checks};
     const body=JSON.stringify(report);
@@ -63,12 +66,14 @@ export function reconcileWorkers(db,profile,parent,muxCall) {
   let panes;
   try {
     const raw=muxCall(mux,['list-panes','-a','-F','#{pane_id} #{@almux_mailbox}'],{...process.env,...JSON.parse(binding.mux_env)});
+    if (!raw.trim()) return; // A successful empty listing cannot establish the parent server identity.
     panes=new Map(raw.split(/\r?\n/).filter(Boolean).map(line=>{
       const m=/^(%\d+)(?: (.*))?$/.exec(line);
       if(!m)throw new Error('Unexpected pane listing');
       return [m[1],m[2] || ''];
     }));
   }catch{return;} // A disconnected client cannot prove that a worker died.
+  if (![...panes.values()].includes(JSON.stringify([profile,parent]))) return;
   for(const task of tasks){
     const marker=JSON.stringify([profile,task.child]);
     if([...panes.values()].includes(marker))continue;
