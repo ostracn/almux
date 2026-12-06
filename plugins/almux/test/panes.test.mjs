@@ -22,10 +22,11 @@ for(const mux of ['tmux','psmux']) test(mux+' split, retry and interactive Claud
   const role=mux==='tmux'?'generic':'reviewer';
   const req={profile:'work',parent:'parent',prompt,task:'review',...(role==='generic'?{}:{role})};
   if(role==='reviewer'){
-    roleCatalog(db,{profile:'work',role,session:'previous'},()=>{}).catalog_revise({
+    const catalog=roleCatalog(db,{profile:'work',role,session:'previous'},()=>{});
+    catalog.approve(catalog.catalog_revise({
       base:0,reason:'Remember output format',evidence:'Owner corrected the format',
       changes:[{path:'formats/review.txt',content:'Report observed failures first.'}]
-    });
+    }));
   }
   let splits=0;
   const options={home,script,expect:process.cwd(),git:()=>{throw new Error('not a repo');},muxCall:(binary,args)=>{

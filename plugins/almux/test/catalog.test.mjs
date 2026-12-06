@@ -52,8 +52,8 @@ test('role learns a hook and stopping condition; failed, stale and cross-scope e
   const broken=reviewer.catalog_revise({...improve,base:1,changes:[{path:'scripts/finish.mjs',content:''}]});
   assert.equal(broken.state,'pending');
   assert.throws(()=>reviewer.approve(broken),/check failed/);
-  assert.equal(reviewer.catalog_revise({...improve,base:1,changes:[{path:'skills/review/SKILL.md',content:'Check first.'}]}).revision,2);
-  reviewer.catalog_rollback({base:2,target:1,reason:'Keep test history'});
+  assert.equal(reviewer.approve(reviewer.catalog_revise({...improve,base:1,changes:[{path:'skills/review/SKILL.md',content:'Acceptance: check first.'}]})).revision,2);
+  reviewer.approve(reviewer.catalog_rollback({base:2,target:1,reason:'Keep test history'}));
   assert.throws(()=>reviewer.catalog_revise({...improve,base:3,changes:[{path:'../elsewhere',content:'bad'}]}),/relative/);
   assert.equal(reviewer.catalog_inspect().active,3);
   assert.equal(role('personal').catalog_inspect().active,0);

@@ -10,7 +10,7 @@ export const catalogTools = [
   ['catalog_inspect', 'Read the active role revision, files, recent lessons and session pin. Supply path to read a file.', { revision: number, path: string }, []],
   ['catalog_feedback', 'Record observed feedback or an improvement opportunity with evidence for future sessions.', { lesson: string, evidence: string }, ['lesson','evidence']],
   ['catalog_history', 'List the role revision history and reasons.', {}, []],
-  ['catalog_revise', 'Improve your own role plugin. Apply file changes against base, validate the plugin, run checks/verify.mjs if present, and activate atomically. New sessions load it.', {
+  ['catalog_revise', 'Improve your own role plugin. Apply file changes against base, and validate the plugin. The revision becomes a proposal the owner approves (checks/verify.mjs runs then); new sessions load approved revisions.', {
     base: number, reason: string, evidence: string,
     changes: { type:'array',minItems:1,items:{type:'object',required:['path','content'],additionalProperties:false,properties:{path:string,content:{type:['string','null']}}}}
   }, ['base','reason','evidence','changes']],
@@ -125,17 +125,17 @@ export function roleCatalog(db,ctx, validatePlugin = claudeValidate, onProposal)
     try { runCheck(process.execPath,['checks/verify.mjs'],root); } finally {discard(root);}
   }
   function propose(base,files,reason,evidence) {
-    const review=needsReview(filesAt(base),files);
-    if(review.length){
-      const r=db.prepare('INSERT INTO role_proposals(profile,role,base,session,reason,evidence,files,review) VALUES(?,?,?,?,?,?,?,?)')
-        .run(...scope,base,ctx.session || null,reason,evidence,JSON.stringify(files),JSON.stringify(review));
-      const proposal=Number(r.lastInsertRowid);
-      onProposal?.({role,proposal,review,reason});
-      return {role,proposal,state:'pending',review,
-        next:'The owner must approve with: almux mailbox catalog-approve '+JSON.stringify({role,proposal})};
-    }
-    verify(files);
-    return save(base,files,reason,evidence);
+    // Every revision waits for the owner (plan: review changes to permissions, acceptance criteria or escalation
+    // rules, which no file check can recognise). review lists the changed files; risky lists those that run code or grant tools.
+    const before=filesAt(base);
+    const review=Object.keys({...before,...files}).filter(p=>before[p]!==files[p]).sort();
+    const risky=needsReview(before,files);
+    const r=db.prepare('INSERT INTO role_proposals(profile,role,base,session,reason,evidence,files,review) VALUES(?,?,?,?,?,?,?,?)')
+      .run(...scope,base,ctx.session || null,reason,evidence,JSON.stringify(files),JSON.stringify(review));
+    const proposal=Number(r.lastInsertRowid);
+    onProposal?.({role,proposal,review,risky,reason});
+    return {role,proposal,state:'pending',review,risky,
+      next:'The owner must approve with: almux mailbox catalog-approve '+JSON.stringify({role,proposal})};
   }
   return {
     pinnedRole(session) {

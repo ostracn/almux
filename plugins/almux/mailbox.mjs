@@ -64,8 +64,8 @@ function invoke(name,input={}) {
         (rule.type==='boolean' && typeof value!=='boolean') ||
         (rule.type==='string' && (typeof value!=='string'||!value.trim()))) throw new Error('Invalid '+key);
   }
-  if (catalogTools.some(([n])=>n===name)) return roleCatalog(db,ctx,undefined,({role,proposal,review,reason})=>
-    box.post({body:'Approve role '+role+' catalog proposal '+proposal+' ('+reason+'), changing '+review.join(', ')+'? Run: almux mailbox catalog-approve '+JSON.stringify({role,proposal})+' (add "reject":true to refuse).'}))[name](input);
+  if (catalogTools.some(([n])=>n===name)) return roleCatalog(db,ctx,undefined,({role,proposal,review,risky,reason})=>
+    box.post({body:'Approve role '+role+' catalog proposal '+proposal+' ('+reason+'), changing '+review.join(', ')+(risky.length?' (runs code or grants tools: '+risky.join(', ')+')':'')+'? Run: almux mailbox catalog-approve '+JSON.stringify({role,proposal})+' (add "reject":true to refuse).'}))[name](input);
   if (name==='open_pane') return requestPane(input);
   return name==='focus'?focus(input):box[name](input);
 }
