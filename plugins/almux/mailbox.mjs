@@ -118,10 +118,13 @@ async function run(job) {
   if(resume && !args.includes('--role') && !args.includes('--orchestrator') && !env.ALMUX_ROLE) {
     env.ALMUX_ROLE=ctx.role=roleCatalog(db,ctx).pinnedRole(session) || ctx.role;
   }
-  const managedChild=job && db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='startup_sessions'").get()
-    && db.prepare('SELECT 1 FROM startup_sessions WHERE profile=? AND session=?').get(profile,job.parent);
+  const savedTask=resume && db.prepare('SELECT parent FROM pane_tasks WHERE profile=? AND child=?').get(profile,session);
+  if(savedTask)env.ALMUX_PARENT_SESSION=savedTask.parent;
+  const hasStartup=db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='startup_sessions'").get();
+  const startupSession=hasStartup && db.prepare('SELECT 1 FROM startup_sessions WHERE profile=? AND session=?')
+    .get(profile,job?.parent || session);
   const role=roleCatalog(db,ctx);
-  const policy=managed || managedChild
+  const policy=managed || startupSession
     ? pinStartup(db,home,profile,ctx.role,session,role.startup(session),job?.config_dir) : null;
   let prepared;
   const port=policy ? await ensureService(home,env,policy.nativeHttps || policy.codeMode) : null;

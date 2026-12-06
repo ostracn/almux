@@ -255,20 +255,18 @@ fn upstream_headers(incoming: &HeaderMap, authorization: HeaderValue) -> HeaderM
     headers
 }
 
-async fn send(
+fn upstream_request(
     app: &App,
     parts: &axum::http::request::Parts,
     body: &Bytes,
     authorization: HeaderValue,
-) -> Result<reqwest::Response, reqwest::Error> {
+) -> reqwest::RequestBuilder {
     let headers = upstream_headers(&parts.headers, authorization);
     let pq = parts.uri.path_and_query().map(|p| p.as_str()).unwrap_or("");
     app.client
         .post(format!("{}{}", app.upstream, pq))
         .headers(headers)
         .body(body.clone())
-        .send()
-        .await
 }
 
 fn response_builder(resp: &reqwest::Response) -> axum::http::response::Builder {
@@ -461,6 +459,17 @@ fn is_length_limit(err: &axum::Error) -> bool {
 }
 
 async fn proxy_v1(State(app): State<Arc<App>>, req: Request) -> Response {
+    relay(app, req, reqwest::RequestBuilder::send).await
+}
+
+async fn relay<F>(
+    app: Arc<App>,
+    req: Request,
+    send: impl Fn(reqwest::RequestBuilder) -> F,
+) -> Response
+where
+    F: std::future::Future<Output = Result<reqwest::Response, reqwest::Error>>,
+{
     let (parts, body) = req.into_parts();
     if !is_local_request(&parts.headers, app.port) {
         return StatusCode::FORBIDDEN.into_response();
@@ -516,7 +525,7 @@ async fn proxy_v1(State(app): State<Arc<App>>, req: Request) -> Response {
         rates,
     };
     let first_attempt = attempt(1);
-    let Ok(resp) = send(&app, &parts, &body, auth).await else {
+    let Ok(resp) = send(upstream_request(&app, &parts, &body, auth)).await else {
         first_attempt.record(&app, &session, &login, Default::default(), false);
         return StatusCode::BAD_GATEWAY.into_response();
     };
@@ -529,7 +538,7 @@ async fn proxy_v1(State(app): State<Arc<App>>, req: Request) -> Response {
     };
     // Like almnc: the second login's reply replaces the first 429 only when it succeeded.
     let retry = attempt(2);
-    match send(&app, &parts, &body, auth).await {
+    match send(upstream_request(&app, &parts, &body, auth)).await {
         Ok(resp) => {
             let use_reply = resp.status().as_u16() < 400;
             let (response, _) = handle(&app, &next, &session, resp, retry).await;
@@ -846,5 +855,102 @@ mod forwarding_tests {
         assert_eq!(sent.len(), 2);
         assert_eq!(sent[header::AUTHORIZATION], "Bearer upstream");
         assert_eq!(sent["anthropic-version"], "example");
+    }
+}
+
+#[cfg(test)]
+mod relay_tests {
+    use super::*;
+    use serde_json::{json, Value};
+
+    #[tokio::test]
+    async fn retry_preserves_body_and_partial_stream_preserves_prior_feedback() {
+        let home = tempfile::tempdir().unwrap();
+        let mut config = pool::config::parse("").unwrap();
+        let mut locks = HashMap::new();
+        for name in ["one", "two"] {
+            let dir = home.path().join(name);
+            std::fs::create_dir(&dir).unwrap();
+            let credentials = json!({"claudeAiOauth":{"accessToken":name,"refreshToken":"unused","expiresAt":(now()*1000.) as i64+3600000}});
+            std::fs::write(dir.join(".credentials.json"), credentials.to_string()).unwrap();
+            config.logins.push(pool::config::LoginConfig {
+                name: name.into(),
+                dir: dir.to_string_lossy().into_owned(),
+            });
+            locks.insert(name.to_string(), Arc::default());
+        }
+        let app = Arc::new(App {
+            config,
+            startup: Default::default(),
+            home: home.path().into(),
+            upstream: "http://upstream.invalid".into(),
+            runner: Arc::new(creds::SystemRunner::default()),
+            store: Store::open(&home.path().join("almux.db")).unwrap(),
+            key: "local".into(),
+            client: reqwest::Client::new(),
+            port: 7878,
+            refresh_locks: locks,
+            refresh_failed_until: Default::default(),
+        });
+        let seen = Mutex::new(Vec::new());
+        let send = |builder: reqwest::RequestBuilder| {
+            let mut seen = seen.lock().unwrap();
+            seen.push(builder.build().unwrap());
+            let response = axum::http::Response::builder();
+            let response=match seen.len() {
+                1=>response.body(r#"{"usage":{"input_tokens":12,"output_tokens":4}}"#),
+                2=>response.status(429).header("anthropic-ratelimit-unified-status","rejected").body("You hit your usage limit"),
+                3=>response.body("event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":7}}}\n\n"),
+                _=>panic!("unexpected model request")
+            }.unwrap();
+            std::future::ready(Ok(reqwest::Response::from(response)))
+        };
+        let mut conversation =
+            json!({"system":"stable","messages":[{"role":"user","content":"first"}]});
+        for _ in 0..2 {
+            let req = Request::post("/v1/messages?beta=true")
+                .header("host", "127.0.0.1:7878")
+                .header("anthropic-version", "2023-06-01")
+                .header("x-almux-key", "private")
+                .header("x-claude-code-session-id", "s1")
+                .body(Body::from(conversation.to_string()))
+                .unwrap();
+            let resp = relay(app.clone(), req, send).await;
+            assert_eq!(resp.status(), 200);
+            axum::body::to_bytes(resp.into_body(), 8192).await.unwrap();
+            conversation["messages"].as_array_mut().unwrap().extend([
+                json!({"role":"assistant","content":"ok"}),
+                json!({"role":"user","content":"second"}),
+            ]);
+        }
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 3);
+        for request in seen.iter() {
+            assert_eq!(request.url().query(), Some("beta=true"));
+            assert_eq!(request.headers()["anthropic-version"], "2023-06-01");
+            assert!(!request.headers().contains_key("x-almux-key"));
+        }
+        let body = |i: usize| seen[i].body().unwrap().as_bytes().unwrap();
+        assert_eq!(body(1), body(2));
+        assert_ne!(
+            seen[1].headers()["authorization"],
+            seen[2].headers()["authorization"]
+        );
+        let first: Value = serde_json::from_slice(body(0)).unwrap();
+        let second: Value = serde_json::from_slice(body(1)).unwrap();
+        assert_eq!(first["messages"][0], second["messages"][0]);
+        assert_eq!(first["system"], second["system"]);
+        assert_eq!(
+            second.to_string().matches("[almux previous call]").count(),
+            1
+        );
+        let latest = app.store.latest("s1", false).unwrap().unwrap();
+        assert!(latest.retry && !latest.complete);
+        assert_eq!(latest.tokens.input, 7);
+        assert_eq!(
+            app.store.latest("s1", true).unwrap().unwrap().tokens.input,
+            12
+        );
+        assert_eq!(app.store.session("s1").unwrap().unwrap().requests, 3);
     }
 }
