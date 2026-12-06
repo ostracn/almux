@@ -2,6 +2,37 @@
 
 Shared Claude login pool and agent factory server. Work in progress.
 
+## Install
+
+```sh
+cargo install --path crates/almux
+```
+
+## Quick start
+
+```sh
+almux setup     # add logins and tune settings (writes ALMUX_HOME/config.toml, default ~/.almux)
+almux serve     # start the pool on 127.0.0.1:7878
+almux run default orchestrator   # start Claude through it
+almux status    # logins, usage and sessions
+```
+
+## Setup reference
+
+`almux setup` is an editor you can run any time: it lists current values, offers any `~/.claude*` folder that holds `.credentials.json`, and changes one setting at a time. It keeps your comments and unknown keys. Scripted forms: `almux setup show`, `almux setup get <key>`, `almux setup set <key> <value>`, `almux setup unset login.<name>`.
+
+| Key | Values | Default |
+|---|---|---|
+| `mode` | `fallback` or `headroom` | `fallback` |
+| `cooldown_minutes` | number, 0 or more | 30 |
+| `port` | 1 to 65535; used by `almux serve` when `--port` is not given | 7878 |
+| `keepalive.enabled` | `true` or `false` | false |
+| `keepalive.max_idle_minutes` | number above 0 | 240 |
+| `keepalive.max_lanes` | whole number, 1 or more | 4 |
+| `login.<name>` | Claude config dir for that login | none |
+
+Profiles and roles are not edited by setup. They live in `ALMUX_HOME/profiles.json` (see below).
+
 ## Profile and role startup
 
 `almux run default orchestrator` starts Claude in the current working directory. It uses the current Claude config directory, starts or verifies the shared almux service, and loads the orchestrator's pinned catalog. Run inside tmux or psmux for Claude-initiated pane delegation. The pool still needs its ordinary `ALMUX_HOME/config.toml`. The launcher needs Node 22.13+ and Python 3.10+ on PATH. Set `ALMUX_PYTHON` or `ALMUX_CLAUDE` to select a particular executable.

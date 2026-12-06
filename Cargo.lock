@@ -48,6 +48,7 @@ dependencies = [
  "state",
  "tempfile",
  "tokio",
+ "toml_edit",
 ]
 
 [[package]]
