@@ -6,7 +6,7 @@ import {join} from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {spawnSync} from 'node:child_process';
 import {openMailbox} from '../store.mjs';
-import {initPanes,registerParent,dispatchPane,claimPane,allocateWorktree} from '../panes.mjs';
+import {initPanes,registerParent,dispatchPane,claimPane,allocateWorktree,runGit} from '../panes.mjs';
 
 const script=fileURLToPath(new URL('../mailbox.mjs',import.meta.url));
 for(const mux of ['tmux','psmux']) test(mux+' split, retry and interactive Claude argv',t=>{
@@ -93,6 +93,13 @@ test('each child gets its own worktree in <repo>-wt named after its branch',t=>{
   assert.equal(realpathSync.native(allocateWorktree(tree.cwd,'second').cwd),realpathSync.native(join(root,'proj-wt','pane-second')));
   assert.throws(()=>allocateWorktree(repo,'fix-login'),/already exists/);
   assert.deepEqual(allocateWorktree(root,'x'),{cwd:root});
+  // A submodule's worktrees sit beside the submodule checkout, not in the superproject's .git.
+  const sup=join(root,'super');
+  spawnSync('git',['init','-q',sup]);
+  const sub=spawnSync('git',['-C',sup,'-c','protocol.file.allow=always','submodule','add','-q',repo,'lib'],{encoding:'utf8'});
+  assert.equal(sub.status,0,sub.stderr);
+  const inner=allocateWorktree(join(sup,'lib'),'inner').cwd; assert.ok(!inner.includes('.git'),inner);
+  assert.equal(realpathSync.native(inner),realpathSync.native(join(sup,'lib-wt','pane-inner')));
 });
 
 test('dispatch launches the child in its worktree and fails the task when allocation fails',t=>{
@@ -123,4 +130,24 @@ test('a git call that outlives the dispatch budget fails the task instead of han
   const muxCall=(b,args)=>args[0]==='show-options'?JSON.stringify(['work','parent']):'%5';
   const job=dispatchPane(db,{profile:'work',parent:'parent',prompt:'p',task:'slow'},{home,script,muxCall,git:(cwd,args)=>{if(args[0]==='rev-parse')return '/src/proj/.git';throw new Error('git timed out');}});
   assert.equal(job.state,'failed'); assert.match(job.error,/timed out/);
+});
+
+test('runGit stops at the shared deadline and says so',()=>{
+  assert.throws(()=>runGit(process.cwd(),['--version'],Date.now()-1),/git timed out/);
+  assert.throws(()=>runGit(process.cwd(),['--version'],Date.now()+1),/git timed out/);
+  assert.match(runGit(process.cwd(),['--version']),/git version/);
+});
+
+test('only an orchestrator is offered open_pane; delegated children are not',()=>{
+  const home=mkdtempSync(join(tmpdir(),'almux roles '));
+  try {
+    const tools=role=>{
+      const input=[{jsonrpc:'2.0',id:1,method:'initialize',params:{protocolVersion:'2025-06-18'}},{jsonrpc:'2.0',method:'notifications/initialized'},{jsonrpc:'2.0',id:2,method:'tools/list',params:{}}].map(m=>JSON.stringify(m)).join('\n')+'\n';
+      const r=spawnSync(process.execPath,[script,'mcp'],{input,encoding:'utf8',env:{...process.env,ALMUX_HOME:home,ALMUX_SESSION_ID:'s-'+role,ALMUX_PROFILE:'work',ALMUX_ROLE:role}});
+      assert.equal(r.status,0,r.stderr);
+      return r.stdout.trim().split('\n').map(l=>JSON.parse(l)).find(m=>m.id===2).result.tools.map(t=>t.name);
+    };
+    assert.ok(tools('orchestrator').includes('open_pane'));
+    assert.equal(tools('generic').includes('open_pane'),false);
+  } finally { rmSync(home,{force:true,recursive:true}); }
 });

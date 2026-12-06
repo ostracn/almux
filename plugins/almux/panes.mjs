@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { text } from './store.mjs';
 
 export function initPanes(db) {
@@ -33,10 +33,11 @@ function runMux(binary,args,env) {
 
 // The proxy kills the whole dispatch after 25 s; Git gets what is left of 15 s so the 8 s split still fits
 // and a slow checkout ends as a failed task, not a row stuck in 'opening'.
-function runGit(cwd,args,deadline=Date.now()+15000) {
+export function runGit(cwd,args,deadline=Date.now()+15000) {
   const timeout=deadline-Date.now();
   if (timeout<=0) throw new Error('git timed out');
   const r=spawnSync('git',['-C',cwd,...args],{encoding:'utf8',timeout,killSignal:'SIGKILL',windowsHide:true});
+  if (r.error?.code==='ETIMEDOUT') throw new Error('git timed out');
   if (r.error || r.status!==0) throw new Error(r.error?.message || r.stderr.trim() || 'git failed');
   return r.stdout.trim();
 }
@@ -46,7 +47,10 @@ function runGit(cwd,args,deadline=Date.now()+15000) {
 export function allocateWorktree(cwd,task,git=runGit) {
   let common;
   try { common=git(cwd,['rev-parse','--path-format=absolute','--git-common-dir']); } catch { return {cwd}; }
-  const repo=dirname(common);
+  // A submodule or separate Git directory names its checkout in core.worktree; otherwise it holds .git.
+  let tree='';
+  try { tree=git(cwd,['--git-dir='+common,'config','core.worktree']); } catch {}
+  const repo=tree ? resolve(common,tree) : dirname(common);
   const branch='pane/'+task;
   const path=join(dirname(repo),basename(repo)+'-wt',branch.replaceAll('/','-'));
   git(cwd,['worktree','add','-b',branch,path,'HEAD']);
