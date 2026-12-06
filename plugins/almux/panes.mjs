@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
+import { basename, dirname, join } from 'node:path';
 import { text } from './store.mjs';
 
 export function initPanes(db) {
@@ -30,7 +31,25 @@ function runMux(binary,args,env) {
   return r.stdout.trim();
 }
 
-export function dispatchPane(db, request, {home, script, muxCall=runMux}) {
+function runGit(cwd,args) {
+  const r=spawnSync('git',['-C',cwd,...args],{encoding:'utf8',timeout:30000,windowsHide:true});
+  if (r.error || r.status!==0) throw new Error(r.error?.message || r.stderr.trim() || 'git failed');
+  return r.stdout.trim();
+}
+
+// Each child edits its own worktree: <repo>-wt/<branch with / replaced by ->, beside the main checkout.
+// Outside a Git repository the child shares the orchestrator's directory.
+export function allocateWorktree(cwd,task,git=runGit) {
+  let common;
+  try { common=git(cwd,['rev-parse','--path-format=absolute','--git-common-dir']); } catch { return {cwd}; }
+  const repo=dirname(common);
+  const branch='pane/'+task;
+  const path=join(dirname(repo),basename(repo)+'-wt',branch.replaceAll('/','-'));
+  git(cwd,['worktree','add','-b',branch,path,'HEAD']);
+  return {cwd:path,branch};
+}
+
+export function dispatchPane(db, request, {home, script, muxCall=runMux, git=runGit}) {
   const {profile,parent,task,prompt}=request;
   text(profile,'profile',4096); text(parent,'parent',256); text(prompt,'prompt',16000);
   if (typeof task!=='string' || !/^[a-zA-Z0-9_-]{1,80}$/.test(task)) throw new Error('Use a stable task name up to 80 letters, digits, hyphens or underscores');
@@ -59,8 +78,17 @@ export function dispatchPane(db, request, {home, script, muxCall=runMux}) {
       .run(child,profile,parent,task,prompt,hash,context);
     db.exec('COMMIT');
   } catch(error) {db.exec('ROLLBACK');throw error;}
+  let cwd;
   try {
-    const pane=muxCall(binding.mux,['split-window','-d','-P','-F','#{pane_id}','-t',binding.pane,'-c',binding.cwd,
+    const tree=allocateWorktree(binding.cwd,task,git);
+    cwd=tree.cwd;
+    db.prepare('UPDATE pane_tasks SET context=? WHERE child=?').run(JSON.stringify({...JSON.parse(context),...tree}),child);
+  } catch (err) {
+    db.prepare("UPDATE pane_tasks SET state='failed',error=? WHERE child=?").run('Worktree: '+err.message,child);
+    return lookup();
+  }
+  try {
+    const pane=muxCall(binding.mux,['split-window','-d','-P','-F','#{pane_id}','-t',binding.pane,'-c',cwd,
       '--',process.execPath,script,'pane-child',child,home],env);
     if (!/^%\d+$/.test(pane)) throw new Error('Pane manager did not return a pane ID');
     db.prepare("UPDATE pane_tasks SET pane=?,state=CASE WHEN state='opening' THEN 'opened' ELSE state END WHERE child=?").run(pane,child);

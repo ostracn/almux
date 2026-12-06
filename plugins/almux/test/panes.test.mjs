@@ -1,12 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtempSync,rmSync,writeFileSync,readFileSync} from 'node:fs';
+import {mkdtempSync,rmSync,writeFileSync,readFileSync,realpathSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {spawnSync} from 'node:child_process';
 import {openMailbox} from '../store.mjs';
-import {initPanes,registerParent,dispatchPane,claimPane} from '../panes.mjs';
+import {initPanes,registerParent,dispatchPane,claimPane,allocateWorktree} from '../panes.mjs';
 
 const script=fileURLToPath(new URL('../mailbox.mjs',import.meta.url));
 for(const mux of ['tmux','psmux']) test(mux+' split, retry and interactive Claude argv',t=>{
@@ -20,11 +20,11 @@ for(const mux of ['tmux','psmux']) test(mux+' split, retry and interactive Claud
   const prompt='--help\nquoted "words" & $HOME; echo hidden';
   const req={profile:'work',parent:'parent',prompt,task:'review'};
   let splits=0;
-  const options={home,script,muxCall:(binary,args)=>{
+  const options={home,script,expect:process.cwd(),git:()=>{throw new Error('not a repo');},muxCall:(binary,args)=>{
     assert.equal(binary,mux);
     if(args[0]==='show-options')return JSON.stringify(['work','parent']);
     splits++;
-    assert.deepEqual(args.slice(0,10),['split-window','-d','-P','-F','#{pane_id}','-t','%3','-c',process.cwd(),'--']);
+    assert.deepEqual(args.slice(0,10),['split-window','-d','-P','-F','#{pane_id}','-t','%3','-c',options.expect,'--']);
     assert.equal(args.includes(prompt),false);
     return '%4';
   }};
@@ -63,7 +63,7 @@ test('a parent may have at most four active delegated panes',t=>{
   db.prepare('INSERT INTO mailbox_sessions VALUES(?,?,?,?)').run('work','parent','%3','tmux');
   registerParent(db,{profile:'work',session:'parent',feature:'f'},home,false,{});
   let n=10;
-  const options={home,script,muxCall:(binary,args)=>args[0]==='show-options'?JSON.stringify(['work','parent']):'%'+(n++)};
+  const options={home,script,git:()=>{throw new Error('not a repo');},muxCall:(binary,args)=>args[0]==='show-options'?JSON.stringify(['work','parent']):'%'+(n++)};
   const open=task=>dispatchPane(db,{profile:'work',parent:'parent',prompt:'do '+task,task},options);
   const jobs=['a','b','c','d'].map(open);
   assert.throws(()=>open('e'),/Four delegated panes/);
@@ -76,4 +76,39 @@ test('a parent may have at most four active delegated panes',t=>{
   assert.throws(()=>open('f'),/Four delegated panes/);
   setState.run('failed',jobs[2].child);
   assert.equal(open('f').state,'opened');
+});
+
+test('each child gets its own worktree in <repo>-wt named after its branch',t=>{
+  const root=mkdtempSync(join(tmpdir(),'almux wt '));
+  t.after(()=>rmSync(root,{force:true,recursive:true}));
+  const repo=join(root,'proj');
+  const git=(...a)=>{const r=spawnSync('git',['-C',repo,...a],{encoding:'utf8'});assert.equal(r.status,0,r.stderr);return r.stdout.trim();};
+  spawnSync('git',['init','-q',repo]);
+  git('-c','user.name=t','-c','user.email=t@t','commit','-q','--allow-empty','-m','init');
+  const tree=allocateWorktree(repo,'fix-login');
+  assert.equal(tree.branch,'pane/fix-login');
+  assert.equal(realpathSync(tree.cwd),realpathSync(join(root,'proj-wt','pane-fix-login')));
+  assert.equal(spawnSync('git',['-C',tree.cwd,'branch','--show-current'],{encoding:'utf8'}).stdout.trim(),'pane/fix-login');
+  // From inside a worktree the folder still sits beside the main checkout.
+  assert.equal(realpathSync(allocateWorktree(tree.cwd,'second').cwd),realpathSync(join(root,'proj-wt','pane-second')));
+  assert.throws(()=>allocateWorktree(repo,'fix-login'),/already exists/);
+  assert.deepEqual(allocateWorktree(root,'x'),{cwd:root});
+});
+
+test('dispatch launches the child in its worktree and fails the task when allocation fails',t=>{
+  const home=mkdtempSync(join(tmpdir(),'almux pane wt '));
+  const db=openMailbox(home);
+  t.after(()=>{db.close();rmSync(home,{force:true,recursive:true});});
+  initPanes(db);
+  db.prepare('INSERT INTO mailbox_sessions VALUES(?,?,?,?)').run('work','parent','%3','tmux');
+  registerParent(db,{profile:'work',session:'parent',feature:'f'},home,false,{});
+  let dir;
+  const muxCall=(b,args)=>{if(args[0]==='show-options')return JSON.stringify(['work','parent']);dir=args[args.indexOf('-c')+1];return '%5';};
+  const git=(cwd,args)=>{if(args[0]==='rev-parse')return '/src/proj/.git';if(args[3]==='pane/bad')throw new Error('branch exists');return '';};
+  const job=dispatchPane(db,{profile:'work',parent:'parent',prompt:'p',task:'ok'},{home,script,muxCall,git});
+  assert.equal(job.state,'opened');
+  assert.equal(dir,join('/src','proj-wt','pane-ok'));
+  assert.equal(claimPane(db,job.child).cwd,dir);
+  const bad=dispatchPane(db,{profile:'work',parent:'parent',prompt:'p',task:'bad'},{home,script,muxCall,git});
+  assert.equal(bad.state,'failed'); assert.match(bad.error,/Worktree: branch exists/);
 });
