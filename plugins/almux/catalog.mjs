@@ -17,6 +17,14 @@ export const catalogTools = [
   ['catalog_rollback', 'Restore an earlier revision as a new revision, preserving history.', {base:number,target:number,reason:string}, ['base','target','reason']]
 ];
 
+// Changes that run code, grant tools or permissions, or alter acceptance or escalation rules wait for the owner.
+const sensitivePath=/^(hooks|scripts|bin|monitors|checks)\/|^(\.mcp|\.lsp|settings)\.json$|^\.claude-plugin\/|accept|escalat|permission/i;
+const frontmatter=text=>/^---\r?\n([\s\S]*?)\r?\n---/.exec(text||'')?.[1] ?? '';
+export function needsReview(before,after) {
+  return Object.keys({...before,...after}).filter(path=>before[path]!==after[path] &&
+    (sensitivePath.test(path) || (/^agents\//.test(path) && frontmatter(before[path])!==frontmatter(after[path])))).sort();
+}
+
 export function roleName(role) {
   if (typeof role !== 'string' || !/^[a-z][a-z0-9-]{0,47}$/.test(role)) throw new Error('Use a lowercase role name of 1 to 48 letters, digits or hyphens');
   return role;
@@ -47,7 +55,7 @@ function runCheck(command,args,cwd) {
   if(result.error || result.status!==0) throw new Error('Catalog check failed: '+(result.error?.message || (result.stderr+result.stdout).slice(-3000) || result.status));
 }
 
-export function roleCatalog(db,ctx, validatePlugin = root=>runCheck('claude',['plugin','validate',root,'--json'],root)) {
+export function roleCatalog(db,ctx, validatePlugin = root=>runCheck('claude',['plugin','validate',root,'--json'],root), onProposal) {
   const role=roleName(ctx.role), scope=[ctx.profile,role];
   db.exec(`CREATE TABLE IF NOT EXISTS role_revisions (
     profile TEXT NOT NULL, role TEXT NOT NULL, revision INTEGER NOT NULL,
@@ -56,6 +64,11 @@ export function roleCatalog(db,ctx, validatePlugin = root=>runCheck('claude',['p
   );
   CREATE TABLE IF NOT EXISTS role_pins (
     profile TEXT,session TEXT,role TEXT,revision INTEGER NOT NULL, PRIMARY KEY(profile,session)
+  );
+  CREATE TABLE IF NOT EXISTS role_proposals (
+    id INTEGER PRIMARY KEY, profile TEXT NOT NULL, role TEXT NOT NULL, base INTEGER NOT NULL, session TEXT,
+    reason TEXT NOT NULL, evidence TEXT NOT NULL, files TEXT NOT NULL, review TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'pending',
+    created INTEGER NOT NULL DEFAULT(unixepoch())
   );
   CREATE TABLE IF NOT EXISTS role_lessons (
     id INTEGER PRIMARY KEY, profile TEXT,role TEXT,session TEXT,lesson TEXT,evidence TEXT,
@@ -134,7 +147,25 @@ export function roleCatalog(db,ctx, validatePlugin = root=>runCheck('claude',['p
         validatePlugin(root);
         if(Object.hasOwn(files,'checks/verify.mjs'))runCheck(process.execPath,['checks/verify.mjs'],root);
       } finally {discard(root);}
+      const review=needsReview(filesAt(base),files);
+      if(review.length){
+        const r=db.prepare('INSERT INTO role_proposals(profile,role,base,session,reason,evidence,files,review) VALUES(?,?,?,?,?,?,?,?)')
+          .run(...scope,base,ctx.session || null,reason,evidence,JSON.stringify(files),JSON.stringify(review));
+        const proposal=Number(r.lastInsertRowid);
+        onProposal?.({role,proposal,review,reason});
+        return {role,proposal,state:'pending',review,
+          next:'The owner must approve with: almux mailbox catalog-approve '+JSON.stringify({role,proposal})};
+      }
       return save(base,files,reason,evidence);
+    },
+    // Owner-only: not offered as a tool, and the CLI refuses it inside a role session.
+    approve({proposal,reject=false}) {
+      const row=db.prepare("SELECT * FROM role_proposals WHERE id=? AND profile=? AND role=? AND state='pending'").get(proposal,...scope);
+      if(!row)throw new Error('No pending proposal '+proposal+' for role '+role);
+      if(reject){db.prepare("UPDATE role_proposals SET state='rejected' WHERE id=?").run(proposal);return {role,proposal,state:'rejected'};}
+      const saved=save(row.base,JSON.parse(row.files),row.reason,row.evidence);
+      db.prepare("UPDATE role_proposals SET state='approved' WHERE id=?").run(proposal);
+      return {...saved,proposal,state:'approved'};
     },
     catalog_rollback({base,target,reason}) {
       if(target>=base)throw new Error('Choose an earlier revision');

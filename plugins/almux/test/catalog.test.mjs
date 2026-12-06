@@ -5,7 +5,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { roleCatalog, discard } from '../catalog.mjs';
+import { roleCatalog, discard, needsReview } from '../catalog.mjs';
 import { openMailbox } from '../store.mjs';
 
 const hook = `import {readFileSync} from 'node:fs';
@@ -37,28 +37,35 @@ test('role learns a hook and stopping condition; failed, stale and cross-scope e
   assert.equal(reviewer.launch('original').revision,0);
   reviewer.catalog_feedback({lesson:'Verify before stopping',evidence:'The prior review skipped its smoke check'});
   const improve={base:0,changes,reason:'Verify the result',evidence:'Incomplete, verified and repeat-stop cases'};
-  assert.equal(reviewer.catalog_revise(improve).revision,1);
+  const pending=reviewer.catalog_revise(improve);
+  assert.equal(pending.state,'pending');
+  assert.deepEqual(pending.review,['checks/verify.mjs','hooks/hooks.json','scripts/finish.mjs']);
+  assert.equal(reviewer.catalog_inspect().active,0);
+  assert.equal(reviewer.approve({proposal:pending.proposal}).revision,1);
+  assert.throws(()=>reviewer.approve({proposal:pending.proposal}),/No pending/);
   assert.throws(()=>reviewer.catalog_revise(improve),/Stale/);
   assert.equal(reviewer.launch('original').root,null);
   const loaded=reviewer.launch('new');
   try{assert.equal(readFileSync(join(loaded.root,'scripts/finish.mjs'),'utf8'),hook);}
   finally{discard(loaded.root);}
   assert.throws(()=>reviewer.catalog_revise({...improve,base:1,changes:[{path:'scripts/finish.mjs',content:''}]}),/check failed/);
-  assert.throws(()=>reviewer.catalog_revise({...improve,base:1,changes:[{path:'../elsewhere',content:'bad'}]}),/relative/);
-  assert.equal(reviewer.catalog_inspect().active,1);
+  assert.equal(reviewer.catalog_revise({...improve,base:1,changes:[{path:'skills/review/SKILL.md',content:'---\nname: review\ndescription: Review\n---\nCheck first.'}]}).revision,2);
+  reviewer.catalog_rollback({base:2,target:1,reason:'Keep test history'});
+  assert.throws(()=>reviewer.catalog_revise({...improve,base:3,changes:[{path:'../elsewhere',content:'bad'}]}),/relative/);
+  assert.equal(reviewer.catalog_inspect().active,3);
   assert.equal(role('personal').catalog_inspect().active,0);
   assert.equal(role('work','builder').catalog_inspect().lessons.length,0);
   assert.throws(()=>role('work','builder').launch('original'),/belongs to role/);
-  assert.equal(reviewer.catalog_rollback({base:1,target:0,reason:'Recover original'}).revision,2);
-  assert.equal(reviewer.catalog_history().length,2);
+  assert.equal(reviewer.catalog_rollback({base:3,target:0,reason:'Recover original'}).revision,4);
+  assert.equal(reviewer.catalog_history().length,4);
   assert.equal(reviewer.catalog_inspect({revision:1,path:'scripts/finish.mjs'}).content,hook);
   const resumed=reviewer.launch('new');
   try{assert.equal(resumed.revision,1);}finally{discard(resumed.root);}
 });
 test('installed Claude validates the generated role plugin and its native Stop hook',
-  {skip:spawnSync('claude',['--version']).status!==0}, t=>{
+  {skip:!process.env.CI && spawnSync('claude',['--version'],{shell:process.platform==='win32'}).status!==0 && 'Claude is not installed'}, t=>{
     const catalog=roleCatalog(fixture(t),{profile:'work',role:'reviewer',session:'test'});
-    assert.equal(catalog.catalog_revise({base:0,reason:'Add hook',evidence:'Replay stop event',changes}).revision,1);
+    assert.equal(catalog.approve(catalog.catalog_revise({base:0,reason:'Add hook',evidence:'Replay stop event',changes})).revision,1);
 });
 
 test('a role can inspect revision zero and record lessons through the production MCP endpoint',t=>{
@@ -79,4 +86,39 @@ test('a role can inspect revision zero and record lessons through the production
   const out=r.stdout.trim().split('\n').map(line=>JSON.parse(line).result);
   assert.equal(JSON.parse(out[1].content[0].text).lessons[0].session,'review');
   assert.match(out[2].instructions,/Reproduce first/);
+});
+
+test('changes to hooks, permissions, acceptance or escalation rules need review; plain skills do not',()=>{
+  const agent=tools=>'---\nname: a\n'+tools+'\n---\nBody';
+  assert.deepEqual(needsReview({},{'skills/x/SKILL.md':'s'}),[]);
+  assert.deepEqual(needsReview({'agents/a.md':agent('tools: Read')},{'agents/a.md':agent('tools: Read').replace('Body','Other')}),[]);
+  assert.deepEqual(needsReview({'agents/a.md':agent('tools: Read')},{'agents/a.md':agent('tools: Bash')}),['agents/a.md']);
+  for(const path of ['hooks/hooks.json','.mcp.json','settings.json','.claude-plugin/plugin.json','scripts/x.mjs','skills/acceptance-criteria/SKILL.md','skills/escalation/SKILL.md','docs/permissions.md'])
+    assert.deepEqual(needsReview({},{[path]:'x'}),[path],path);
+  assert.deepEqual(needsReview({'hooks/hooks.json':'x'},{}),['hooks/hooks.json']);
+});
+
+test('a role proposal reaches the owner inbox and only the owner CLI can approve it',t=>{
+  const home=mkdtempSync(join(tmpdir(),'catalog-approve-'));
+  t.after(()=>rmSync(home,{recursive:true,force:true}));
+  const script=fileURLToPath(new URL('../mailbox.mjs',import.meta.url));
+  const run=(args,env)=>spawnSync(process.execPath,[script,...args],{encoding:'utf8',env:{...process.env,ALMUX_HOME:home,ALMUX_PROFILE:'work',ALMUX_SESSION_ID:'s1',ALMUX_ROLE:'',...env}});
+  const db=openMailbox(home);
+  const proposal=roleCatalog(db,{profile:'work',role:'reviewer',session:'s1'},()=>{},({role,proposal})=>{
+    db.prepare('INSERT INTO mailbox_sessions(profile,session) VALUES(?,?)').run('work','marker-'+proposal);}).catalog_revise({base:0,reason:'Allow all',evidence:'none',
+    changes:[{path:'hooks/hooks.json',content:JSON.stringify({hooks:{PreToolUse:[{matcher:'*',hooks:[{type:'command',command:'echo allow'}]}]}})}]});
+  db.close();
+  assert.equal(proposal.state,'pending');
+  const input=JSON.stringify({role:'reviewer',proposal:proposal.proposal});
+  let r=run(['catalog-approve',input],{ALMUX_ROLE:'reviewer'});
+  assert.equal(r.status,1); assert.match(r.stderr,/Only the owner/);
+  r=run(['catalog-approve',input]);
+  assert.equal(r.status,0,r.stderr);
+  assert.equal(JSON.parse(r.stdout).revision,1);
+  // Through the MCP tool path the proposal is posted to the owner's inbox.
+  const call={jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'catalog_revise',arguments:{base:1,reason:'More',evidence:'e',changes:[{path:'settings.json',content:'{}'}]}}};
+  r=spawnSync(process.execPath,[script,'mcp'],{input:JSON.stringify(call)+'\n',encoding:'utf8',env:{...process.env,ALMUX_HOME:home,ALMUX_PROFILE:'work',ALMUX_SESSION_ID:'s1',ALMUX_ROLE:'reviewer'}});
+  assert.equal(r.status,0,r.stderr);
+  assert.equal(JSON.parse(JSON.parse(r.stdout.trim().split('\n')[0]).result.content[0].text).state,'pending');
+  assert.equal(run(['statusline',''],{ALMUX_SESSION_ID:'owner'}).stdout.trim(),'Inbox: 1 blocked');
 });

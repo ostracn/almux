@@ -64,7 +64,8 @@ function invoke(name,input={}) {
         (rule.type==='boolean' && typeof value!=='boolean') ||
         (rule.type==='string' && (typeof value!=='string'||!value.trim()))) throw new Error('Invalid '+key);
   }
-  if (catalogTools.some(([n])=>n===name)) return roleCatalog(db,ctx)[name](input);
+  if (catalogTools.some(([n])=>n===name)) return roleCatalog(db,ctx,undefined,({role,proposal,review,reason})=>
+    box.post({body:'Approve role '+role+' catalog proposal '+proposal+' ('+reason+'), changing '+review.join(', ')+'? Run: almux mailbox catalog-approve '+JSON.stringify({role,proposal})+' (add "reject":true to refuse).'}))[name](input);
   if (name==='open_pane') return requestPane(input);
   return name==='focus'?focus(input):box[name](input);
 }
@@ -208,6 +209,11 @@ try {
     }
   } else if(command==='run')run();
   else if(command==='mcp')await mcp();
+  else if(command==='catalog-approve'){
+    if(env.ALMUX_ROLE)throw new Error('Only the owner can approve catalog proposals, not a role session');
+    const input=JSON.parse(args[0]||'{}');
+    console.log(JSON.stringify(roleCatalog(db,{...ctx,role:input.role}).approve(input),null,2));
+  }
   else if(command==='statusline')console.log('Inbox: '+box.count()+' blocked');
   else console.log(JSON.stringify(await invoke(command,args.length?JSON.parse(args[0]):{}),null,2));
 }catch(error){console.error('almux mailbox: '+error.message);process.exitCode=1;}
