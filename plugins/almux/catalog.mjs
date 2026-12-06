@@ -108,12 +108,12 @@ export function roleCatalog(db,ctx, validatePlugin = claudeValidate, onProposal)
     if(row.role!==role)throw new Error('Session belongs to role '+row.role);
     return row.revision;
   }
-  function save(base,files,reason,evidence) {
+  function save(base,files,reason,evidence,session=ctx.session) {
     db.exec('BEGIN IMMEDIATE');
     try {
       if(head()!==base)throw new Error('Role changed: inspect the latest revision before retrying');
       db.prepare('INSERT INTO role_revisions(profile,role,revision,session,reason,evidence,files) VALUES(?,?,?,?,?,?,?)')
-        .run(...scope,base+1,ctx.session || null,reason,evidence,JSON.stringify(files));
+        .run(...scope,base+1,session || null,reason,evidence,JSON.stringify(files));
       db.exec('COMMIT');
       return {role,revision:base+1};
     } catch(error){db.exec('ROLLBACK');throw error;}
@@ -192,7 +192,7 @@ export function roleCatalog(db,ctx, validatePlugin = claudeValidate, onProposal)
       if(reject){db.prepare("UPDATE role_proposals SET state='rejected' WHERE id=?").run(proposal);return {role,proposal,state:'rejected'};}
       const files=JSON.parse(row.files);
       verify(files);
-      const saved=save(row.base,files,row.reason,row.evidence);
+      const saved=save(row.base,files,row.reason,row.evidence,row.session);
       db.prepare("UPDATE role_proposals SET state='approved' WHERE id=?").run(proposal);
       return {...saved,proposal,state:'approved'};
     },

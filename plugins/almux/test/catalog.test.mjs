@@ -61,7 +61,9 @@ test('role learns a hook and stopping condition; failed, stale and cross-scope e
   assert.throws(()=>role('work','builder').launch('original'),/belongs to role/);
   const back=reviewer.catalog_rollback({base:3,target:0,reason:'Recover original'});
   assert.deepEqual([back.state,back.review],['pending',['checks/verify.mjs','hooks/hooks.json','scripts/finish.mjs']]);
-  assert.equal(reviewer.approve(back).revision,4);
+  assert.equal(roleCatalog(db,{profile:'work',role:'reviewer'},()=>{}).approve(back).revision,4);
+  // Approval by the owner keeps the authoring role session in the history.
+  assert.equal(reviewer.catalog_history()[0].session,'lead');
   assert.equal(reviewer.catalog_history().length,4);
   assert.equal(reviewer.catalog_inspect({revision:1,path:'scripts/finish.mjs'}).content,hook);
   const resumed=reviewer.launch('new');
