@@ -45,14 +45,16 @@ test('primary, delegated and resumed Claude launches use the selected profile an
   const resumed=launch('profile-run','work','lead','--resume',lead.session);
   assert.deepEqual(resumed.settings,lead.settings);
   assert.equal(resumed.headers,lead.headers);
-  roleCatalog(db,{profile:'work',role:'reviewer'},()=>{}).catalog_revise({
+  const reviewer=roleCatalog(db,{profile:'work',role:'reviewer'},()=>{});
+  const {proposal}=reviewer.catalog_revise({
     base:0,reason:'Include observed failures',evidence:'review feedback',changes:[
       {path:'startup.json',content:JSON.stringify({instructions:'Report observed failures.'})}]});
+  reviewer.approve({proposal});
   const parent={profile:'work',session:lead.session,feature:'one'};
   db.prepare('UPDATE mailbox_sessions SET mux=?,pane=? WHERE profile=? AND session=?').run('tmux','%1','work',lead.session);
   registerParent(db,parent,home,false,{});
   const job=dispatchPane(db,{profile:'work',parent:lead.session,role:'reviewer',task:'review',prompt:'Inspect the diff'},
-    {home,script,muxCall:(_mux,args)=>args[0]==='show-options'?JSON.stringify(['work',lead.session]):'%2'});
+    {home,script,git:()=>{throw new Error('not a repo');},muxCall:(_mux,args)=>args[0]==='show-options'?JSON.stringify(['work',lead.session]):'%2'});
   const child=launch('pane-child',job.child,home);
   assert.equal(child.parent,lead.session);
   assert.equal(child.settings.model,'review-model');
