@@ -121,6 +121,6 @@ test('a git call that outlives the dispatch budget fails the task instead of han
   db.prepare('INSERT INTO mailbox_sessions VALUES(?,?,?,?)').run('work','parent','%3','tmux');
   registerParent(db,{profile:'work',session:'parent',feature:'f'},home,false,{});
   const muxCall=(b,args)=>args[0]==='show-options'?JSON.stringify(['work','parent']):'%5';
-  const job=dispatchPane(db,{profile:'work',parent:'parent',prompt:'p',task:'slow'},{home,script,muxCall,git:()=>{throw new Error('git timed out');}});
+  const job=dispatchPane(db,{profile:'work',parent:'parent',prompt:'p',task:'slow'},{home,script,muxCall,git:(cwd,args)=>{if(args[0]==='rev-parse')return '/src/proj/.git';throw new Error('git timed out');}});
   assert.equal(job.state,'failed'); assert.match(job.error,/timed out/);
 });
