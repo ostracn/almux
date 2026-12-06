@@ -46,7 +46,7 @@ Up to four active children can be delegated per orchestrator. Repeating a task n
 
 ## Evolving roles
 
-Launch a role with `almux mailbox run --role reviewer`. Each profile and role has a separate catalog. The orchestrator can supply a role name to `open_pane`; omitting it launches a generic worker.
+Launch a role with `almux mailbox run --role reviewer`. Each profile and role has a separate catalog. A free-form `ALMUX_ROLE` label such as `Inspector` uses the catalog of its lowercase form (`inspector`); spaces and other characters become hyphens. The orchestrator can supply a role name to `open_pane`; omitting it launches a generic worker.
 
 Ask a reviewer, for example: "Capture repeat review failures, build a hook or skill to catch them, and verify a previously correct review can still finish." The role can use `catalog_feedback` to record an observed correction with evidence. At startup the mailbox MCP server supplies recent lessons. `catalog_inspect` reads file contents, active and pinned revisions, and feedback. `catalog_revise` applies a batch of file changes with a base revision, reason and evidence. `catalog_history` and `catalog_rollback` expose provenance and recovery.
 

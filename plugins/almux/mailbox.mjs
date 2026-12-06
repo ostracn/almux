@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { initPanes, registerParent, dispatchPane, claimPane } from './panes.mjs';
-import { roleCatalog, roleName, catalogTools, discard } from './catalog.mjs';
+import { roleCatalog, roleName, catalogTools, discard, catalogRole } from './catalog.mjs';
 import { randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { homedir } from 'node:os';
@@ -13,7 +13,7 @@ const script=fileURLToPath(import.meta.url);
 const env=process.env;
 const home=resolve(process.argv[2]==='pane-child' ? process.argv[4] : env.ALMUX_HOME || join(homedir(), '.almux'));
 const profile=env.ALMUX_PROFILE || resolve(env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude'));
-const ctx={profile,session:env.ALMUX_SESSION_ID,role:env.ALMUX_ROLE || 'generic',feature:env.ALMUX_FEATURE || ''};
+const ctx={profile,session:env.ALMUX_SESSION_ID,role:catalogRole(env.ALMUX_ROLE),feature:env.ALMUX_FEATURE || ''};
 const [command,...args]=process.argv.slice(2);
 const db=openMailbox(home);
 initPanes(db);

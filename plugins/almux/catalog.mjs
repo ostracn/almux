@@ -35,6 +35,12 @@ export function needsReview(before,after) {
     (!/\.(md|txt)$/i.test(path) || ruleName.test(path) || frontmatter(before[path])!==frontmatter(after[path]) || shellLine.test(after[path]||''))).sort();
 }
 
+// ALMUX_ROLE is a free-form label (for example "Inspector"); its catalog uses a lowercase form of it.
+export function catalogRole(label) {
+  const name=String(label||'').toLowerCase().replace(/[^a-z0-9-]+/g,'-').replace(/^[^a-z]+/,'').slice(0,48).replace(/-+$/,'');
+  return name || 'generic';
+}
+
 export function roleName(role) {
   if (typeof role !== 'string' || !/^[a-z][a-z0-9-]{0,47}$/.test(role)) throw new Error('Use a lowercase role name of 1 to 48 letters, digits or hyphens');
   return role;

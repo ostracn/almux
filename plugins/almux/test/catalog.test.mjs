@@ -5,7 +5,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { roleCatalog, discard, needsReview } from '../catalog.mjs';
+import { roleCatalog, discard, needsReview, catalogRole } from '../catalog.mjs';
 import { openMailbox } from '../store.mjs';
 
 const hook = `import {readFileSync} from 'node:fs';
@@ -147,4 +147,19 @@ test('a held proposal does not run its checks before the owner approves it',t=>{
   assert.equal(existsSync(marker),false);
   reviewer.approve(held);
   assert.equal(existsSync(marker),true);
+});
+
+test('free-form role labels keep the mailbox working and map to a catalog name',()=>{
+  assert.equal(catalogRole('Inspector'),'inspector');
+  assert.equal(catalogRole('Lead Builder #2'),'lead-builder-2');
+  assert.equal(catalogRole('42'),'generic');
+  assert.equal(catalogRole(undefined),'generic');
+  const home=mkdtempSync(join(tmpdir(),'catalog-label-'));
+  try {
+    const script=fileURLToPath(new URL('../mailbox.mjs',import.meta.url));
+    const input=[{jsonrpc:'2.0',id:1,method:'initialize',params:{protocolVersion:'2025-06-18'}},{jsonrpc:'2.0',id:2,method:'tools/call',params:{name:'post',arguments:{body:'Hi?'}}}].map(m=>JSON.stringify(m)).join('\n')+'\n';
+    const r=spawnSync(process.execPath,[script,'mcp'],{input,encoding:'utf8',env:{...process.env,ALMUX_HOME:home,ALMUX_PROFILE:'work',ALMUX_SESSION_ID:'s',ALMUX_ROLE:'Inspector'}});
+    assert.equal(r.status,0,r.stderr);
+    assert.ok(JSON.parse(r.stdout.trim().split('\n')[1]).result.content[0].text.includes('id'));
+  } finally { rmSync(home,{recursive:true,force:true}); }
 });
