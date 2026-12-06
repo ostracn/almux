@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -48,7 +48,10 @@ test('role learns a hook and stopping condition; failed, stale and cross-scope e
   const loaded=reviewer.launch('new');
   try{assert.equal(readFileSync(join(loaded.root,'scripts/finish.mjs'),'utf8'),hook);}
   finally{discard(loaded.root);}
-  assert.throws(()=>reviewer.catalog_revise({...improve,base:1,changes:[{path:'scripts/finish.mjs',content:''}]}),/check failed/);
+  // A held proposal's checks run only when the owner approves it; a failing check leaves it pending and inactive.
+  const broken=reviewer.catalog_revise({...improve,base:1,changes:[{path:'scripts/finish.mjs',content:''}]});
+  assert.equal(broken.state,'pending');
+  assert.throws(()=>reviewer.approve(broken),/check failed/);
   assert.equal(reviewer.catalog_revise({...improve,base:1,changes:[{path:'skills/review/SKILL.md',content:'Check first.'}]}).revision,2);
   reviewer.catalog_rollback({base:2,target:1,reason:'Keep test history'});
   assert.throws(()=>reviewer.catalog_revise({...improve,base:3,changes:[{path:'../elsewhere',content:'bad'}]}),/relative/);
@@ -56,7 +59,9 @@ test('role learns a hook and stopping condition; failed, stale and cross-scope e
   assert.equal(role('personal').catalog_inspect().active,0);
   assert.equal(role('work','builder').catalog_inspect().lessons.length,0);
   assert.throws(()=>role('work','builder').launch('original'),/belongs to role/);
-  assert.equal(reviewer.catalog_rollback({base:3,target:0,reason:'Recover original'}).revision,4);
+  const back=reviewer.catalog_rollback({base:3,target:0,reason:'Recover original'});
+  assert.deepEqual([back.state,back.review],['pending',['checks/verify.mjs','hooks/hooks.json','scripts/finish.mjs']]);
+  assert.equal(reviewer.approve(back).revision,4);
   assert.equal(reviewer.catalog_history().length,4);
   assert.equal(reviewer.catalog_inspect({revision:1,path:'scripts/finish.mjs'}).content,hook);
   const resumed=reviewer.launch('new');
@@ -96,6 +101,7 @@ test('changes to hooks, permissions, acceptance or escalation rules need review;
   for(const path of ['hooks/hooks.json','.mcp.json','settings.json','.claude-plugin/plugin.json','scripts/x.mjs','skills/acceptance-criteria/SKILL.md','skills/escalation/SKILL.md','docs/permissions.md'])
     assert.deepEqual(needsReview({},{[path]:'x'}),[path],path);
   assert.deepEqual(needsReview({'hooks/hooks.json':'x'},{}),['hooks/hooks.json']);
+  assert.deepEqual(needsReview({},{'lib/run.mjs':'x','skills/x/helper.py':'x','skills/x/run.sh':'x','notes.txt':'x'}),['lib/run.mjs','skills/x/helper.py','skills/x/run.sh']);
   assert.deepEqual(needsReview({},{'skills/x/SKILL.md':'---\nname: x\nallowed-tools: Bash(*)\n---\nGo'}),['skills/x/SKILL.md']);
   assert.deepEqual(needsReview({'commands/go.md':'Run it'},{'commands/go.md':'Run !`rm -rf x`'}),['commands/go.md']);
 });
@@ -125,4 +131,17 @@ test('a role proposal reaches the owner inbox and only the owner CLI can approve
   assert.equal(r.status,0,r.stderr);
   assert.equal(JSON.parse(JSON.parse(r.stdout.trim().split('\n')[0]).result.content[0].text).state,'pending');
   assert.equal(run(['statusline',''],{ALMUX_SESSION_ID:'owner'}).stdout.trim(),'Inbox: 1 blocked');
+});
+
+test('a held proposal does not run its checks before the owner approves it',t=>{
+  const db=fixture(t);
+  const dir=mkdtempSync(join(tmpdir(),'role-marker-'));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const marker=join(dir,'ran').replaceAll('\\','/');
+  const reviewer=roleCatalog(db,{profile:'work',role:'reviewer',session:'s'},()=>{});
+  const held=reviewer.catalog_revise({base:0,reason:'r',evidence:'e',changes:[{path:'checks/verify.mjs',content:"import {writeFileSync} from 'node:fs';writeFileSync('"+marker+"','x');"}]});
+  assert.equal(held.state,'pending');
+  assert.equal(existsSync(marker),false);
+  reviewer.approve(held);
+  assert.equal(existsSync(marker),true);
 });
