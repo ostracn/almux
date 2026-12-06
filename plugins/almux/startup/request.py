@@ -126,3 +126,12 @@ def dumps(body) -> bytes:
         return json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     except UnicodeEncodeError:  # a lone surrogate: escape everything instead
         return json.dumps(body, separators=(",", ":")).encode("ascii")
+
+
+def insert_before_last(msg, text):
+    content = msg.get("content")
+    block = {"type": "text", "text": text}
+    if isinstance(content, str):
+        msg["content"] = [block, {"type": "text", "text": content}]
+    elif isinstance(content, list):
+        content.insert(max(0, len(content) - 1), block)

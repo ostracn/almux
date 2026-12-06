@@ -1,15 +1,12 @@
 """Local stdio worker. Only the proxy knows its pipes. No network or model calls."""
-import copy
 import json
 import sqlite3
 import sys
 from pathlib import Path
 from types import SimpleNamespace
 
-from .prefix import SysPrefixLayer
 from . import request
-from . import engine_almnc
-from .layers import AgentsLayer, ForceAgentsLayer, SkillsLayer, SubTtlLayer, ToolsLayer
+from . import almnc
 
 DEFAULTS = {
     "startup": {"agent_chars":160,"sub_skill_chars":0,"force_agents":False,"strip_spawn_rule":False,
@@ -18,7 +15,6 @@ DEFAULTS = {
     "tools": {"enabled":True,"cold":["Artifact","ListAgents","ReportFindings","ScheduleWakeup","SendFeedback"],
               "hot":[],"promote_after":2}
 }
-LAYERS = [SkillsLayer(), AgentsLayer(), ForceAgentsLayer(), ToolsLayer(), SubTtlLayer(), SysPrefixLayer()]
 
 
 class Decisions:
@@ -37,8 +33,6 @@ class Decisions:
 def initialize(db):
     db.executescript("""
       CREATE TABLE IF NOT EXISTS startup_decisions(token TEXT, name TEXT, value TEXT, PRIMARY KEY(token,name));
-      CREATE TABLE IF NOT EXISTS startup_usage(profile TEXT,role TEXT,project TEXT,agent TEXT,kind TEXT,
-        lane TEXT,name TEXT,updated INTEGER, PRIMARY KEY(profile,role,project,agent,kind,lane,name));
     """)
 
 
@@ -82,38 +76,11 @@ def rewrite(db, sessions, token, headers, body):
                 return ""
         note = ctx.state.frozen("recall:"+ctx.frozen_lane, optional_recall)
         if note:
-            from .layers import _insert_before_last
-            _insert_before_last(messages[turns[0]],note)
-    engine = policy.get("startupEngine") or "almux"
-    if engine == "almux":
-        for layer in LAYERS:
-            layer.transform(body,ctx)
-    else:
-        sent = engine_almnc.rewrite(body, session, headers, profile, role, cfg)
-        if engine == "compare" or sent is None:  # almux's copy decides what is sent until the two agree
-            ours = copy.deepcopy(body)
-            for layer in LAYERS:
-                layer.transform(ours,ctx)
-            if engine == "compare":
-                engine_almnc.compare(Path(sys.argv[1]) if len(sys.argv) > 1 else Path("."), session, ctx.lane, ours, sent)
-            body.clear()
-            body.update(ours)
-        else:
-            body.clear()
-            body.update(sent)
-    uses = set()
-    for msg in messages:
-        for block in request.blocks(msg):
-            name = block.get("name")
-            if block.get("type") == "tool_use" and isinstance(name,str):
-                uses.add(("tool",name))
-                args = block.get("input") or {}
-                if isinstance(args,dict):
-                    kind, value = ("skill",args.get("skill")) if name == "Skill" else ("agent",args.get("subagent_type")) if name in ("Agent","Task") else (None,None)
-                    if isinstance(value,str):
-                        uses.add((kind,value))
-    db.executemany("INSERT OR IGNORE INTO startup_usage VALUES(?,?,?,?,?,?,?,unixepoch())",
-        [(profile,role,ctx.cwd,ctx.agent_type if ctx.thread=="sub" else "",kind,ctx.lane,name) for kind,name in uses])
+            request.insert_before_last(messages[turns[0]],note)
+    sent = almnc.rewrite(body, session, headers, profile, role, cfg)  # almnc shortens the listings and keeps usage
+    if sent is not None:
+        body.clear()
+        body.update(sent)
     return body if request.dumps(body) != before else None
 
 
