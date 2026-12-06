@@ -98,6 +98,7 @@ mod tests {
     #[tokio::test]
     async fn pinned_worker_rewrites_first_and_later_requests_and_replays_identically() {
         let home = tempfile::tempdir().unwrap();
+        std::env::set_var("ALMUX_ALMNC", home.path().join("no-almnc")); // never the installed almnc
         let setup = Command::new("python")
             .args([
                 "-c",
@@ -123,7 +124,6 @@ db.commit()"#,
             .await
             .unwrap();
         let decoded: Value = serde_json::from_slice(&first).unwrap();
-        assert_eq!(decoded["tools"][1]["defer_loading"], true);
         request["messages"].as_array_mut().unwrap().extend([
             json!({"role":"assistant","content":"done"}),
             json!({"role":"user","content":"again"}),

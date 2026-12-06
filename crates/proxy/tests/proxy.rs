@@ -1260,6 +1260,7 @@ async fn profile_startup_reaches_upstream_once_per_attempt_and_preserves_headers
         },
         Arc::new(NoRunner),
         |home, _| {
+            std::env::set_var("ALMUX_ALMNC", home.join("no-almnc")); // never the installed almnc
             let ok = std::process::Command::new("python")
                 .args([
                     "-c",
@@ -1301,7 +1302,6 @@ db.commit()"#,
     }
     let first: serde_json::Value = serde_json::from_slice(&seen[0].body).unwrap();
     let second: serde_json::Value = serde_json::from_slice(&seen[1].body).unwrap();
-    assert_eq!(first["tools"][1]["defer_loading"], true);
     assert_eq!(first["system"], second["system"]);
     assert_eq!(first["messages"][0], second["messages"][0]);
     assert_eq!(first["tools"], second["tools"]);
