@@ -50,12 +50,16 @@ function snapshot(files) {
 }
 export function discard(root) { if(root) rmSync(root,{recursive:true,force:true}); }
 
-function runCheck(command,args,cwd) {
-  const result=spawnSync(command,args,{cwd,encoding:'utf8',timeout:30000,maxBuffer:1024*1024,windowsHide:true});
+function runCheck(command,args,cwd,shell=false) {
+  const result=spawnSync(command,args,{cwd,shell,encoding:'utf8',timeout:30000,maxBuffer:1024*1024,windowsHide:true});
   if(result.error || result.status!==0) throw new Error('Catalog check failed: '+(result.error?.message || (result.stderr+result.stdout).slice(-3000) || result.status));
 }
 
-export function roleCatalog(db,ctx, validatePlugin = root=>runCheck('claude',['plugin','validate',root,'--json'],root), onProposal) {
+// npm installs Claude as claude.cmd on Windows, which Node only runs through a shell; the temp path is quoted.
+const claudeValidate=root=>process.platform==='win32'
+  ? runCheck('claude plugin validate "'+root+'" --json',[],root,true)
+  : runCheck('claude',['plugin','validate',root,'--json'],root);
+export function roleCatalog(db,ctx, validatePlugin = claudeValidate, onProposal) {
   const role=roleName(ctx.role), scope=[ctx.profile,role];
   db.exec(`CREATE TABLE IF NOT EXISTS role_revisions (
     profile TEXT NOT NULL, role TEXT NOT NULL, revision INTEGER NOT NULL,
