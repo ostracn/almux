@@ -40,6 +40,14 @@ pub struct Call {
     pub cost_usd: Option<f64>,
 }
 
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct AttemptTrace {
+    pub request_id: String,
+    pub attempt: u32,
+    pub login: String,
+    pub http_status: Option<u16>,
+}
+
 pub struct Store {
     conn: Mutex<Connection>,
 }
@@ -52,7 +60,7 @@ impl Store {
                     .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
             }
         }
-        let conn = Connection::open(path)?;
+        let mut conn = Connection::open(path)?;
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS rest (
                 login TEXT PRIMARY KEY,
@@ -85,6 +93,22 @@ impl Store {
                 last_seen REAL NOT NULL
             );",
         )?;
+        // Older call rows retain NULL trace fields. Serialize schema upgrades across processes.
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let has_trace: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('calls') WHERE name='request_id')",
+            [],
+            |r| r.get(0),
+        )?;
+        if !has_trace {
+            tx.execute_batch(
+                "ALTER TABLE calls ADD COLUMN request_id TEXT;
+                ALTER TABLE calls ADD COLUMN attempt INTEGER;
+                ALTER TABLE calls ADD COLUMN http_status INTEGER;
+                CREATE UNIQUE INDEX calls_attempt ON calls(request_id, attempt);",
+            )?;
+        }
+        tx.commit()?;
         Ok(Store {
             conn: Mutex::new(conn),
         })
@@ -176,11 +200,50 @@ impl Store {
     }
 
     pub fn record_call(&self, session: &str, login: &str, call: &Call, now: f64) -> Result<()> {
+        self.record_attempt(session, login, call, now, None)
+    }
+
+    pub fn recent_attempts(&self, session: &str) -> Result<Vec<AttemptTrace>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "WITH recent AS (
+                SELECT request_id, MAX(rowid) AS newest FROM calls
+                WHERE session=?1 AND request_id IS NOT NULL
+                GROUP BY request_id ORDER BY newest DESC LIMIT 5
+             )
+             SELECT c.request_id, c.attempt, c.login, c.http_status
+             FROM recent JOIN calls c ON c.request_id=recent.request_id
+             ORDER BY recent.newest DESC, c.attempt",
+        )?;
+        let rows = stmt.query_map([session], |r| {
+            Ok(AttemptTrace {
+                request_id: r.get(0)?,
+                attempt: r.get(1)?,
+                login: r.get(2)?,
+                http_status: r.get(3)?,
+            })
+        })?;
+        rows.collect()
+    }
+
+    pub fn record_attempt(
+        &self,
+        session: &str,
+        login: &str,
+        call: &Call,
+        now: f64,
+        trace: Option<(&str, u32, Option<u16>)>,
+    ) -> Result<()> {
+        let (request_id, attempt, http_status) = trace
+            .map(|(id, n, status)| (Some(id), Some(n), status))
+            .unwrap_or_default();
         let tokens = call.tokens;
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
         tx.execute(
-            "INSERT INTO calls VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
+            "INSERT INTO calls (session,login,input,output,cache_read,cache_write,elapsed_ms,complete,
+                retry,keepalive,cost_usd,request_id,attempt,http_status)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)",
             params![
                 session,
                 login,
@@ -192,7 +255,7 @@ impl Store {
                 call.complete,
                 call.retry,
                 call.keepalive,
-                call.cost_usd
+                call.cost_usd,request_id,attempt,http_status
             ],
         )?;
         if session.is_empty() {

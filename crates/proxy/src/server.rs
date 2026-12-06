@@ -271,7 +271,9 @@ fn header_str(headers: &reqwest::header::HeaderMap, name: &str) -> Option<String
 
 struct Attempt {
     started: std::time::Instant,
-    retry: bool,
+    request_id: String,
+    number: u32,
+    http_status: Option<u16>,
     keepalive: bool,
     rates: Option<[f64; 4]>,
 }
@@ -292,11 +294,17 @@ impl Attempt {
             tokens,
             elapsed_ms: self.started.elapsed().as_millis() as u64,
             complete,
-            retry: self.retry,
+            retry: self.number > 1,
             keepalive: self.keepalive,
             cost_usd,
         };
-        if let Err(err) = app.store.record_call(session, login, &call, now()) {
+        if let Err(err) = app.store.record_attempt(
+            session,
+            login,
+            &call,
+            now(),
+            Some((&self.request_id, self.number, self.http_status)),
+        ) {
             eprintln!("almux: recording usage failed: {err}");
         }
     }
@@ -351,8 +359,9 @@ async fn handle(
     login: &str,
     session: &str,
     resp: reqwest::Response,
-    attempt: Attempt,
+    mut attempt: Attempt,
 ) -> (Response, bool) {
+    attempt.http_status = Some(resp.status().as_u16());
     let usage: Vec<(String, String)> = resp
         .headers()
         .iter()
@@ -467,13 +476,18 @@ async fn proxy_v1(State(app): State<Arc<App>>, req: Request) -> Response {
     } else {
         (body, None)
     };
-    let attempt = |retry| Attempt {
+    let Ok(request_id) = random_key() else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    let attempt = |number| Attempt {
         started: std::time::Instant::now(),
-        retry,
+        number,
+        request_id: request_id.clone(),
+        http_status: None,
         keepalive,
         rates,
     };
-    let first_attempt = attempt(false);
+    let first_attempt = attempt(1);
     let Ok(resp) = send(&app, &parts, &body, auth).await else {
         first_attempt.record(&app, &session, &login, Default::default(), false);
         return StatusCode::BAD_GATEWAY.into_response();
@@ -486,7 +500,7 @@ async fn proxy_v1(State(app): State<Arc<App>>, req: Request) -> Response {
         return first;
     };
     // Like almnc: the second login's reply replaces the first 429 only when it succeeded.
-    let retry = attempt(true);
+    let retry = attempt(2);
     match send(&app, &parts, &body, auth).await {
         Ok(resp) => {
             let use_reply = resp.status().as_u16() < 400;
@@ -551,6 +565,7 @@ async fn status(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
     let sessions = sessions
         .into_iter()
         .map(|s| SessionStatus {
+            recent_attempts: app.store.recent_attempts(&s.id).unwrap_or_default(),
             elapsed_ms: s.elapsed_ms,
             cost_usd: s.cost_usd,
             latest: app.store.latest(&s.id, false).ok().flatten(),

@@ -25,6 +25,8 @@ pub struct SessionStatus {
     #[serde(default)]
     pub cost_usd: Option<f64>,
     #[serde(default)]
+    pub recent_attempts: Vec<state::AttemptTrace>,
+    #[serde(default)]
     pub latest: Option<state::Call>,
     #[serde(default)]
     pub cache_write_tokens: u64,

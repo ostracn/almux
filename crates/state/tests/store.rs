@@ -140,3 +140,57 @@ fn sessions_list_newest_first() {
         .collect();
     assert_eq!(ids, ["new", "mid", "old"]);
 }
+
+#[test]
+fn trace_upgrade_preserves_old_calls_and_groups_interleaved_attempts_after_restart() {
+    let (_dir, path) = db();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute_batch("CREATE TABLE calls(session TEXT NOT NULL, login TEXT NOT NULL, input INTEGER,
+        output INTEGER, cache_read INTEGER, cache_write INTEGER, elapsed_ms INTEGER, complete INTEGER,
+        retry INTEGER, keepalive INTEGER, cost_usd REAL);
+        INSERT INTO calls VALUES ('old','a',5,0,0,0,0,1,0,0,NULL);").unwrap();
+    drop(conn);
+    let store = Store::open(&path).unwrap();
+    assert_eq!(store.latest("old", false).unwrap().unwrap().tokens.input, 5);
+    assert!(store.recent_attempts("old").unwrap().is_empty());
+    for (session, id, n, login, status) in [
+        ("s", "retry", 1, "a", Some(429)),
+        ("s", "other", 1, "a", Some(200)),
+        ("s", "retry", 2, "b", None),
+        ("elsewhere", "third", 1, "b", Some(200)),
+    ] {
+        store
+            .record_attempt(
+                session,
+                login,
+                &Default::default(),
+                1.,
+                Some((id, n, status)),
+            )
+            .unwrap();
+    }
+    drop(store);
+    let store = Store::open(&path).unwrap();
+    let rows = store.recent_attempts("s").unwrap();
+    let actual: Vec<_> = rows
+        .iter()
+        .map(|r| {
+            (
+                r.request_id.as_str(),
+                r.attempt,
+                r.login.as_str(),
+                r.http_status,
+            )
+        })
+        .collect();
+    assert_eq!(
+        actual,
+        [
+            ("retry", 1, "a", Some(429)),
+            ("retry", 2, "b", None),
+            ("other", 1, "a", Some(200))
+        ]
+    );
+    assert_eq!(store.session("s").unwrap().unwrap().requests, 3);
+}
