@@ -128,7 +128,11 @@ fn explicit_port_7878_overrides_the_configured_port() {
         !listened.contains(&format!("\"port\":{configured}")),
         "serve --port 7878 listened on the configured port {configured}: {listened}"
     );
-    assert!(exited.is_some_and(|s| !s.success()), "{exited:?}");
+    // Either 7878 was busy and serve failed, or the OS let it bind 7878: both obey --port.
+    assert!(
+        exited.is_some_and(|s| !s.success()) || listened.contains("\"port\":7878"),
+        "{exited:?} {listened}"
+    );
 }
 
 #[test]
