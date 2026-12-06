@@ -121,3 +121,51 @@ fn status_without_a_running_server_fails_and_says_to_start_it() {
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("almux serve"));
 }
+
+#[test]
+fn mailbox_forwards_its_command_and_arguments() {
+    assert_eq!(
+        parse_args(&args(&["mailbox", "reply", "{\"id\":1}"])),
+        Ok(Command::Mailbox(args(&["reply", "{\"id\":1}"])))
+    );
+    assert_eq!(
+        parse_args(&args(&["mailbox", "run", "--", "-p", "hi"])),
+        Ok(Command::Mailbox(args(&["run", "--", "-p", "hi"])))
+    );
+    let err = parse_args(&args(&["mailbox"])).unwrap_err();
+    assert!(err.contains("usage"), "{err}");
+}
+
+fn almux_mailbox(dir: &std::path::Path, extra: &[&str]) -> std::process::Output {
+    std::process::Command::new(env!("CARGO_BIN_EXE_almux"))
+        .arg("mailbox")
+        .args(extra)
+        .env("ALMUX_MAILBOX_DIR", dir)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn mailbox_runs_the_plugin_script_and_reports_its_failure() {
+    let dir = std::env::temp_dir().join(format!("almux-mailbox-cli-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let missing = almux_mailbox(&dir, &["inbox"]);
+    assert_eq!(missing.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("ALMUX_MAILBOX_DIR"));
+
+    std::fs::write(
+        dir.join("mailbox.mjs"),
+        "console.log(JSON.stringify(process.argv.slice(2))); process.exit(process.argv[2] === 'fail' ? 3 : 0);",
+    )
+    .unwrap();
+    let ok = almux_mailbox(&dir, &["inbox", "{}"]);
+    assert!(ok.status.success(), "{ok:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&ok.stdout).trim(),
+        r#"["inbox","{}"]"#
+    );
+    let failed = almux_mailbox(&dir, &["fail"]);
+    assert_eq!(failed.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("mailbox exited"));
+    std::fs::remove_dir_all(&dir).ok();
+}

@@ -10,6 +10,7 @@ fn main() {
     let result = parse_args(&args).and_then(|command| match command {
         Command::Serve { port } => serve(port),
         Command::Status => status(),
+        Command::Mailbox(args) => mailbox(&args),
     });
     if let Err(message) = result {
         eprintln!("{message}");
@@ -85,5 +86,24 @@ fn status() -> Result<(), String> {
         .map_err(|e| e.to_string())?
         .as_secs_f64();
     print!("{}", render_table(&report, now));
+    Ok(())
+}
+
+fn mailbox(args: &[String]) -> Result<(), String> {
+    let plugin = std::env::var_os("ALMUX_MAILBOX_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../plugins/almux"));
+    let script = plugin.join("mailbox.mjs");
+    if !script.is_file() {
+        return Err("set ALMUX_MAILBOX_DIR to the installed plugins/almux directory".into());
+    }
+    let status = std::process::Command::new("node")
+        .arg(script)
+        .args(args)
+        .status()
+        .map_err(|e| format!("cannot start mailbox (requires Node 22.13+): {e}"))?;
+    if !status.success() {
+        return Err(format!("mailbox exited with {status}"));
+    }
     Ok(())
 }

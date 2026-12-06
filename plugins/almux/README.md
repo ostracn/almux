@@ -1,0 +1,37 @@
+# Almux mailbox for Claude Code
+
+Build the branch's almux binary and put it on PATH. Use Node 22.13 or newer with built-in SQLite and the native Claude Code CLI. A source build finds the plugin in this checkout. If you move the binary to another machine, copy this plugin directory alongside it and set ALMUX_MAILBOX_DIR to its absolute path.
+
+## Start or resume a mailbox session
+
+```powershell
+almux mailbox run --statusline
+almux mailbox run --live --statusline
+almux mailbox run --resume YOUR-SESSION-UUID --live --statusline
+```
+
+The launcher prints the session UUID and passes it to Claude. Run the same command in other panes to share the inbox. Pass ordinary Claude arguments after `--`. The launcher loads the slash commands and the local stdio MCP server for that session. It inherits the active Claude configuration and permissions. The status-line option selects the mailbox line for this launch. To keep an existing custom line, append the output of `almux mailbox statusline` to your own renderer and configure Claude's idle refresh interval.
+
+Live mode opts this local MCP server into Claude's development-channel mechanism. It requires a Claude installation and account that support channels. Without it, the same tools and commands read durable state on demand.
+
+## Inside Claude
+
+| Command | Action |
+| --- | --- |
+| `/almux:ask` | Ask the owner a blocking question or address a peer session by UUID. |
+| `/almux:update` | Post an informational update. |
+| `/almux:inbox` | Show owner blockers, updates, agent questions, and answers for this session. Request all profiles explicitly to see across profiles. |
+| `/almux:reply` | Answer a question by ID from a pane in the owner profile, or answer a peer question from its addressed session. |
+| `/almux:focus` | Select the originating session's registered tmux or psmux pane. |
+
+The blocker count is the number of distinct sessions with open questions for the owner. It excludes informational updates and peer questions. Read an update with the MCP `read` tool to remove it from the unread inbox.
+
+## Storage, delivery and focus
+
+Mailbox tables share `ALMUX_HOME/almux.db` with almux (default `~/.almux`). The mailbox runs while the proxy is stopped. The active profile defaults to the absolute Claude configuration directory. Set `ALMUX_PROFILE` to give it an explicit identity. Set `ALMUX_ROLE` and `ALMUX_FEATURE` before launch to label outgoing items. Profiles organize messages inside this shared, local-user database.
+
+Saving an answer and queueing it are one SQLite update. Repeating an identical reply is idempotent. A conflicting reply fails. Live notifications carry item IDs and ask Claude to fetch pending answers. An answer stays pending until the originating session acknowledges its ID. Reconnecting before acknowledgement can repeat the wakeup and read. Acknowledged answers stay acknowledged across restarts. This protocol gives durable delivery with idempotent acknowledgement; it cannot guarantee exactly-once execution of a model's external actions.
+
+Focus uses the pane ID from `TMUX_PANE` or `PSMUX_PANE` and a session marker on that pane. Select the binary explicitly with `ALMUX_MUX=tmux` or `psmux` if needed. The caller must have a usable client on the same multiplexer server. Resuming in a new pane registers its new location. A missing pane or mismatched marker produces an error and preserves the question and answer.
+
+For scripting, `almux mailbox inbox`, `statusline`, and `pending` run directly. Tools that take arguments accept one JSON object as a single argument, for example `almux mailbox reply '{"id":1,"answer":"Use the work profile."}'`. Set `ALMUX_SESSION_ID` for operations as a particular session. The MCP server and CLI share the same operations.
