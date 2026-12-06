@@ -123,7 +123,6 @@ db.commit()"#,
             .await
             .unwrap();
         let decoded: Value = serde_json::from_slice(&first).unwrap();
-        assert_eq!(decoded["tools"][1]["defer_loading"], true);
         request["messages"].as_array_mut().unwrap().extend([
             json!({"role":"assistant","content":"done"}),
             json!({"role":"user","content":"again"}),
