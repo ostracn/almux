@@ -61,6 +61,8 @@ for(const mux of ['tmux','psmux']) test(mux+' split, retry and interactive Claud
   // The pane process does not inherit the orchestrator's profile: the child must still register under job.profile.
   assert.deepEqual(JSON.parse(readFileSync(capture+'.marker')).slice(-1),[JSON.stringify(['work',job.child])]);
   assert.deepEqual({...db.prepare('SELECT profile,pane FROM mailbox_sessions WHERE session=?').get(job.child)},{profile:'work',pane:null});
+  // A fresh delegated child never registers as an orchestrator, so it cannot open grandchildren.
+  assert.equal(db.prepare('SELECT 1 FROM pane_orchestrators WHERE session=?').get(job.child),undefined);
   assert.throws(()=>claimPane(db,job.child),/already claimed/);
   assert.equal(dispatchPane(db,req,options).state,'exited');
 });
