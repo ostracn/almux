@@ -64,14 +64,33 @@ def _untooled(description: str) -> str:
     return description[:at] if at >= 0 and description.endswith(")") else description
 
 
+def startup_blocks(messages):
+    """Claude startup metadata may be a system message or a reminder block."""
+    for msg in messages[:8]:
+        if msg.get("role") not in ("user", "system") or not isinstance(msg.get("content"), list):
+            continue
+        for block in rq.blocks(msg):
+            text = block.get("text")
+            if block.get("type") == "text" and isinstance(text, str) and (
+                msg["role"] == "system" or (
+                    text.lstrip().startswith(rq.REMINDER) and text.rstrip().endswith("</system-reminder>")
+                )
+            ):
+                yield block
+
+
+def section_end(text, start, separator):
+    boundary = re.search(separator + r"|\n?</system-reminder>", text[start:])
+    return start + boundary.start() if boundary else len(text)
+
+
 def parse_listing(text: str, mark: str = SKILL_MARK):
     """(start, end, [(name, description)]) of the listing that opens with `mark` in `text`, or None."""
     start = text.find(mark)
     if start < 0:
         return None
     first = start + len(mark)
-    tail = re.search(r"\n\n(?!- )", text[first:])  # the listing ends at a blank line not followed by an entry
-    end = first + tail.start() if tail else len(text)
+    end = section_end(text, first, r"\n\n(?!- )")
     chunk = text[first:end]
     marks = list(_ENTRY.finditer(chunk))
     entries = []
@@ -154,12 +173,10 @@ class _ListingLayer:
         chars, max_full = chars_max
         messages = body.get("messages") or []
         found = None
-        for msg in messages[:8]:
-            for block in rq.blocks(msg) if isinstance(msg.get("content"), list) else []:
-                if block.get("type") == "text" and self.MARK in (block.get("text") or ""):
-                    found = (block, parse_listing(block["text"], self.MARK))
-                    break
-            if found:
+        for block in startup_blocks(messages):
+            parsed = parse_listing(block["text"], self.MARK)
+            if parsed:
+                found = (block, parsed)
                 break
         late = _frozen(ctx, self.KEY + "-late", lambda: not (found and found[1]))
         if late or not found or not found[1]:  # a listing the thread's first request lacked (a sub-agent's) stays as sent: editing it would rewrite the first message
@@ -272,34 +289,32 @@ MCP_RUN = 8  # a server with at least this many deferred names is listed as one 
 def _collapse_names(messages):
     """In a sub-agent's deferred-name list, one line per MCP server that has many names. ToolSearch still finds them by keyword.
     The same list gives the same text: it is a pure function of it."""
-    for msg in messages[:8]:
-        for block in rq.blocks(msg) if isinstance(msg.get("content"), list) else []:
-            text = block.get("text") if block.get("type") == "text" else None
-            if not text or DEFER_MARK not in text:
-                continue
-            at = text.find(DEFER_MARK)
-            end = text.find("\n\n", at)
-            end = len(text) if end < 0 else end
-            head, _, body = text[at:end].partition(":\n")
-            lines = body.split("\n") if body else []
-            servers = {}
-            for line in lines:
-                m = re.match(r"mcp__([^_].*?)__", line)
-                if m:
-                    servers.setdefault(m.group(1), []).append(line)
-            big = {k for k, v in servers.items() if len(v) >= MCP_RUN}
-            if not big:
-                return
-            out, done = [], set()
-            for line in lines:
-                m = re.match(r"mcp__([^_].*?)__", line)
-                if not m or m.group(1) not in big:
-                    out.append(line)
-                elif m.group(1) not in done:
-                    done.add(m.group(1))
-                    out.append(f"mcp__{m.group(1)}__* ({len(servers[m.group(1)])} tools; search ToolSearch by keyword to load)")
-            block["text"] = text[:at] + head + ":\n" + "\n".join(out) + text[end:]
+    for block in startup_blocks(messages):
+        text = block["text"]
+        if not text or DEFER_MARK not in text:
+            continue
+        at = text.find(DEFER_MARK)
+        end = section_end(text, at, r"\n\n")
+        head, _, body = text[at:end].partition(":\n")
+        lines = body.split("\n") if body else []
+        servers = {}
+        for line in lines:
+            m = re.match(r"mcp__([^_].*?)__", line)
+            if m:
+                servers.setdefault(m.group(1), []).append(line)
+        big = {k for k, v in servers.items() if len(v) >= MCP_RUN}
+        if not big:
             return
+        out, done = [], set()
+        for line in lines:
+            m = re.match(r"mcp__([^_].*?)__", line)
+            if not m or m.group(1) not in big:
+                out.append(line)
+            elif m.group(1) not in done:
+                done.add(m.group(1))
+                out.append(f"mcp__{m.group(1)}__* ({len(servers[m.group(1)])} tools; search ToolSearch by keyword to load)")
+        block["text"] = text[:at] + head + ":\n" + "\n".join(out) + text[end:]
+        return
 
 
 class SubTtlLayer:
@@ -369,16 +384,12 @@ class ToolsLayer:
     @staticmethod
     def _announce(messages, turns, names):
         """Tell the model the deferred tools exist, in the list the client already keeps."""
-        for msg in messages[:8]:
-            if not isinstance(msg.get("content"), list):
-                continue
-            for block in msg["content"]:
-                text = block.get("text") if isinstance(block, dict) and block.get("type") == "text" else None
-                if text and DEFER_MARK in text:
-                    at = text.find("\n\n", text.find(DEFER_MARK))
-                    at = len(text) if at < 0 else at
-                    block["text"] = text[:at] + "\n" + "\n".join(names) + text[at:]
-                    return
+        for block in startup_blocks(messages):
+            text = block["text"]
+            if text and DEFER_MARK in text:
+                at = section_end(text, text.find(DEFER_MARK), r"\n\n")
+                block["text"] = text[:at] + "\n" + "\n".join(names) + text[at:]
+                return
         if turns:
             note = {"type": "text", "text": "<system-reminder>\n" + DEFER_TEXT + "\n" + "\n".join(names) + "\n</system-reminder>"}
             msg = messages[turns[0]]
@@ -462,12 +473,10 @@ class ForceAgentsLayer:
     @staticmethod
     def _allowed(body, cfg, tool) -> list:
         names = None
-        for msg in (body.get("messages") or [])[:8]:
-            for block in rq.blocks(msg) if isinstance(msg.get("content"), list) else []:
-                if block.get("type") == "text" and AGENT_MARK in (block.get("text") or ""):
-                    names = [n for n, _ in (parse_listing(block["text"], AGENT_MARK) or (0, 0, []))[2]]
-                    break
-            if names is not None:
+        for block in startup_blocks(body.get("messages") or []):
+            parsed = parse_listing(block["text"], AGENT_MARK)
+            if parsed:
+                names = [n for n, _ in parsed[2]]
                 break
         skip = set(cfg.get("force_agents_skip") or [])
         allowed = [n for n in names or [] if n not in skip]

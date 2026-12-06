@@ -27,7 +27,7 @@ test('primary, delegated and resumed Claude launches use the selected profile an
       session:env.ALMUX_SESSION_ID,parent:env.ALMUX_PARENT_SESSION}));return {status:0,stdout:''};};syncBuiltinESMExports();`);
   const script=fileURLToPath(new URL('../mailbox.mjs',import.meta.url));
   function launch(...args) {
-    const env={...process.env,ALMUX_HOME:home,ALMUX_MUX:'tmux',TMUX_PANE:'%1',ANTHROPIC_CUSTOM_HEADERS:'example: unchanged'};
+    const env={...process.env,ALMUX_HOME:home,ALMUX_PROFILE:'work',ALMUX_MUX:'tmux',TMUX_PANE:'%1',ANTHROPIC_CUSTOM_HEADERS:'example: unchanged'};
     delete env.ANTHROPIC_BASE_URL;
     const child=spawnSync(process.execPath,['--import',pathToFileURL(shim).href,script,...args],{env,encoding:'utf8'});
     assert.equal(child.status,0,child.stderr);
@@ -57,6 +57,12 @@ test('primary, delegated and resumed Claude launches use the selected profile an
     {home,script,git:()=>{throw new Error('not a repo');},muxCall:(_mux,args)=>args[0]==='show-options'?JSON.stringify(['work',lead.session]):'%2'});
   const child=launch('pane-child',job.child,home);
   assert.equal(child.parent,lead.session);
+  const resumedChild=launch('profile-run','work','reviewer','--resume',job.child);
+  assert.equal(resumedChild.parent,lead.session);
+  assert.equal(resumedChild.headers,child.headers);
+  const mailboxResume=launch('run','--resume',job.child);
+  assert.equal(mailboxResume.parent,lead.session);
+  assert.equal(mailboxResume.headers,child.headers);
   assert.equal(child.settings.model,'review-model');
   assert.equal(child.args[child.args.indexOf('--append-system-prompt')+1],'Report observed failures.');
   assert.equal(child.settings.language,'English');
