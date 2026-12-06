@@ -1,7 +1,7 @@
-"""Run the startup listings in almnc instead of almux's own copy (startupEngine "almnc" or "compare").
+"""almnc shortens the startup listings for almux ("layers": "startup").
 
-almnc's worker runs only its startup layers here ("layers": "startup"), with this session's own rewrite settings,
-and keeps usage under the profile and role passed to it. Any failure returns None, so almux's copy is used instead.
+almnc's worker runs only its startup layers, with this session's rewrite settings, and keeps usage under the profile
+and role passed to it. If almnc is missing, too old, or slow, the request is sent unshortened.
 """
 import hashlib
 import json
@@ -65,19 +65,3 @@ def rewrite(body, session, headers, profile, role, settings):
         _worker = None
         return None
 
-
-def _digest(body):
-    return hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()[:16] if body is not None else ""
-
-
-def compare(home, session, lane, ours, theirs):
-    """One line per request in startup-compare.jsonl: whether almnc's body matched almux's, and where it did not."""
-    same = theirs is not None and _digest(ours) == _digest(theirs)
-    record = {"ts": int(time.time()), "session": session, "lane": lane, "same": same, "almux": _digest(ours), "almnc": _digest(theirs)}
-    if not same and theirs is not None:
-        record["differs"] = sorted(k for k in set(ours) | set(theirs) if ours.get(k) != theirs.get(k))
-    try:
-        with open(os.path.join(str(home), "startup-compare.jsonl"), "a", encoding="utf-8") as out:
-            out.write(json.dumps(record) + "\n")
-    except OSError:
-        pass

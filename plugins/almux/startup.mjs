@@ -82,7 +82,6 @@ export function pinStartup(db, home, profile, role, session, catalogPolicy={}, i
       if(policy[key] !== undefined && typeof policy[key] !== 'boolean') throw new Error('Expected boolean '+key);
     }
     if (policy.memory !== undefined && typeof policy.memory !== 'boolean') throw new Error('Expected boolean memory');
-    if (policy.startupEngine !== undefined && !['almux','almnc','compare'].includes(policy.startupEngine)) throw new Error('startupEngine must be almux, almnc or compare');
     object(policy.settings ?? {}, 'Claude settings');
     if (!Array.isArray(policy.plugins ?? []) || !(policy.plugins ?? []).every(p=>typeof p === 'string' && isAbsolute(p))) throw new Error('plugins requires absolute paths');
     db.prepare('INSERT OR IGNORE INTO startup_sessions VALUES(?,?,?,?,?)').run(profile,session,role,randomUUID(),JSON.stringify(policy));

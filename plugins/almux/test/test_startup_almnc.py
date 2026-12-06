@@ -10,7 +10,7 @@ from pathlib import Path
 from unittest import mock
 
 from test_startup import make_body
-from startup import engine_almnc
+from startup import almnc
 
 # Answers exactly as almnc 0.2.0 on main does: hello without any startup-only capability, and a rewrite that ignores
 # "layers" and "settings" and returns its whole pipeline's body (here, routing changed the model).
@@ -42,17 +42,17 @@ class TestAlmncEngineGuards(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.dir = Path(tmp.name)
-        engine_almnc._worker = None
+        almnc._worker = None
         self.addCleanup(self.stop_worker)
 
     def stop_worker(self):
-        proc = getattr(engine_almnc, "_worker", None)
+        proc = getattr(almnc, "_worker", None)
         for kill in (lambda: proc.stdin.close(), lambda: proc.kill(), lambda: proc.wait(10)):
             try:
                 kill()
             except Exception:
                 pass
-        engine_almnc._worker = None
+        almnc._worker = None
 
     def fake(self, source):
         script = self.dir / "fake_almnc.py"
@@ -69,7 +69,7 @@ class TestAlmncEngineGuards(unittest.TestCase):
     def call(self):
         body = make_body(tools=[{"name": "ToolSearch", "input_schema": {}}])
         body["model"] = "claude-opus-4-5"
-        return engine_almnc.rewrite(body, "s1", {}, "prof", "generic", {"startup": {}, "skills": {}, "tools": {}})
+        return almnc.rewrite(body, "s1", {}, "prof", "generic", {"startup": {}, "skills": {}, "tools": {}})
 
     def test_almnc_without_startup_only_support_is_not_used(self):
         with self.fake(OLD_ALMNC):
@@ -84,7 +84,7 @@ class TestAlmncEngineGuards(unittest.TestCase):
             thread = threading.Thread(target=lambda: result.append(self.call()), daemon=True)
             thread.start()
             thread.join(15)
-        self.assertFalse(thread.is_alive(), "engine_almnc.rewrite still waits on a silent almnc after 15s")
+        self.assertFalse(thread.is_alive(), "almnc.rewrite still waits on a silent almnc after 15s")
         self.assertEqual(result, [None])
 
 
