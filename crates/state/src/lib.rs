@@ -48,6 +48,42 @@ pub struct AttemptTrace {
     pub http_status: Option<u16>,
 }
 
+pub const WINDOW: f64 = 5.0 * 3600.0;
+
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Forecast {
+    pub percent: u64,
+    pub hit_at: f64,
+    pub reset_at: f64,
+}
+
+pub fn p90(values: &[i64]) -> Option<i64> {
+    let mut v = values.to_vec();
+    v.sort_unstable();
+    // ceil(0.9*n)-1 without float error: ceil(9n/10)
+    (v.len() * 9).div_ceil(10).checked_sub(1).map(|i| v[i])
+}
+
+/// None unless the open window's pace would cross the calibrated limit before it resets.
+pub fn predict(start: f64, tokens: i64, calibration: &[i64], now: f64) -> Option<Forecast> {
+    let limit = p90(calibration)?;
+    let elapsed = (now - start) / 60.0;
+    let burn = if elapsed > 0.0 {
+        tokens as f64 / elapsed
+    } else {
+        0.0
+    };
+    if burn <= 0.0 || limit <= 0 || tokens as f64 + burn * (WINDOW / 60.0 - elapsed) <= limit as f64
+    {
+        return None;
+    }
+    Some(Forecast {
+        percent: (tokens * 100 / limit).max(0) as u64,
+        hit_at: now + (limit - tokens) as f64 / burn * 60.0,
+        reset_at: start + WINDOW,
+    })
+}
+
 pub struct Store {
     conn: Mutex<Connection>,
 }
@@ -81,6 +117,10 @@ impl Store {
                 session TEXT NOT NULL, login TEXT NOT NULL, input INTEGER, output INTEGER,
                 cache_read INTEGER, cache_write INTEGER, elapsed_ms INTEGER, complete INTEGER,
                 retry INTEGER, keepalive INTEGER, cost_usd REAL
+            );
+            CREATE TABLE IF NOT EXISTS windows (
+                login TEXT NOT NULL, start REAL NOT NULL, tokens INTEGER NOT NULL,
+                hit_limit INTEGER NOT NULL, closed INTEGER NOT NULL
             );
             CREATE INDEX IF NOT EXISTS calls_session ON calls(session);
             CREATE TABLE IF NOT EXISTS sessions (
@@ -189,6 +229,74 @@ impl Store {
             },
             now,
         )
+    }
+
+    /// Add tokens to the login's open 5-hour window, closing it first when it is older than 5 hours.
+    pub fn record_window(&self, login: &str, now: f64, tokens: u64, hit_limit: bool) -> Result<()> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        let open = |tx: &rusqlite::Transaction| -> Result<Option<f64>> {
+            tx.query_row(
+                "SELECT start FROM windows WHERE login=?1 AND closed=0",
+                params![login],
+                |r| r.get(0),
+            )
+            .optional()
+        };
+        if open(&tx)?.is_some_and(|s| now - s > WINDOW) {
+            tx.execute(
+                "UPDATE windows SET closed=1 WHERE login=?1 AND closed=0",
+                params![login],
+            )?;
+            tx.execute(
+                "DELETE FROM windows WHERE login=?1 AND closed=1 AND rowid NOT IN
+                 (SELECT rowid FROM windows WHERE login=?1 AND closed=1 ORDER BY start DESC LIMIT 50)",
+                params![login],
+            )?;
+        }
+        if open(&tx)?.is_none() {
+            tx.execute(
+                "INSERT INTO windows VALUES (?1,?2,0,0,0)",
+                params![login, now],
+            )?;
+        }
+        tx.execute(
+            "UPDATE windows SET tokens=tokens+?2, hit_limit=hit_limit OR ?3 WHERE login=?1 AND closed=0",
+            params![login, tokens as i64, hit_limit],
+        )?;
+        tx.commit()
+    }
+
+    /// Same math as almnc: calibrate the limit from closed windows that hit it (else all closed), p90.
+    pub fn forecast(&self, login: &str, now: f64) -> Result<Option<Forecast>> {
+        let conn = self.conn.lock().unwrap();
+        let cur: Option<(f64, i64)> = conn
+            .query_row(
+                "SELECT start, tokens FROM windows WHERE login=?1 AND closed=0",
+                params![login],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let mut stmt =
+            conn.prepare("SELECT tokens, hit_limit FROM windows WHERE login=?1 AND closed=1")?;
+        let closed = stmt
+            .query_map(params![login], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, bool>(1)?))
+            })?
+            .collect::<Result<Vec<_>>>()?;
+        Ok(cur.and_then(|(start, tokens)| {
+            if now - start > WINDOW {
+                return None;
+            }
+            let hits: Vec<i64> = closed.iter().filter(|w| w.1).map(|w| w.0).collect();
+            let all: Vec<i64> = closed.iter().map(|w| w.0).collect();
+            predict(
+                start,
+                tokens,
+                if hits.is_empty() { &all } else { &hits },
+                now,
+            )
+        }))
     }
 
     pub fn latest(&self, session: &str, feedback: bool) -> Result<Option<Call>> {

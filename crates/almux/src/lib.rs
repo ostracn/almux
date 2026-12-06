@@ -56,6 +56,17 @@ pub fn render_table(report: &StatusReport, now: f64) -> String {
             l.session_count
         );
     }
+    for l in &report.logins {
+        if let Some(f) = l.forecast {
+            out += &format!(
+                "[usage] {}: {}% of window; on pace to hit limit {} (reset {})\n",
+                l.name,
+                f.percent,
+                until(f.hit_at, now),
+                until(f.reset_at, now)
+            );
+        }
+    }
     out += &format!(
         "\n{:<10} {:<12} {:>6} {:>10} {:>10} {:>10} {:>10}\n",
         "SESSION", "LOGIN", "REQS", "INPUT", "OUTPUT", "CACHE", "LAST SEEN"

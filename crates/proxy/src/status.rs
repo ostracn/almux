@@ -10,6 +10,8 @@ pub struct LoginStatus {
     pub seven_day_reset: Option<f64>,
     pub rest_until: Option<f64>,
     pub session_count: u64,
+    #[serde(default)]
+    pub forecast: Option<state::Forecast>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

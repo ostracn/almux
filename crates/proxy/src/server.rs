@@ -316,6 +316,10 @@ impl Attempt {
             keepalive: self.keepalive,
             cost_usd,
         };
+        let total = tokens.input + tokens.output + tokens.cache_read + tokens.cache_write;
+        if total > 0 {
+            let _ = app.store.record_window(login, now(), total, false);
+        }
         if let Err(err) = app.store.record_attempt(
             session,
             login,
@@ -408,6 +412,7 @@ async fn handle(
                 app.config.cooldown_minutes,
             );
             let _ = app.store.set_rest_until(login, until);
+            let _ = app.store.record_window(login, now(), 0, true);
         }
         attempt.record(app, session, login, Default::default(), false);
         if let Some(entry) = arm {
@@ -746,6 +751,7 @@ async fn status(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
                 seven_day_reset: usage_value(&headers, "7d-reset"),
                 rest_until,
                 session_count: sessions.iter().filter(|s| s.login == l.name).count() as u64,
+                forecast: app.store.forecast(&l.name, at).ok().flatten(),
             }
         })
         .collect();

@@ -55,6 +55,7 @@ fn the_table_names_logins_states_utilization_and_sessions() {
                 seven_day_reset: None,
                 rest_until: Some(1_796_302_800.0),
                 session_count: 0,
+                forecast: None,
             },
             LoginStatus {
                 name: "work".into(),
@@ -65,6 +66,11 @@ fn the_table_names_logins_states_utilization_and_sessions() {
                 seven_day_reset: None,
                 rest_until: None,
                 session_count: 1,
+                forecast: Some(state::Forecast {
+                    percent: 80,
+                    hit_at: 1_796_300_000.0,
+                    reset_at: 1_796_302_000.0,
+                }),
             },
         ],
         sessions: vec![SessionStatus {
