@@ -24,6 +24,8 @@ jobs:
           node-version: '22.19.0'
       - run: npm install -g @anthropic-ai/claude-code
       - run: node --test plugins/almux/test/mailbox.test.mjs plugins/almux/test/panes.test.mjs plugins/almux/test/catalog.test.mjs plugins/almux/test/workers.test.mjs plugins/almux/test/outcomes.test.mjs plugins/almux/test/startup.test.mjs
+      - run: python -B -m unittest discover -s test -p test_startup.py
+        working-directory: plugins/almux
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
