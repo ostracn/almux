@@ -171,6 +171,7 @@ impl Rig {
         let mut config = Config {
             mode: Mode::Fallback,
             cooldown_minutes: 30.0,
+            keepalive: Default::default(),
             logins: vec![login("a", &dir_a), login("b", &dir_b)],
         };
         prepare(home.path(), &mut config);
@@ -954,6 +955,7 @@ async fn upstream_is_released_when_the_client_disconnects() {
     let config = Config {
         mode: Mode::Fallback,
         cooldown_minutes: 30.0,
+            keepalive: Default::default(),
         logins: vec![LoginConfig {
             name: "a".into(),
             dir: dir.to_string_lossy().into_owned(),
@@ -1038,6 +1040,7 @@ fn missing_logins_names_each_login_whose_credentials_file_is_absent() {
     let config = Config {
         mode: Mode::Fallback,
         cooldown_minutes: 30.0,
+            keepalive: Default::default(),
         logins: vec![
             login("ok", &home.path().join("present").to_string_lossy()),
             login("gone", &home.path().join("absent").to_string_lossy()),

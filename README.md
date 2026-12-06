@@ -53,6 +53,19 @@ The next Messages request ending in a user turn receives the latest completed in
 
 Set `ALMUX_API_RATES` to a JSON object mapping exact model IDs to four USD prices per million tokens in this order: fresh input, output, cache reads, cache writes. Supply rates applicable to the request's pricing tier and cache duration. Complete calls with a matching entry display an API-equivalent estimate.
 
+### Cache keepalive
+
+Off by default. A prompt cache entry lives 5 minutes or 1 hour from its last read, so a pause makes the next message rewrite the whole prefix. With keepalive on, almux repeats a conversation's last request at 0.9 times the shortest cache life it asked for (270 seconds, or 54 minutes), with `stream` off and `max_tokens` 1, which reads the cached prefix for about a tenth of its price and starts the clock again. Add to `ALMUX_HOME/config.toml`:
+
+```toml
+[keepalive]
+enabled = true          # default false
+max_idle_minutes = 240  # stop this long after the last real request
+max_lanes = 4           # conversations kept alive at once; the least recently active is dropped first
+```
+
+Only the main thread of a session with cache marks is kept, never sub-agents, forks, titles or classifiers. The body and headers (login included) live in memory only. A conversation stops being pinged on a 429, any other 4xx, 3 failures in a row, a reply that read nothing from the cache, or the idle cap. Pings are recorded as keepalive calls in `almux status`. `POST /api/session/end` with `x-almux-key` and `{"session_id": "..."}` stops a session's lanes at once.
+
 ## Claude mailbox
 
 Start a mailbox-enabled session with `almux mailbox run`. Use `/almux:inbox`, `/almux:reply`, and `/almux:focus` across panes. See the [mailbox guide](plugins/almux/README.md) for live delivery, profile selection, and restart recovery.

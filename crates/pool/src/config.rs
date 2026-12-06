@@ -15,8 +15,34 @@ pub struct LoginConfig {
     pub dir: String,
 }
 
+/// Opt-in prompt-cache keepalive (same keys and defaults as almnc).
+#[derive(Debug, Clone, PartialEq, serde::Deserialize)]
+#[serde(default)]
+pub struct Keepalive {
+    pub enabled: bool,
+    /// Stop pinging a conversation this long after its last real request.
+    pub max_idle_minutes: f64,
+    /// Conversation threads kept alive at once; the least recently armed is dropped first.
+    pub max_lanes: i64,
+    /// Tests only: never start timers, so a test fires each tick itself.
+    #[serde(skip)]
+    pub manual_timers: bool,
+}
+
+impl Default for Keepalive {
+    fn default() -> Self {
+        Keepalive {
+            enabled: false,
+            max_idle_minutes: 240.0,
+            max_lanes: 4,
+            manual_timers: false,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Config {
+    pub keepalive: Keepalive,
     pub mode: Mode,
     pub cooldown_minutes: f64,
     pub logins: Vec<LoginConfig>,
@@ -38,6 +64,8 @@ struct Raw {
     #[serde(default)]
     mode: Mode,
     cooldown_minutes: Option<f64>,
+    #[serde(default)]
+    keepalive: Keepalive,
     #[serde(default, rename = "login")]
     logins: Vec<LoginConfig>,
 }
@@ -53,6 +81,7 @@ pub fn parse(text: &str) -> Result<Config, ConfigError> {
         }
     }
     Ok(Config {
+        keepalive: raw.keepalive,
         mode: raw.mode,
         cooldown_minutes: raw.cooldown_minutes.unwrap_or(30.0),
         logins: raw.logins,
