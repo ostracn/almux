@@ -6,18 +6,37 @@ and keeps usage under the profile and role passed to it. Any failure returns Non
 import hashlib
 import json
 import os
+import queue
+import threading
 import subprocess
 import sys
 import time
 
 _worker = None
+_lines = None
 _n = 0
+WAIT = 8  # seconds; well inside the proxy's 20s for the whole startup exchange
 
 
 def _start():
+    """Start almnc, and use it only if it says it can run the startup layers alone (almnc #228 and later)."""
+    global _lines
     command = os.environ.get("ALMUX_ALMNC", "almnc")
-    return subprocess.Popen([command, "worker"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+    proc = subprocess.Popen([command, "worker"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                             text=True, encoding="utf-8")
+    _lines = queue.Queue()
+    threading.Thread(target=lambda: [_lines.put(l) for l in proc.stdout], daemon=True).start()
+    proc.stdin.write(json.dumps({"id": 0, "call": "hello", "host_version": "almux"}) + "\n")
+    proc.stdin.flush()
+    try:
+        hello = json.loads(_lines.get(timeout=WAIT))
+    except Exception:
+        proc.kill()
+        raise
+    if "startup_only" not in (hello.get("capabilities") or []):
+        proc.kill()
+        raise ValueError("this almnc cannot run the startup layers alone; update almnc")
+    return proc
 
 
 def rewrite(body, session, headers, profile, role, settings):
@@ -32,12 +51,17 @@ def rewrite(body, session, headers, profile, role, settings):
                 "profile": profile, "role": role, "layers": "startup", "settings": settings}
         _worker.stdin.write(json.dumps(call) + "\n")
         _worker.stdin.flush()
-        reply = json.loads(_worker.stdout.readline())
+        reply = json.loads(_lines.get(timeout=WAIT))
         if reply.get("id") != _n or not reply.get("ok") or "body" not in reply:
             raise ValueError(str(reply.get("error") or "no body"))
         return json.loads(reply["body"])
     except Exception as error:
         print(f"almux startup: almnc engine unavailable: {type(error).__name__}: {error}", file=sys.stderr)
+        if _worker is not None:
+            try:
+                _worker.kill()
+            except Exception:
+                pass
         _worker = None
         return None
 
