@@ -108,10 +108,10 @@ function run(job) {
   const pane=env.TMUX_PANE || env.PSMUX_PANE || null;
   if(pane){
     if(!/^%\d+$/.test(pane))throw new Error('Invalid pane ID');
-    muxCall(mux,['set-option','-p','-t',pane,'@almux_mailbox',JSON.stringify([profile,session])]);
+    muxCall(mux,['set-option','-p','-t',pane,'@almux_mailbox',JSON.stringify([ctx.profile,session])]);
   }
   db.prepare(`INSERT INTO mailbox_sessions(profile,session,pane,mux) VALUES(?,?,?,?)
-    ON CONFLICT(profile,session) DO UPDATE SET pane=excluded.pane,mux=excluded.mux`).run(profile,session,pane,mux);
+    ON CONFLICT(profile,session) DO UPDATE SET pane=excluded.pane,mux=excluded.mux`).run(ctx.profile,session,pane,mux);
   if(ctx.role==='orchestrator' && pane) registerParent(db,{...ctx,session},resolve(env.CLAUDE_CONFIG_DIR || join(homedir(),'.claude')),live,env);
   else db.prepare('DELETE FROM pane_orchestrators WHERE profile=? AND session=?').run(ctx.profile,session);
   const config={mcpServers:{'almux-mailbox':{command:process.execPath,args:[script,'mcp']}}};
@@ -130,7 +130,7 @@ function run(job) {
     discard(catalog.root);
     if(job) db.prepare("UPDATE pane_tasks SET state='exited' WHERE child=? AND state='starting'").run(job.child);
     if(pane) db.prepare('UPDATE mailbox_sessions SET pane=NULL,mux=NULL WHERE profile=? AND session=? AND pane=? AND mux=?')
-      .run(profile,session,pane,mux);
+      .run(ctx.profile,session,pane,mux);
   }
 }
 function learningContext() {

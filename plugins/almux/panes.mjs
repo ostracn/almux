@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
+import { basename, dirname, join, resolve } from 'node:path';
 import { roleName } from './catalog.mjs';
 import { text } from './store.mjs';
 
@@ -31,7 +32,35 @@ function runMux(binary,args,env) {
   return r.stdout.trim();
 }
 
-export function dispatchPane(db, request, {home, script, muxCall=runMux}) {
+// The proxy kills the whole dispatch after 25 s; Git gets what is left of 15 s so the 8 s split still fits
+// and a slow checkout ends as a failed task, not a row stuck in 'opening'.
+export function runGit(cwd,args,deadline=Date.now()+15000) {
+  const timeout=deadline-Date.now();
+  if (timeout<=0) throw new Error('git timed out');
+  const r=spawnSync('git',['-C',cwd,...args],{encoding:'utf8',timeout,killSignal:'SIGKILL',windowsHide:true});
+  if (r.error?.code==='ETIMEDOUT') throw new Error('git timed out');
+  if (r.error || r.status!==0) throw new Error(r.error?.message || r.stderr.trim() || 'git failed');
+  return r.stdout.trim();
+}
+
+// Each child edits its own worktree: <repo>-wt/<branch with / replaced by ->, beside the main checkout.
+// Outside a Git repository the child shares the orchestrator's directory.
+export function allocateWorktree(cwd,task,git=runGit) {
+  let common;
+  try { common=git(cwd,['rev-parse','--path-format=absolute','--git-common-dir']); } catch { return {cwd}; }
+  // A submodule or separate Git directory names its checkout in core.worktree; otherwise it holds .git.
+  let tree='';
+  try { tree=git(cwd,['--git-dir='+common,'config','core.worktree']); } catch {}
+  const repo=tree ? resolve(common,tree) : dirname(common);
+  const branch='pane/'+task;
+  const path=join(dirname(repo),basename(repo)+'-wt',branch.replaceAll('/','-'));
+  git(cwd,['worktree','add','-b',branch,path,'HEAD']);
+  return {cwd:path,branch};
+}
+
+export function dispatchPane(db, request, {home, script, muxCall=runMux, git}) {
+  const deadline=Date.now()+15000;
+  git ??= (cwd,args)=>runGit(cwd,args,deadline);
   const {profile,parent,task,prompt}=request;
   const role=roleName(request.role===undefined?'generic':request.role);
   if(role==='orchestrator')throw new Error('Delegated roles cannot open more panes');
@@ -62,8 +91,17 @@ export function dispatchPane(db, request, {home, script, muxCall=runMux}) {
       .run(child,profile,parent,task,prompt,hash,context);
     db.exec('COMMIT');
   } catch(error) {db.exec('ROLLBACK');throw error;}
+  let cwd;
   try {
-    const pane=muxCall(binding.mux,['split-window','-d','-P','-F','#{pane_id}','-t',binding.pane,'-c',binding.cwd,
+    const tree=allocateWorktree(binding.cwd,task,git);
+    cwd=tree.cwd;
+    db.prepare('UPDATE pane_tasks SET context=? WHERE child=?').run(JSON.stringify({...JSON.parse(context),...tree}),child);
+  } catch (err) {
+    db.prepare("UPDATE pane_tasks SET state='failed',error=? WHERE child=?").run('Worktree: '+err.message,child);
+    return lookup();
+  }
+  try {
+    const pane=muxCall(binding.mux,['split-window','-d','-P','-F','#{pane_id}','-t',binding.pane,'-c',cwd,
       '--',process.execPath,script,'pane-child',child,home],env);
     if (!/^%\d+$/.test(pane)) throw new Error('Pane manager did not return a pane ID');
     db.prepare("UPDATE pane_tasks SET pane=?,state=CASE WHEN state='opening' THEN 'opened' ELSE state END WHERE child=?").run(pane,child);
