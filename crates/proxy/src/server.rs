@@ -518,12 +518,88 @@ async fn proxy_v1(State(app): State<Arc<App>>, req: Request) -> Response {
     }
 }
 
-async fn status(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
-    let ok = headers
+#[derive(serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct PaneRequest {
+    profile: String,
+    parent: String,
+    task: String,
+    prompt: String,
+}
+
+async fn open_pane(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    Json(request): Json<PaneRequest>,
+) -> Response {
+    if !is_local_request(&headers, app.port) || !control_key_matches(&app, &headers) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    if request.prompt.is_empty()
+        || request.prompt.len() > 64000
+        || request.profile.len() > 4096
+        || request.parent.len() > 256
+        || request.task.len() > 80
+    {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    match tokio::time::timeout(
+        std::time::Duration::from_secs(25),
+        dispatch_pane(&app, &request),
+    )
+    .await
+    {
+        Ok(Ok(output)) if output.status.success() => {
+            match serde_json::from_slice::<serde_json::Value>(&output.stdout) {
+                Ok(value) => Json(value).into_response(),
+                Err(_) => StatusCode::BAD_GATEWAY.into_response(),
+            }
+        }
+        Ok(Ok(output)) => (
+            StatusCode::CONFLICT,
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        )
+            .into_response(),
+        Ok(Err(err)) => (StatusCode::SERVICE_UNAVAILABLE, err.to_string()).into_response(),
+        Err(_) => StatusCode::GATEWAY_TIMEOUT.into_response(),
+    }
+}
+
+async fn dispatch_pane(app: &App, request: &PaneRequest) -> std::io::Result<std::process::Output> {
+    use std::process::Stdio;
+    use tokio::io::AsyncWriteExt;
+    let plugin = std::env::var_os("ALMUX_MAILBOX_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../plugins/almux"));
+    let mut child = tokio::process::Command::new("node")
+        .arg(plugin.join("mailbox.mjs"))
+        .arg("pane-dispatch")
+        .env("ALMUX_HOME", &app.home)
+        .env("NODE_NO_WARNINGS", "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()?;
+    let body = serde_json::to_vec(request)?;
+    child
+        .stdin
+        .take()
+        .expect("piped stdin")
+        .write_all(&body)
+        .await?;
+    child.wait_with_output().await
+}
+
+fn control_key_matches(app: &App, headers: &HeaderMap) -> bool {
+    headers
         .get("x-almux-key")
         .and_then(|v| v.to_str().ok())
-        .is_some_and(|k| bool::from(k.as_bytes().ct_eq(app.key.as_bytes())));
-    if !ok {
+        .is_some_and(|k| bool::from(k.as_bytes().ct_eq(app.key.as_bytes())))
+}
+
+async fn status(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
+    if !control_key_matches(&app, &headers) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let at = now();
@@ -634,9 +710,66 @@ pub async fn start(options: Options) -> std::io::Result<Running> {
     let router = Router::new()
         .route("/v1/{*rest}", post(proxy_v1))
         .route("/api/status", get(status))
+        .route("/api/panes", post(open_pane))
         .with_state(app);
     let handle = tokio::spawn(async move {
         let _ = axum::serve(listener, router).await;
     });
     Ok(Running { addr, key, handle })
+}
+
+#[cfg(test)]
+mod pane_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn authenticate_orchestrator_control_before_dispatch() {
+        let home = tempfile::tempdir().unwrap();
+        let app = Arc::new(App {
+            config: pool::config::parse("").unwrap(),
+            home: home.path().to_owned(),
+            upstream: String::new(),
+            runner: Arc::new(creds::SystemRunner::default()),
+            store: Store::open(&home.path().join("almux.db")).unwrap(),
+            key: "test-key".into(),
+            client: reqwest::Client::new(),
+            port: 7878,
+            refresh_locks: HashMap::new(),
+            refresh_failed_until: Mutex::new(HashMap::new()),
+        });
+        let request = || {
+            Json(PaneRequest {
+                profile: "work".into(),
+                parent: "unregistered".into(),
+                task: "review".into(),
+                prompt: "Review parser".into(),
+            })
+        };
+        let mut headers = HeaderMap::new();
+        headers.insert(header::HOST, HeaderValue::from_static("127.0.0.1:7878"));
+        assert_eq!(
+            open_pane(State(app.clone()), headers.clone(), request())
+                .await
+                .status(),
+            403
+        );
+        headers.insert("x-almux-key", HeaderValue::from_static("test-key"));
+        headers.insert(
+            header::ORIGIN,
+            HeaderValue::from_static("https://example.org"),
+        );
+        assert_eq!(
+            open_pane(State(app.clone()), headers.clone(), request())
+                .await
+                .status(),
+            403
+        );
+        headers.remove(header::ORIGIN);
+        let response = open_pane(State(app), headers, request()).await;
+        assert_eq!(response.status(), 409);
+        let body = axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .unwrap();
+        assert!(std::str::from_utf8(&body).unwrap().contains("orchestrator"));
+    }
 }
