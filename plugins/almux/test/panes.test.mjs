@@ -54,3 +54,26 @@ for(const mux of ['tmux','psmux']) test(mux+' split, retry and interactive Claud
   assert.throws(()=>claimPane(db,job.child),/already claimed/);
   assert.equal(dispatchPane(db,req,options).state,'exited');
 });
+
+test('a parent may have at most four active delegated panes',t=>{
+  const home=mkdtempSync(join(tmpdir(),'almux pane limit '));
+  const db=openMailbox(home);
+  t.after(()=>{db.close();rmSync(home,{force:true,recursive:true});});
+  initPanes(db);
+  db.prepare('INSERT INTO mailbox_sessions VALUES(?,?,?,?)').run('work','parent','%3','tmux');
+  registerParent(db,{profile:'work',session:'parent',feature:'f'},home,false,{});
+  let n=10;
+  const options={home,script,muxCall:(binary,args)=>args[0]==='show-options'?JSON.stringify(['work','parent']):'%'+(n++)};
+  const open=task=>dispatchPane(db,{profile:'work',parent:'parent',prompt:'do '+task,task},options);
+  const jobs=['a','b','c','d'].map(open);
+  assert.throws(()=>open('e'),/Four delegated panes/);
+  // Every active state counts; a finished child frees a slot.
+  const setState=db.prepare('UPDATE pane_tasks SET state=? WHERE child=?');
+  setState.run('starting',jobs[0].child);
+  assert.throws(()=>open('e'),/Four delegated panes/);
+  setState.run('exited',jobs[1].child);
+  assert.equal(open('e').state,'opened');
+  assert.throws(()=>open('f'),/Four delegated panes/);
+  setState.run('failed',jobs[2].child);
+  assert.equal(open('f').state,'opened');
+});
