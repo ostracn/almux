@@ -114,8 +114,15 @@ pub fn set(doc: &mut DocumentMut, key: &str, text: &str) -> Result<(), String> {
             return set_login(doc, name, text);
         }
     };
-    let new = match (new, doc.get(key.split_once('.').map_or(key, |k| k.0))) {
-        (new, _) if key.contains('.') => new,
+    let old = match key.split_once('.') {
+        Some((table, field)) => match doc.get(table) {
+            Some(t) if !t.is_table_like() => return Err(format!("{table} is not a table")),
+            Some(t) => t.get(field),
+            None => None,
+        },
+        None => doc.get(key),
+    };
+    let new = match (new, old) {
         (mut new, Some(old)) => {
             // keep the user's trailing comment
             if let (Some(n), Some(o)) = (new.as_value_mut(), old.as_value()) {
@@ -166,7 +173,13 @@ fn set_login(doc: &mut DocumentMut, name: &str, dir: &str) -> Result<(), String>
     match at {
         Some(i) => {
             if let Some(t) = tables.get_mut(i) {
-                t["dir"] = value(dir);
+                let mut new = value(dir);
+                if let (Some(n), Some(o)) =
+                    (new.as_value_mut(), t.get("dir").and_then(Item::as_value))
+                {
+                    *n.decor_mut() = o.decor().clone();
+                }
+                t["dir"] = new;
             }
         }
         None => {
@@ -281,11 +294,7 @@ pub fn interactive(
             dir.ok_or("no input".to_string())
                 .and_then(|d| set(&mut doc, &format!("login.{name}"), &d))
         } else {
-            let key = if line == "login" {
-                "login.<name>"
-            } else {
-                &line
-            };
+            let key = line.as_str();
             if get(&doc, key).is_err() && !key.starts_with("login.") {
                 Err(unknown(key))
             } else {

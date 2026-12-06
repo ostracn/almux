@@ -4,7 +4,7 @@ pub mod setup;
 
 pub const DEFAULT_PORT: u16 = 7878;
 
-const USAGE: &str = "usage: almux serve [--port N] | almux setup [show | get <key> | set <key> <value>] | almux run <profile> <role> [-- <claude args>] | almux status | almux mailbox <command> [args]";
+const USAGE: &str = "usage: almux serve [--port N] | almux setup [show | get <key> | set <key> <value> | unset login.<name>] | almux run <profile> <role> [-- <claude args>] | almux status | almux mailbox <command> [args]";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
@@ -38,7 +38,7 @@ pub fn parse_args(args: &[String]) -> Result<Command, String> {
         | ["setup", "show"]
         | ["setup", "get", _]
         | ["setup", "set", _, _]
-        | ["setup", "unset", _] => Ok(Command::Setup(args[1..].to_vec())),
+        | ["setup", "unset", _] => Ok(Command::Setup(args.to_vec())),
         _ => Err(USAGE.to_string()),
     }
 }

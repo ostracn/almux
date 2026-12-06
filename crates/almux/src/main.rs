@@ -7,8 +7,9 @@ const UPSTREAM: &str = "https://api.anthropic.com";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    let explicit_port = args.len() > 1;
     let result = parse_args(&args).and_then(|command| match command {
-        Command::Serve { port } => serve(port),
+        Command::Serve { port } => serve(port, explicit_port),
         Command::Status => status(),
         Command::Setup(args) => setup(&args),
         Command::Mailbox(args) => mailbox(&args),
@@ -36,17 +37,20 @@ fn runtime() -> Result<tokio::runtime::Runtime, String> {
     tokio::runtime::Runtime::new().map_err(|e| e.to_string())
 }
 
-fn serve(mut port: u16) -> Result<(), String> {
+fn serve(mut port: u16, explicit_port: bool) -> Result<(), String> {
     let home = home();
     let path = home.join("config.toml");
     let text = std::fs::read_to_string(&path)
         .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
     let config = pool::config::parse(&text).map_err(|e| format!("{}: {e}", path.display()))?;
-    // shortcut: a config port applies only when --port is absent or equals the default.
-    if port == almux::DEFAULT_PORT {
-        port = almux::setup::get(&almux::setup::load(&path)?, "port")?
-            .parse()
-            .unwrap_or(port);
+    if !explicit_port {
+        let configured = almux::setup::get(&almux::setup::load(&path)?, "port")?;
+        port = configured.parse().map_err(|_| {
+            format!(
+                "{}: port must be 1 to 65535, got {configured}",
+                path.display()
+            )
+        })?;
     }
     for (name, dir) in proxy::server::missing_logins(&config, &home) {
         eprintln!(
