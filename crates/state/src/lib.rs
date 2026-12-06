@@ -285,6 +285,9 @@ impl Store {
             })?
             .collect::<Result<Vec<_>>>()?;
         Ok(cur.and_then(|(start, tokens)| {
+            if now - start > WINDOW {
+                return None;
+            }
             let hits: Vec<i64> = closed.iter().filter(|w| w.1).map(|w| w.0).collect();
             let all: Vec<i64> = closed.iter().map(|w| w.0).collect();
             predict(
