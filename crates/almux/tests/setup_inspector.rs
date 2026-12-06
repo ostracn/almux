@@ -72,6 +72,9 @@ fn setup_cli_forms_run_through_the_binary() {
 
 /// Runs `almux serve` until it exits or writes serve.json (30 s cap), then stops it.
 /// Returns the exit status if it exited, its stderr, and serve.json's text.
+/// Both port tests hold 127.0.0.1:7878; run them one at a time so neither releases it mid-test.
+static PORT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn serve(config: &str, extra: &[&str]) -> (Option<std::process::ExitStatus>, String, String) {
     let home = tempfile::tempdir().unwrap();
     let almux_home = home.path().join("almux");
@@ -113,6 +116,7 @@ fn explicit_port_7878_overrides_the_configured_port() {
     // README: the config port is used "when --port is not given". Here --port 7878 is given
     // and held busy (by this test or by whatever already owns it), so serve must fail to bind
     // instead of quietly listening on the configured port.
+    let _lock = PORT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let _held = std::net::TcpListener::bind(("127.0.0.1", 7878));
     let configured = std::net::TcpListener::bind(("127.0.0.1", 0))
         .unwrap()
@@ -130,6 +134,7 @@ fn explicit_port_7878_overrides_the_configured_port() {
 #[test]
 fn an_invalid_configured_port_is_reported_not_replaced_by_the_default() {
     // 7878 is held so a build that falls back to the default cannot keep running.
+    let _lock = PORT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let _held = std::net::TcpListener::bind(("127.0.0.1", 7878));
     let (exited, stderr, listened) = serve("port = 70000\n", &[]);
     assert!(
