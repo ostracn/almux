@@ -41,13 +41,16 @@ for(const mux of ['tmux','psmux']) test(mux+' split, retry and interactive Claud
   const capture=join(home,'capture.json');
   const shim=join(home,'capture.mjs');
   writeFileSync(shim,`import cp from 'node:child_process';import {syncBuiltinESMExports} from 'node:module';import {writeFileSync} from 'node:fs';
-    cp.spawnSync=(cmd,args,options)=>{if(cmd==='claude')writeFileSync(process.env.CAPTURE,JSON.stringify({args,role:options.env.ALMUX_ROLE,parent:options.env.ALMUX_PARENT_SESSION,profile:options.env.CLAUDE_CONFIG_DIR,url:options.env.ANTHROPIC_BASE_URL}));return {status:0,stdout:''};};syncBuiltinESMExports();`);
-  const launched=spawnSync(process.execPath,['--import',pathToFileURL(shim).href,script,'pane-child',job.child,home],{encoding:'utf8',env:{...process.env,CAPTURE:capture,TMUX_PANE:'%4'}});
+    cp.spawnSync=(cmd,args,options)=>{if(args[0]==='set-option')writeFileSync(process.env.CAPTURE+'.marker',JSON.stringify(args));if(cmd==='claude')writeFileSync(process.env.CAPTURE,JSON.stringify({args,role:options.env.ALMUX_ROLE,parent:options.env.ALMUX_PARENT_SESSION,profile:options.env.CLAUDE_CONFIG_DIR,url:options.env.ANTHROPIC_BASE_URL}));return {status:0,stdout:''};};syncBuiltinESMExports();`);
+  const launched=spawnSync(process.execPath,['--import',pathToFileURL(shim).href,script,'pane-child',job.child,home],{encoding:'utf8',env:{...process.env,CAPTURE:capture,TMUX_PANE:'%4',ALMUX_PROFILE:'',CLAUDE_CONFIG_DIR:''}});
   assert.equal(launched.status,0,launched.stderr);
   const child=JSON.parse(readFileSync(capture));
   assert.deepEqual(child.args.slice(-2),['--',prompt]);
   assert.deepEqual(child.args.slice(0,2),['--session-id',job.child]);
   assert.deepEqual([child.role,child.parent,child.profile,child.url],['generic','parent',home,'http://127.0.0.1:7878']);
+  // The pane process does not inherit the orchestrator's profile: the child must still register under job.profile.
+  assert.deepEqual(JSON.parse(readFileSync(capture+'.marker')).slice(-1),[JSON.stringify(['work',job.child])]);
+  assert.deepEqual({...db.prepare('SELECT profile,pane FROM mailbox_sessions WHERE session=?').get(job.child)},{profile:'work',pane:null});
   assert.throws(()=>claimPane(db,job.child),/already claimed/);
   assert.equal(dispatchPane(db,req,options).state,'exited');
 });
