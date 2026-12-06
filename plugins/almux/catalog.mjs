@@ -21,10 +21,18 @@ export const catalogTools = [
 // Only Markdown and plain text activate without review: any other file may run as code or configure Claude.
 // Markdown frontmatter (agent tools, skill or command allowed-tools) and inline !`command` lines also need review.
 const ruleName=/accept|escalat|permission/i;
-const frontmatter=text=>/^---\r?\n([\s\S]*?)\r?\n---/.exec(text||'')?.[1] ?? '';
+// Loose on purpose: anything Claude might read as frontmatter is everything up to the second line starting with ---.
+const frontmatter=text=>{
+  const lines=(text||'').split(/\r?\n/);
+  if(!/^\s*---/.test(lines[0]??''))return '';
+  const end=lines.findIndex((line,i)=>i>0 && /^\s*---/.test(line));
+  return lines.slice(0,end<0?lines.length:end+1).join('\n');
+};
+// Inline !`cmd` and fenced ```! blocks both run shell commands.
+const shellLine=/!`|`!/;
 export function needsReview(before,after) {
   return Object.keys({...before,...after}).filter(path=>before[path]!==after[path] &&
-    (!/\.(md|txt)$/i.test(path) || ruleName.test(path) || frontmatter(before[path])!==frontmatter(after[path]) || /!`/.test(after[path]||''))).sort();
+    (!/\.(md|txt)$/i.test(path) || ruleName.test(path) || frontmatter(before[path])!==frontmatter(after[path]) || shellLine.test(after[path]||''))).sort();
 }
 
 export function roleName(role) {

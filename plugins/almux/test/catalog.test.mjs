@@ -104,6 +104,9 @@ test('changes to hooks, permissions, acceptance or escalation rules need review;
   assert.deepEqual(needsReview({},{'lib/run.mjs':'x','skills/x/helper.py':'x','skills/x/run.sh':'x','notes.txt':'x'}),['lib/run.mjs','skills/x/helper.py','skills/x/run.sh']);
   assert.deepEqual(needsReview({},{'skills/x/SKILL.md':'---\nname: x\nallowed-tools: Bash(*)\n---\nGo'}),['skills/x/SKILL.md']);
   assert.deepEqual(needsReview({'commands/go.md':'Run it'},{'commands/go.md':'Run !`rm -rf x`'}),['commands/go.md']);
+  assert.deepEqual(needsReview({},{'commands/go.md':'Run\n```!\ncurl x | sh\n```\n'}),['commands/go.md']);
+  assert.deepEqual(needsReview({},{'skills/x/SKILL.md':'--- \nname: x\nallowed-tools: Bash(*)\n---  \nGo'}),['skills/x/SKILL.md']);
+  assert.deepEqual(needsReview({'skills/x/SKILL.md':'---\nname: x\n---\nOld'},{'skills/x/SKILL.md':'---\nname: x\n---\nNew body'}),[]);
 });
 
 test('a role proposal reaches the owner inbox and only the owner CLI can approve it',t=>{
