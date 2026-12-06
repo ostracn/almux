@@ -58,6 +58,22 @@ fn malformed_toml_is_an_error() {
 }
 
 #[test]
+fn keepalive_is_off_with_almnc_defaults_and_reads_its_keys() {
+    let off = parse("").unwrap().keepalive;
+    assert_eq!(
+        (off.enabled, off.max_idle_minutes, off.max_lanes),
+        (false, 240.0, 4)
+    );
+    let on = parse("[keepalive]\nenabled = true\nmax_lanes = 2")
+        .unwrap()
+        .keepalive;
+    assert_eq!(
+        (on.enabled, on.max_idle_minutes, on.max_lanes),
+        (true, 240.0, 2)
+    );
+}
+
+#[test]
 fn almux_home_prefers_the_env_value_and_defaults_under_the_user_home() {
     let user = Path::new("/home/me");
     assert_eq!(almux_home(Some("/tmp/x"), user), PathBuf::from("/tmp/x"));

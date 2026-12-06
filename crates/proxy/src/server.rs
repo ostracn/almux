@@ -20,6 +20,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 use subtle::ConstantTimeEq;
 
+pub mod keepalive;
+
 pub struct Options {
     pub home: PathBuf,
     pub config: Config,
@@ -32,6 +34,7 @@ pub struct Running {
     pub addr: SocketAddr,
     pub key: String,
     pub handle: tokio::task::JoinHandle<()>,
+    pub keepalive: keepalive::Control,
 }
 
 const UNIFIED: &str = "anthropic-ratelimit-unified-";
@@ -63,6 +66,7 @@ struct App {
     port: u16,
     refresh_locks: HashMap<String, Arc<tokio::sync::Mutex<()>>>,
     refresh_failed_until: Mutex<HashMap<String, f64>>,
+    keepalive: keepalive::Keepalive,
 }
 
 fn now() -> f64 {
@@ -374,6 +378,8 @@ async fn handle(
     session: &str,
     resp: reqwest::Response,
     mut attempt: Attempt,
+    arm: Option<keepalive::Entry>,
+    busy: Option<keepalive::Busy>,
 ) -> (Response, bool) {
     attempt.http_status = Some(resp.status().as_u16());
     let usage: Vec<(String, String)> = resp
@@ -404,6 +410,9 @@ async fn handle(
             let _ = app.store.set_rest_until(login, until);
         }
         attempt.record(app, session, login, Default::default(), false);
+        if let Some(entry) = arm {
+            app.keepalive.arm(app, entry, 429);
+        }
         return (builder.body(Body::from(bytes)).unwrap(), limited);
     }
     let encoding = header_str(resp.headers(), "content-encoding");
@@ -411,6 +420,8 @@ async fn handle(
     let app = app.clone();
     let (login, session) = (login.to_string(), session.to_string());
     tokio::spawn(async move {
+        let _busy = busy; // the lane stays busy until the body ends
+        let status = resp.status().as_u16();
         let success = resp.status().is_success();
         let mut eof = false;
         let mut stream = resp.bytes_stream();
@@ -439,6 +450,9 @@ async fn handle(
         }
         let (tokens, complete) = scanner.finish_usage();
         attempt.record(&app, &session, &login, tokens, success && eof && complete);
+        if let (Some(entry), true) = (arm, success && eof) {
+            app.keepalive.arm(&app, entry, status);
+        }
         drop(tx);
     });
     let body = Body::from_stream(tokio_stream_from(rx));
@@ -508,6 +522,7 @@ where
     } else {
         body
     };
+    let client = body.clone();
     let (body, rates) = if messages {
         prepare_message(&app, &session, body, keepalive)
     } else {
@@ -515,6 +530,19 @@ where
     };
     let Ok(request_id) = random_key() else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    let kept = keepalive::Kept::new(
+        &app,
+        &parts,
+        &session,
+        &body,
+        &client,
+        rates,
+        messages && !keepalive,
+    );
+    let arm = |login: &str, auth: &HeaderValue| {
+        kept.as_ref()
+            .map(|k| k.entry(login, upstream_headers(&parts.headers, auth.clone())))
     };
     let attempt = |number| Attempt {
         started: std::time::Instant::now(),
@@ -525,11 +553,22 @@ where
         rates,
     };
     let first_attempt = attempt(1);
+    let first_arm = arm(&login, &auth);
+    let first_busy = kept.as_ref().map(|k| k.busy(&app));
     let Ok(resp) = send(upstream_request(&app, &parts, &body, auth)).await else {
         first_attempt.record(&app, &session, &login, Default::default(), false);
         return StatusCode::BAD_GATEWAY.into_response();
     };
-    let (first, limited) = handle(&app, &login, &session, resp, first_attempt).await;
+    let (first, limited) = handle(
+        &app,
+        &login,
+        &session,
+        resp,
+        first_attempt,
+        first_arm,
+        first_busy,
+    )
+    .await;
     if !limited {
         return first;
     }
@@ -538,10 +577,13 @@ where
     };
     // Like almnc: the second login's reply replaces the first 429 only when it succeeded.
     let retry = attempt(2);
+    let retry_arm = arm(&next, &auth);
+    let retry_busy = kept.as_ref().map(|k| k.busy(&app));
     match send(upstream_request(&app, &parts, &body, auth)).await {
         Ok(resp) => {
             let use_reply = resp.status().as_u16() < 400;
-            let (response, _) = handle(&app, &next, &session, resp, retry).await;
+            let (response, _) =
+                handle(&app, &next, &session, resp, retry, retry_arm, retry_busy).await;
             if use_reply {
                 response
             } else {
@@ -635,6 +677,20 @@ fn control_key_matches(app: &App, headers: &HeaderMap) -> bool {
         .get("x-almux-key")
         .and_then(|v| v.to_str().ok())
         .is_some_and(|k| bool::from(k.as_bytes().ct_eq(app.key.as_bytes())))
+}
+
+/// A session ended: stop pinging its lanes. Needs the control key; forwards nothing.
+async fn session_end(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    Json(body): Json<serde_json::Value>,
+) -> Response {
+    if !is_local_request(&headers, app.port) || !control_key_matches(&app, &headers) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    app.keepalive
+        .drop_session(body["session_id"].as_str().unwrap_or(""));
+    Json(serde_json::json!({"ended": true})).into_response()
 }
 
 async fn startup_service(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
@@ -758,6 +814,7 @@ pub async fn start(options: Options) -> std::io::Result<Running> {
         port: addr.port(),
         refresh_locks,
         refresh_failed_until: Mutex::default(),
+        keepalive: Default::default(),
         client: reqwest::Client::builder()
             .no_proxy()
             .build()
@@ -768,11 +825,18 @@ pub async fn start(options: Options) -> std::io::Result<Running> {
         .route("/api/status", get(status))
         .route("/api/startup", get(startup_service))
         .route("/api/panes", post(open_pane))
-        .with_state(app);
+        .route("/api/session/end", post(session_end))
+        .with_state(app.clone());
+    let control = keepalive::Control(app);
     let handle = tokio::spawn(async move {
         let _ = axum::serve(listener, router).await;
     });
-    Ok(Running { addr, key, handle })
+    Ok(Running {
+        addr,
+        key,
+        handle,
+        keepalive: control,
+    })
 }
 
 #[cfg(test)]
@@ -794,6 +858,7 @@ mod pane_tests {
             port: 7878,
             refresh_locks: HashMap::new(),
             refresh_failed_until: Mutex::new(HashMap::new()),
+            keepalive: Default::default(),
         });
         let request = || {
             Json(PaneRequest {
@@ -891,6 +956,7 @@ mod relay_tests {
             port: 7878,
             refresh_locks: locks,
             refresh_failed_until: Default::default(),
+            keepalive: Default::default(),
         });
         let seen = Mutex::new(Vec::new());
         let send = |builder: reqwest::RequestBuilder| {
