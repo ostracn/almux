@@ -185,3 +185,27 @@ test('runGit stops at the shared deadline and says so',()=>{
   assert.match(runGit(process.cwd(),['--version']),/git version/);
 });
 
+
+test('the MCP server offers open_pane only to a registered parent, never to a delegated child',()=>{
+  const home=mkdtempSync(join(tmpdir(),'almux roles '));
+  try {
+    const db=openMailbox(home);
+    try {
+      initPanes(db);
+      db.prepare('INSERT INTO mailbox_sessions VALUES(?,?,?,?)').run('work','parent','%3','tmux');
+      registerParent(db,{profile:'work',session:'parent',feature:'f'},home,false,{});
+      db.prepare('INSERT INTO mailbox_sessions VALUES(?,?,?,?)').run('work','child','%4','tmux');
+    } finally {db.close();}
+    const tools=(session,extra={})=>{
+      const input=[{jsonrpc:'2.0',id:1,method:'initialize',params:{protocolVersion:'2025-06-18'}},{jsonrpc:'2.0',method:'notifications/initialized'},{jsonrpc:'2.0',id:2,method:'tools/list',params:{}}].map(m=>JSON.stringify(m)).join('\n')+'\n';
+      const env={...process.env,ALMUX_HOME:home,ALMUX_SESSION_ID:session,ALMUX_PROFILE:'work',...extra};
+      delete env.ALMUX_ROLE;
+      const r=spawnSync(process.execPath,[script,'mcp'],{input,encoding:'utf8',env});
+      assert.equal(r.status,0,r.stderr);
+      return r.stdout.trim().split('\n').map(l=>JSON.parse(l)).find(m=>m.id===2).result.tools.map(t=>t.name);
+    };
+    assert.ok(tools('parent').includes('open_pane'));
+    assert.equal(tools('child',{ALMUX_PARENT_SESSION:'parent'}).includes('open_pane'),false);
+    assert.equal(tools('stranger').includes('open_pane'),false);
+  } finally { rmSync(home,{force:true,recursive:true}); }
+});
