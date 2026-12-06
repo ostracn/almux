@@ -1,3 +1,4 @@
+import { observe } from './outcomes.mjs';
 import { spawnSync } from 'node:child_process';
 
 export function initWorkers(db) {
@@ -30,6 +31,7 @@ export function finishWorker(db,profile,child,state,summary,checks='') {
     }
     const report={task:task.task,child,state,summary,branch,commit,checks};
     const body=JSON.stringify(report);
+    observe(db,{profile,session:child,role:ctx.role || 'generic'},'worker-result',child,report);
     db.prepare('UPDATE pane_tasks SET state=?,error=? WHERE child=?').run(state,state==='failed'?summary:null,child);
     db.prepare('UPDATE worker_lifecycle SET report=? WHERE child=?').run(body,child);
     db.prepare("INSERT INTO mailbox_items(profile,sender,recipient,role,feature,kind,body) VALUES(?,?,?,?,?,'update',?)")
