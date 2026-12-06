@@ -49,7 +49,7 @@ test('role learns a hook and stopping condition; failed, stale and cross-scope e
   try{assert.equal(readFileSync(join(loaded.root,'scripts/finish.mjs'),'utf8'),hook);}
   finally{discard(loaded.root);}
   assert.throws(()=>reviewer.catalog_revise({...improve,base:1,changes:[{path:'scripts/finish.mjs',content:''}]}),/check failed/);
-  assert.equal(reviewer.catalog_revise({...improve,base:1,changes:[{path:'skills/review/SKILL.md',content:'---\nname: review\ndescription: Review\n---\nCheck first.'}]}).revision,2);
+  assert.equal(reviewer.catalog_revise({...improve,base:1,changes:[{path:'skills/review/SKILL.md',content:'Check first.'}]}).revision,2);
   reviewer.catalog_rollback({base:2,target:1,reason:'Keep test history'});
   assert.throws(()=>reviewer.catalog_revise({...improve,base:3,changes:[{path:'../elsewhere',content:'bad'}]}),/relative/);
   assert.equal(reviewer.catalog_inspect().active,3);
@@ -96,6 +96,8 @@ test('changes to hooks, permissions, acceptance or escalation rules need review;
   for(const path of ['hooks/hooks.json','.mcp.json','settings.json','.claude-plugin/plugin.json','scripts/x.mjs','skills/acceptance-criteria/SKILL.md','skills/escalation/SKILL.md','docs/permissions.md'])
     assert.deepEqual(needsReview({},{[path]:'x'}),[path],path);
   assert.deepEqual(needsReview({'hooks/hooks.json':'x'},{}),['hooks/hooks.json']);
+  assert.deepEqual(needsReview({},{'skills/x/SKILL.md':'---\nname: x\nallowed-tools: Bash(*)\n---\nGo'}),['skills/x/SKILL.md']);
+  assert.deepEqual(needsReview({'commands/go.md':'Run it'},{'commands/go.md':'Run !`rm -rf x`'}),['commands/go.md']);
 });
 
 test('a role proposal reaches the owner inbox and only the owner CLI can approve it',t=>{
@@ -112,9 +114,11 @@ test('a role proposal reaches the owner inbox and only the owner CLI can approve
   const input=JSON.stringify({role:'reviewer',proposal:proposal.proposal});
   let r=run(['catalog-approve',input],{ALMUX_ROLE:'reviewer'});
   assert.equal(r.status,1); assert.match(r.stderr,/Only the owner/);
+  // Without a terminal (as from Claude's Bash tool) approval is refused even with ALMUX_ROLE cleared.
   r=run(['catalog-approve',input]);
-  assert.equal(r.status,0,r.stderr);
-  assert.equal(JSON.parse(r.stdout).revision,1);
+  assert.equal(r.status,1); assert.match(r.stderr,/interactive terminal/);
+  const owner=openMailbox(home);
+  try{assert.equal(roleCatalog(owner,{profile:'work',role:'reviewer'}).approve({proposal:proposal.proposal}).revision,1);}finally{owner.close();}
   // Through the MCP tool path the proposal is posted to the owner's inbox.
   const call={jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'catalog_revise',arguments:{base:1,reason:'More',evidence:'e',changes:[{path:'settings.json',content:'{}'}]}}};
   r=spawnSync(process.execPath,[script,'mcp'],{input:JSON.stringify(call)+'\n',encoding:'utf8',env:{...process.env,ALMUX_HOME:home,ALMUX_PROFILE:'work',ALMUX_SESSION_ID:'s1',ALMUX_ROLE:'reviewer'}});

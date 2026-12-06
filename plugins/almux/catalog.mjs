@@ -18,11 +18,12 @@ export const catalogTools = [
 ];
 
 // Changes that run code, grant tools or permissions, or alter acceptance or escalation rules wait for the owner.
+// Markdown frontmatter (agent tools, skill or command allowed-tools) and inline !`command` lines count as such.
 const sensitivePath=/^(hooks|scripts|bin|monitors|checks)\/|^(\.mcp|\.lsp|settings)\.json$|^\.claude-plugin\/|accept|escalat|permission/i;
 const frontmatter=text=>/^---\r?\n([\s\S]*?)\r?\n---/.exec(text||'')?.[1] ?? '';
 export function needsReview(before,after) {
   return Object.keys({...before,...after}).filter(path=>before[path]!==after[path] &&
-    (sensitivePath.test(path) || (/^agents\//.test(path) && frontmatter(before[path])!==frontmatter(after[path])))).sort();
+    (sensitivePath.test(path) || (/\.md$/i.test(path) && (frontmatter(before[path])!==frontmatter(after[path]) || /!`/.test(after[path]||''))))).sort();
 }
 
 export function roleName(role) {
