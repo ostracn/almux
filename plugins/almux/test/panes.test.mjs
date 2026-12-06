@@ -5,6 +5,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {spawnSync} from 'node:child_process';
+import {roleCatalog} from '../catalog.mjs';
 import {openMailbox} from '../store.mjs';
 import {initPanes,registerParent,dispatchPane,claimPane,allocateWorktree,runGit} from '../panes.mjs';
 
@@ -18,7 +19,15 @@ for(const mux of ['tmux','psmux']) test(mux+' split, retry and interactive Claud
   db.prepare('INSERT INTO mailbox_sessions VALUES(?,?,?,?)').run('work','parent','%3',mux);
   registerParent(db,ctx,home,false,{});
   const prompt='--help\nquoted "words" & $HOME; echo hidden';
-  const req={profile:'work',parent:'parent',prompt,task:'review'};
+  const role=mux==='tmux'?'generic':'reviewer';
+  const req={profile:'work',parent:'parent',prompt,task:'review',...(role==='generic'?{}:{role})};
+  if(role==='reviewer'){
+    const catalog=roleCatalog(db,{profile:'work',role,session:'previous'},()=>{});
+    catalog.approve(catalog.catalog_revise({
+      base:0,reason:'Remember output format',evidence:'Owner corrected the format',
+      changes:[{path:'formats/review.txt',content:'Report observed failures first.'}]
+    }));
+  }
   let splits=0;
   const options={home,script,expect:process.cwd(),git:()=>{throw new Error('not a repo');},muxCall:(binary,args)=>{
     assert.equal(binary,mux);
@@ -40,14 +49,15 @@ for(const mux of ['tmux','psmux']) test(mux+' split, retry and interactive Claud
   writeFileSync(join(home,'serve.json'),JSON.stringify({port:7878,key:'local-test'}));
   const capture=join(home,'capture.json');
   const shim=join(home,'capture.mjs');
-  writeFileSync(shim,`import cp from 'node:child_process';import {syncBuiltinESMExports} from 'node:module';import {writeFileSync} from 'node:fs';
-    cp.spawnSync=(cmd,args,options)=>{if(args[0]==='set-option')writeFileSync(process.env.CAPTURE+'.marker',JSON.stringify(args));if(cmd==='claude')writeFileSync(process.env.CAPTURE,JSON.stringify({args,role:options.env.ALMUX_ROLE,parent:options.env.ALMUX_PARENT_SESSION,profile:options.env.CLAUDE_CONFIG_DIR,url:options.env.ANTHROPIC_BASE_URL}));return {status:0,stdout:''};};syncBuiltinESMExports();`);
+  writeFileSync(shim,`import cp from 'node:child_process';import {syncBuiltinESMExports} from 'node:module';import {writeFileSync,readFileSync} from 'node:fs';import {join} from 'node:path';
+    cp.spawnSync=(cmd,args,options)=>{if(args[0]==='set-option')writeFileSync(process.env.CAPTURE+'.marker',JSON.stringify(args));if(cmd==='claude')writeFileSync(process.env.CAPTURE,JSON.stringify({args,format:options.env.ALMUX_ROLE==='reviewer'?readFileSync(join(args[args.lastIndexOf('--plugin-dir')+1],'formats/review.txt'),'utf8'):null,role:options.env.ALMUX_ROLE,parent:options.env.ALMUX_PARENT_SESSION,profile:options.env.CLAUDE_CONFIG_DIR,url:options.env.ANTHROPIC_BASE_URL}));return {status:0,stdout:''};};syncBuiltinESMExports();`);
   const launched=spawnSync(process.execPath,['--import',pathToFileURL(shim).href,script,'pane-child',job.child,home],{encoding:'utf8',env:{...process.env,CAPTURE:capture,TMUX_PANE:'%4',ALMUX_PROFILE:'',CLAUDE_CONFIG_DIR:''}});
   assert.equal(launched.status,0,launched.stderr);
   const child=JSON.parse(readFileSync(capture));
   assert.deepEqual(child.args.slice(-2),['--',prompt]);
   assert.deepEqual(child.args.slice(0,2),['--session-id',job.child]);
-  assert.deepEqual([child.role,child.parent,child.profile,child.url],['generic','parent',home,'http://127.0.0.1:7878']);
+  assert.deepEqual([child.role,child.parent,child.profile,child.url],[role,'parent',home,'http://127.0.0.1:7878']);
+  assert.equal(child.format,role==='reviewer'?'Report observed failures first.':null);
   // The pane process does not inherit the orchestrator's profile: the child must still register under job.profile.
   assert.deepEqual(JSON.parse(readFileSync(capture+'.marker')).slice(-1),[JSON.stringify(['work',job.child])]);
   assert.deepEqual({...db.prepare('SELECT profile,pane FROM mailbox_sessions WHERE session=?').get(job.child)},{profile:'work',pane:null});

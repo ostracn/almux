@@ -521,6 +521,8 @@ async fn proxy_v1(State(app): State<Arc<App>>, req: Request) -> Response {
 #[derive(serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 struct PaneRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    role: Option<String>,
     profile: String,
     parent: String,
     task: String,
@@ -739,6 +741,7 @@ mod pane_tests {
         });
         let request = || {
             Json(PaneRequest {
+                role: None,
                 profile: "work".into(),
                 parent: "unregistered".into(),
                 task: "review".into(),
