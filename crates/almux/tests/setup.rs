@@ -15,6 +15,7 @@ fn set_get_round_trip_keeps_comments_and_unknown_keys() {
         ("keepalive.enabled", "true"),
         ("keepalive.max_idle_minutes", "120"),
         ("keepalive.max_lanes", "2"),
+        ("compaction.enabled", "true"),
         ("login.work", "~/.claude-work"),
     ] {
         set(&mut d, k, v).unwrap();
@@ -27,6 +28,8 @@ fn set_get_round_trip_keeps_comments_and_unknown_keys() {
     assert_eq!(get(&d, "port").unwrap(), "9000");
     assert_eq!(get(&d, "keepalive.enabled").unwrap(), "true");
     assert_eq!(get(&d, "keepalive.max_lanes").unwrap(), "2");
+    assert_eq!(get(&d, "compaction.enabled").unwrap(), "true");
+    assert!(pool::config::parse(&text).unwrap().compaction.enabled);
     assert_eq!(get(&d, "login.work").unwrap(), "~/.claude-work");
     assert!(pool::config::parse(&text).is_ok());
     assert!(show(&d).contains("login.work = ~/.claude-work"));
@@ -37,12 +40,14 @@ fn defaults_show_when_unset_and_bad_values_are_rejected() {
     let mut d = doc("");
     assert_eq!(get(&d, "port").unwrap(), "7878");
     assert_eq!(get(&d, "mode").unwrap(), "fallback");
+    assert_eq!(get(&d, "compaction.enabled").unwrap(), "false");
     for (k, v) in [
         ("mode", "fast"),
         ("port", "0"),
         ("port", "70000"),
         ("cooldown_minutes", "-1"),
         ("keepalive.enabled", "yes"),
+        ("compaction.enabled", "yes"),
         ("keepalive.max_lanes", "0"),
         ("keepalive.max_idle_minutes", "0"),
         ("login.bad name", "x"),

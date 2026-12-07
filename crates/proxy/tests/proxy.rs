@@ -169,6 +169,7 @@ impl Rig {
             dir: dir.to_string_lossy().into_owned(),
         };
         let mut config = Config {
+            compaction: Default::default(),
             mode: Mode::Fallback,
             cooldown_minutes: 30.0,
             keepalive: Default::default(),
@@ -953,6 +954,7 @@ async fn upstream_is_released_when_the_client_disconnects() {
     let dir = home.path().join("login-a");
     write_login(&dir, TOKEN_A);
     let config = Config {
+        compaction: Default::default(),
         mode: Mode::Fallback,
         cooldown_minutes: 30.0,
         keepalive: Default::default(),
@@ -1038,6 +1040,7 @@ fn missing_logins_names_each_login_whose_credentials_file_is_absent() {
         dir: dir.into(),
     };
     let config = Config {
+        compaction: Default::default(),
         mode: Mode::Fallback,
         cooldown_minutes: 30.0,
         keepalive: Default::default(),

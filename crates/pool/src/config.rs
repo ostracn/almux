@@ -40,9 +40,16 @@ impl Default for Keepalive {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Default, serde::Deserialize)]
+#[serde(default)]
+pub struct Compaction {
+    pub enabled: bool,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Config {
     pub keepalive: Keepalive,
+    pub compaction: Compaction,
     pub mode: Mode,
     pub cooldown_minutes: f64,
     pub logins: Vec<LoginConfig>,
@@ -66,6 +73,8 @@ struct Raw {
     cooldown_minutes: Option<f64>,
     #[serde(default)]
     keepalive: Keepalive,
+    #[serde(default)]
+    compaction: Compaction,
     #[serde(default, rename = "login")]
     logins: Vec<LoginConfig>,
 }
@@ -82,6 +91,7 @@ pub fn parse(text: &str) -> Result<Config, ConfigError> {
     }
     Ok(Config {
         keepalive: raw.keepalive,
+        compaction: raw.compaction,
         mode: raw.mode,
         cooldown_minutes: raw.cooldown_minutes.unwrap_or(30.0),
         logins: raw.logins,
