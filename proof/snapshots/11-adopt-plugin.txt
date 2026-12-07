@@ -65,6 +65,53 @@ $ ALMUX_ROLE=reviewer almux adopt <src>
 almux mailbox: Only the owner can manage plugins, not a role session
 $ almux unadopt helper
 Removed helper
+(a local bare git repository is the remote: two commits, the first tagged v1; head is the second)
+$ almux adopt <remote-url>   (<remote-url> = file:// URL of the bare repo)
+{
+  "name": "remote-helper",
+  "origin": "<remote-url>",
+  "commit": "<head-commit>",
+  "pinned": "<masked>",
+  "files": 2,
+  "findings": [
+    ".claude-plugin/plugin.json: runs code or configures Claude"
+  ],
+  "adoptedAt": "<masked>"
+}
+$ almux verify remote-helper   (<remote-url> = file:// URL of the bare repo)
+{
+  "name": "remote-helper",
+  "pinned": "<masked>",
+  "now": "<masked>",
+  "ok": true
+}
+$ almux unadopt remote-helper   (<remote-url> = file:// URL of the bare repo)
+Removed remote-helper
+$ almux adopt <remote-url>#v1   (<remote-url> = file:// URL of the bare repo)
+{
+  "name": "remote-helper",
+  "origin": "<remote-url>",
+  "ref": "v1",
+  "commit": "<v1-commit>",
+  "pinned": "<masked>",
+  "files": 2,
+  "findings": [
+    ".claude-plugin/plugin.json: runs code or configures Claude"
+  ],
+  "adoptedAt": "<masked>"
+}
+$ almux unadopt remote-helper   (<remote-url> = file:// URL of the bare repo)
+Removed remote-helper
+$ almux adopt <remote-url>#nosuchref   (<remote-url> = file:// URL of the bare repo)
+almux mailbox: git fetch failed: fatal: couldn't find remote ref nosuchref
+mailbox exited with exit code: 1
+[exit 1]
+$ almux adopt <remote-url>#--upload-pack=x   (<remote-url> = file:// URL of the bare repo)
+almux mailbox: Invalid git ref after #: --upload-pack=x
+mailbox exited with exit code: 1
+[exit 1]
+catalog entries left after the failures: []
+Not covered: a real https or ssh remote (no network in the proof) and the owner/repo shorthand, which only expands to https://github.com/owner/repo.git.
 
 CHECKS
 [PASS] adopt succeeds and pins the plugin
@@ -76,5 +123,9 @@ CHECKS
 [PASS] assigned to reviewer, not builder after remove
 [PASS] a role session cannot adopt
 [PASS] unadopt removes it
+[PASS] a git URL is adopted at the remote head, with the URL as origin and the resolved commit pinned in the provenance
+[PASS] the remote copy verifies against its pin
+[PASS] a #ref suffix adopts that tag and records ref and commit
+[PASS] an unknown ref and an option-shaped ref are refused and leave nothing adopted
 
 RESULT: PASS

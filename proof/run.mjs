@@ -4,7 +4,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdir
 import { createServer } from 'node:http';
 import { homedir, tmpdir } from 'node:os';
 import { delimiter, dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { DatabaseSync } from 'node:sqlite';
 
@@ -30,7 +30,7 @@ function prepare() {
   mkdirSync(BINDIR, { recursive: true });
   mkdirSync(STANDIN_OUT, { recursive: true });
   must(spawnSync('rustc', ['-O', join(ROOT, 'proof', 'shim.rs'), '-o', join(BINDIR, 'shim' + EXE)], { cwd: TMP, encoding: 'utf8' }), 'rustc shim');
-  for (const name of ['claude', 'psmux', 'almnc']) copyFileSync(join(BINDIR, 'shim' + EXE), join(BINDIR, name + EXE));
+  for (const name of ['claude', 'psmux', 'almnc', 'alt']) copyFileSync(join(BINDIR, 'shim' + EXE), join(BINDIR, name + EXE));
   mkdirSync(SHIMS, { recursive: true });
   for (const name of readdirSync(join(ROOT, 'proof', 'standins'))) copyFileSync(join(ROOT, 'proof', 'standins', name), join(SHIMS, name));
   copyFileSync(join(ROOT, 'crates', 'proxy', 'tests', 'fake_almnc.py'), join(SHIMS, 'almnc.py'));
@@ -458,6 +458,43 @@ async function adoptProof() {
   const inRole = almux({ ...env, ALMUX_ROLE: 'reviewer' }, ['adopt', src]);
   snap.cmd('ALMUX_ROLE=reviewer almux adopt <src>', (inRole.stdout + inRole.stderr).split('\n').filter(l => /almux mailbox:/.test(l)).join('\n'));
   const gone = run('unadopt', 'helper');
+  const remoteWork = join(TMP, 'adopt-remote-work');
+  const bare = join(TMP, 'adopt-remote.git');
+  const git = (cwd, ...a) => must(spawnSync('git', ['-c', 'user.name=proof', '-c', 'user.email=proof@example.com', ...a], { cwd, encoding: 'utf8' }), 'git ' + a[0]);
+  const head = cwd => spawnSync('git', ['rev-parse', 'HEAD'], { cwd, encoding: 'utf8' }).stdout.trim();
+  mkdirSync(join(remoteWork, '.claude-plugin'), { recursive: true });
+  mkdirSync(join(remoteWork, 'skills', 'a'), { recursive: true });
+  writeFileSync(join(remoteWork, '.claude-plugin', 'plugin.json'), JSON.stringify({ name: 'remote-helper' }));
+  writeFileSync(join(remoteWork, 'skills', 'a', 'SKILL.md'), 'version one');
+  git(remoteWork, 'init', '-q', '-b', 'main');
+  git(remoteWork, 'add', '.');
+  git(remoteWork, 'commit', '-q', '-m', 'one');
+  git(remoteWork, 'tag', 'v1');
+  const firstCommit = head(remoteWork);
+  writeFileSync(join(remoteWork, 'skills', 'a', 'SKILL.md'), 'version two');
+  git(remoteWork, 'commit', '-q', '-am', 'two');
+  const headCommit = head(remoteWork);
+  git(remoteWork, 'clone', '-q', '--bare', remoteWork, bare);
+  const url = pathToFileURL(bare).href;
+  snap.say('(a local bare git repository is the remote: two commits, the first tagged v1; head is the second)');
+  const runRemote = (...args) => {
+    const r = almux(env, args);
+    const masked = s => s.split(headCommit).join('<head-commit>').split(firstCommit).join('<v1-commit>');
+    const clean = s => masked(s).split('\n').filter(l => !/ExperimentalWarning|trace-warnings/.test(l)).join('\n').split(home).join('<home>').replace(/"(adoptedAt|pinned|now)": "[^"]*"/g, '"$1": "<masked>"').trim();
+    snap.cmd('almux ' + args.map(a => a.replace(url, '<remote-url>')).join(' ') + '   (<remote-url> = file:// URL of the bare repo)', clean(r.stdout + r.stderr).split(url).join('<remote-url>') + (r.exit ? '\n[exit ' + r.exit + ']' : ''));
+    return r;
+  };
+  const fromHead = runRemote('adopt', url);
+  const headFile = readFileSync(join(home, 'catalog', 'remote-helper', 'skills', 'a', 'SKILL.md'), 'utf8');
+  const headVerify = runRemote('verify', 'remote-helper');
+  runRemote('unadopt', 'remote-helper');
+  const fromTag = runRemote('adopt', url + '#v1');
+  const tagFile = readFileSync(join(home, 'catalog', 'remote-helper', 'skills', 'a', 'SKILL.md'), 'utf8');
+  runRemote('unadopt', 'remote-helper');
+  const badRef = runRemote('adopt', url + '#nosuchref');
+  const badSyntax = runRemote('adopt', url + '#--upload-pack=x');
+  snap.say('catalog entries left after the failures: ' + JSON.stringify(existsSync(join(home, 'catalog')) ? readdirSync(join(home, 'catalog')) : []));
+  snap.say('Not covered: a real https or ssh remote (no network in the proof) and the owner/repo shorthand, which only expands to https://github.com/owner/repo.git.');
   snap.check('adopt succeeds and pins the plugin', added.exit === 0 && /"pinned"/.test(added.stdout));
   snap.check('the scan flags hooks/hooks.json', /hooks\/hooks\.json/.test(added.stdout));
   snap.check('plugins lists it', /"name": "helper"/.test(listed.stdout));
@@ -467,6 +504,54 @@ async function adoptProof() {
   snap.check('assigned to reviewer, not builder after remove', roles.reviewer.plugins.length === 1 && roles.builder.plugins.length === 0);
   snap.check('a role session cannot adopt', inRole.exit !== 0);
   snap.check('unadopt removes it', gone.exit === 0 && !existsSync(join(home, 'catalog', 'helper')));
+  snap.check('a git URL is adopted at the remote head, with the URL as origin and the resolved commit pinned in the provenance',
+    fromHead.exit === 0 && JSON.parse(fromHead.stdout).origin === url && JSON.parse(fromHead.stdout).commit === headCommit && headFile === 'version two' && !existsSync(join(home, 'catalog', 'remote-helper', '.git')));
+  snap.check('the remote copy verifies against its pin', /"ok": true/.test(headVerify.stdout));
+  snap.check('a #ref suffix adopts that tag and records ref and commit', fromTag.exit === 0 && JSON.parse(fromTag.stdout).ref === 'v1' && JSON.parse(fromTag.stdout).commit === firstCommit && tagFile === 'version one');
+  snap.check('an unknown ref and an option-shaped ref are refused and leave nothing adopted',
+    badRef.exit !== 0 && badSyntax.exit !== 0 && /Invalid git ref/.test(badSyntax.stdout + badSyntax.stderr) && !existsSync(join(home, 'catalog', 'remote-helper')));
+  return snap.write();
+}
+
+async function altBudgetProof() {
+  const snap = new Snapshot('17', 'alt-budgets', 'ALT budgets: profiles.json alt.budget5h / alt.budget7d reach the launch environment');
+  const up = await upstream();
+  const home = makeHome('alt-budgets');
+  const profilesJson = {
+    work: { configDir: join(TMP, 'alt-work'), alt: { budget5h: 1000000, budget7d: 7000000 } },
+    plain: { configDir: join(TMP, 'alt-plain') }
+  };
+  mkdirSync(profilesJson.work.configDir, { recursive: true });
+  mkdirSync(profilesJson.plain.configDir, { recursive: true });
+  writeFileSync(join(home, 'profiles.json'), JSON.stringify(profilesJson, null, 2));
+  snap.cmd('cat ALMUX_HOME/profiles.json', JSON.stringify(profilesJson, null, 2));
+  snap.say('ALMUX_ALT points at a stand-in alt (proof/standins/alt.mjs): it answers --version and, for hook claude, prints a note with fixed usage (5h 620000, 7d 2100000 tokens) and a percentage only when ALT_BUDGET_5H / ALT_BUDGET_7D are set, as the real ALT does. The real ostracn/alt binary is not used here.');
+  const svc = await serve(home, up);
+  const workdir = join(TMP, 'alt-project');
+  mkdirSync(workdir, { recursive: true });
+  const altExe = join(BINDIR, 'alt' + EXE);
+  const start = async (args, extra = {}) => {
+    const r = await launch(args, { ...svc.env, ALMUX_ALT: altExe, STANDIN_ALT_HOOK: '1', ...extra }, workdir);
+    const session = sessionOf(r.stderr);
+    snap.cmd('almux ' + args.join(' ') + (Object.keys(extra).length ? '   (env ' + Object.entries(extra).map(([k, v]) => k + '=' + v).join(' ') + ')' : ''), '[exit ' + r.status + ']');
+    const seen = standin(session);
+    const hook = seen.actions.find(a => a.alt_hook)?.alt_hook;
+    snap.say('stand-in claude saw env ALT_BUDGET_5H=' + seen.env.ALT_BUDGET_5H + ' ALT_BUDGET_7D=' + seen.env.ALT_BUDGET_7D + '\nPostToolUse hook output: ' + (hook?.output ?? hook));
+    return { seen, note: hook?.output ?? '' };
+  };
+  const withBudget = await start(['run', 'work', 'reviewer']);
+  const without = await start(['run', 'plain', 'reviewer']);
+  const explicit = await start(['run', 'work', 'reviewer'], { ALT_BUDGET_5H: '2000000' });
+  profilesJson.work.alt.budget5h = 'lots';
+  writeFileSync(join(home, 'profiles.json'), JSON.stringify(profilesJson, null, 2));
+  const bad = await launch(['run', 'work', 'reviewer'], { ...svc.env, ALMUX_ALT: altExe }, workdir);
+  snap.cmd('almux run work reviewer   (alt.budget5h = "lots")', '[exit ' + bad.status + '] ' + bad.stderr.trim());
+  snap.check('the profile budgets arrive in the Claude launch environment', withBudget.seen.env.ALT_BUDGET_5H === '1000000' && withBudget.seen.env.ALT_BUDGET_7D === '7000000');
+  snap.check('the ALT note run with that environment carries percentages (62% of 5h, 30% of 7d)', /5h 0\.6M \(62%\)/.test(withBudget.note) && /7d 2\.1M \(30%\)/.test(withBudget.note));
+  snap.check('a profile without alt budgets sets none and the note has no percentages', without.seen.env.ALT_BUDGET_5H === null && without.seen.env.ALT_BUDGET_7D === null && !/%/.test(without.note) && /5h/.test(without.note));
+  snap.check('a budget already in the environment wins over the profile', explicit.seen.env.ALT_BUDGET_5H === '2000000' && explicit.seen.env.ALT_BUDGET_7D === '7000000' && /\(31%\)/.test(explicit.note));
+  snap.check('a budget that is not a token count stops the launch with a message', bad.status !== 0 && /Invalid alt\.budget5h/.test(bad.stderr));
+  snap.say('Not proven: that Claude reads the note and changes how it works, or that the real ALT prints the same text. Only the environment and a stand-in hook run with it are shown.');
   return snap.write();
 }
 
@@ -928,6 +1013,7 @@ async function main() {
   await record('08', 'panes', 'phase 3, 7', panes);
   await record('09', 'compaction-hints', 'phase 3', compaction);
   await record('11', 'adopt-plugin', 'phase 5', adoptProof);
+  await record('17', 'alt-budgets', 'ALT', altBudgetProof);
   await record('13', 'mcp-admin', 'phase 5', adminProof);
   await record('14', 'memory-identity', 'phase 6', memoryIdentity);
   await record('12', 'role-cli', 'phase 5', roleCliProof);
