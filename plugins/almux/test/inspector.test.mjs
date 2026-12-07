@@ -367,3 +367,61 @@ test('the inspector can commit with the default heredoc message form but no othe
   assert.equal(blocked("git commit -m \"$(cat <<'EOF'\nmsg\nEOF\n) $(git push)\""),true);
   assert.equal(blocked("git commit -m \"$(cat <<'EOF' | sh\nmsg\nEOF\n)\""),true);
 });
+
+test('the inspector policy refuses the heredoc command substitution anywhere but a git commit message',t=>{
+  const blocked=inspectorBlocks(t);
+  const word="\"$(cat <<'EOF'\ngit\nEOF\n)\"";
+  for(const command of [word+' -C . push origin HEAD','env '+word+' -C . push origin HEAD'])
+    assert.equal(blocked(command),true,command);
+});
+
+test('the inspector policy reads a heredoc marker inside quotes or a comment as text',t=>{
+  const blocked=inspectorBlocks(t);
+  for(const command of ["echo \"<<'true'\"\ngit -C . push origin HEAD\ntrue","echo '<<\"true\"'\ngit -C . push origin HEAD\ntrue",
+    "# <<'Y'\ngit -C . push origin HEAD\nY"])
+    assert.equal(blocked(command),true,command);
+});
+
+test('the inspector policy joins a backslash-newline before it reads the program',t=>{
+  const blocked=inspectorBlocks(t);
+  assert.equal(blocked('gi\\\nt -C . push origin HEAD'),true);
+});
+
+test('the inspector policy finds the program after a leading redirection',t=>{
+  const blocked=inspectorBlocks(t);
+  for(const command of ['2>/dev/null git -C . push origin HEAD','>/dev/null git -C . push origin HEAD','</dev/null git -C . push origin HEAD'])
+    assert.equal(blocked(command),true,command);
+});
+
+test('the inspector policy refuses alias definitions as it refuses function definitions',t=>{
+  const blocked=inspectorBlocks(t);
+  assert.equal(blocked("alias g='git -C . push'\ng origin HEAD"),true);
+});
+
+test('the inspector policy allows git remote only to list remotes',t=>{
+  const blocked=inspectorBlocks(t);
+  for(const command of ['git remote -v add evil ../evil.git','git remote -v set-url origin ../evil.git'])
+    assert.equal(blocked(command),true,command);
+  for(const command of ['git remote -v','git remote show origin'])
+    assert.equal(blocked(command),false,command);
+});
+
+test('the inspector policy lets the agent check which programs exist',t=>{
+  const blocked=inspectorBlocks(t);
+  for(const command of ['command -v git','command -v gh','git --version'])
+    assert.equal(blocked(command),false,command);
+  assert.equal(blocked('command git -C . push origin HEAD'),true);
+});
+
+test('the inspector keeps Edit and Write out of its tools list instead of denying them, so auto mode lets it write its tests with Bash',t=>{
+  const {db}=fixture(t);
+  const catalog=roleCatalog(db,{profile:'work',role:'inspector',session:'s1'},()=>{});
+  const launch=catalog.launch('s1');
+  t.after(()=>discard(launch.root));
+  const deny=catalog.startup('s1').settings.permissions.deny;
+  const tools=/^tools: (.*)$/m.exec(readFileSync(join(launch.root,'agents/inspector.md'),'utf8'))[1].split(', ');
+  for(const tool of ['Edit','Write','NotebookEdit']){
+    assert.equal(deny.includes(tool),false,tool);
+    assert.equal(tools.includes(tool),false,tool);
+  }
+});
