@@ -1,0 +1,32 @@
+Per-call meter note: added to the next user turn, frozen across retries, keepalive excluded
+===========================================================================================
+
+$ POST /v1/messages session=meter-1 "first question"
+HTTP 200
+upstream body notes: []
+$ POST /v1/messages session=meter-1 "second question LIMIT_A" (a answers 429, retried on b)
+HTTP 200
+attempt on login a (429) notes: [
+ "message 2: [almux previous call] {\"tokens\":{\"input\":10,\"output\":5,\"cache_read\":100,\"cache_write\":20},\"elapsed_ms\":<n>,\"complete\":true,\"retry\":false,\"keepalive\":false,\"cost_usd\":null}"
+]
+attempt on login b (200) notes: [
+ "message 2: [almux previous call] {\"tokens\":{\"input\":10,\"output\":5,\"cache_read\":100,\"cache_write\":20},\"elapsed_ms\":<n>,\"complete\":true,\"retry\":false,\"keepalive\":false,\"cost_usd\":null}"
+]
+$ POST /v1/messages session=meter-1 with x-almux-keepalive: 1
+HTTP 200
+keepalive call: usage input 40, x-almux-keepalive forwarded upstream: null, notes in body: []
+$ POST /v1/messages session=meter-1 "third question" (history resent as Claude Code sends it, without notes)
+HTTP 200
+notes in upstream body:
+message 2: [almux previous call] {"tokens":{"input":10,"output":5,"cache_read":100,"cache_write":20},"elapsed_ms":<n>,"complete":true,"retry":false,"keepalive":false,"cost_usd":null}
+message 4: [almux previous call] {"tokens":{"input":30,"output":5,"cache_read":100,"cache_write":20},"elapsed_ms":<n>,"complete":true,"retry":true,"keepalive":false,"cost_usd":null}
+
+CHECKS
+[PASS] the first call of a session carries no note
+[PASS] the next user turn gets a note with the previous call's usage (input 10, cache read 100)
+[PASS] the retry on login b sends the identical note (frozen)
+[PASS] a keepalive call gets no note and its header is not forwarded
+[PASS] the earlier user turn keeps the exact note it was first sent with (prompt prefix unchanged)
+[PASS] the new note describes the last real call (b, input 30), not the keepalive call (input 40)
+
+RESULT: PASS

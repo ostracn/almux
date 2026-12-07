@@ -1,0 +1,85 @@
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { spawn } from 'node:child_process';
+import { createInterface } from 'node:readline';
+import { DatabaseSync } from 'node:sqlite';
+
+const args = process.argv.slice(2);
+const env = process.env;
+if (args[0] === 'plugin' && args[1] === 'validate') {
+  console.log(JSON.stringify({ success: true }));
+  process.exit(0);
+}
+const session = env.ALMUX_SESSION_ID || 'no-session';
+const pluginNames = [];
+for (let i = 0; i < args.length; i++) {
+  if (args[i] !== '--plugin-dir') continue;
+  const manifest = join(args[i + 1], '.claude-plugin', 'plugin.json');
+  pluginNames.push(existsSync(manifest) ? JSON.parse(readFileSync(manifest, 'utf8')).name : '(no manifest)');
+}
+const headers = (env.ANTHROPIC_CUSTOM_HEADERS || '').split(/\r?\n/).filter(Boolean);
+const record = {
+  argv: args,
+  pluginNames,
+  cwd: process.cwd(),
+  env: Object.fromEntries(['CLAUDE_CONFIG_DIR', 'ANTHROPIC_BASE_URL', 'ALMUX_SESSION_ID', 'ALMUX_PROFILE', 'ALMUX_ROLE',
+    'ALMUX_PARENT_SESSION', 'ALMUX_FEATURE', 'ALMUX_MAILBOX_LIVE'].map(k => [k, env[k] ?? null])),
+  customHeaders: headers.map(h => h.replace(/^(x-almux-startup:\s*).*/i, '$1<token>')),
+  actions: []
+};
+let mcp;
+async function connect() {
+  const server = JSON.parse(args[args.indexOf('--mcp-config') + 1]).mcpServers['almux-mailbox'];
+  const child = spawn(server.command, server.args, { env, stdio: ['pipe', 'pipe', 'inherit'] });
+  const waiting = new Map();
+  createInterface({ input: child.stdout }).on('line', line => {
+    const msg = JSON.parse(line);
+    waiting.get(msg.id)?.(msg);
+  });
+  let next = 0;
+  const request = (method, params) => new Promise(done => {
+    const id = ++next;
+    waiting.set(id, done);
+    child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
+  });
+  await request('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'stand-in', version: '1' } });
+  child.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n');
+  return { request, close: () => child.stdin.end() };
+}
+const almux = async (tool, input) => {
+  mcp ??= await connect();
+  const reply = await mcp.request('tools/call', { name: tool, arguments: input });
+  return { isError: Boolean(reply.result.isError), text: reply.result.content[0].text };
+};
+const workers = async () => JSON.parse((await almux('workers', {})).text);
+const sleep = ms => new Promise(done => setTimeout(done, ms));
+
+if (env.STANDIN_REQUEST === '1') {
+  const sent = { 'content-type': 'application/json', 'x-claude-code-session-id': session, 'anthropic-version': '2023-06-01' };
+  for (const h of headers) { const i = h.indexOf(':'); sent[h.slice(0, i).trim()] = h.slice(i + 1).trim(); }
+  const body = { model: 'claude-proof', max_tokens: 16, stream: true, messages: [{ role: 'user', content: 'stand-in hello' }] };
+  const res = await fetch(env.ANTHROPIC_BASE_URL + '/v1/messages', { method: 'POST', headers: sent, body: JSON.stringify(body) });
+  record.actions.push({ request: 'POST /v1/messages via ANTHROPIC_BASE_URL', status: res.status });
+  await res.text();
+}
+
+if (env.STANDIN_PLAN === 'orchestrator') {
+  record.actions.push({ open_pane: 'finish-me', result: await almux('open_pane', { task: 'finish-me', prompt: 'FINISH: write the report' }) });
+  record.actions.push({ open_pane: 'vanish', result: await almux('open_pane', { task: 'vanish', prompt: 'VANISH: this pane closes at once' }) });
+  record.actions.push({ open_pane: 'finish-me (repeat, same prompt)', result: await almux('open_pane', { task: 'finish-me', prompt: 'FINISH: write the report' }) });
+  record.actions.push({ open_pane: 'finish-me (changed prompt)', result: await almux('open_pane', { task: 'finish-me', prompt: 'something else' }) });
+  for (let i = 0; i < 150 && !(await workers()).find(w => w.task === 'finish-me')?.report; i++) await sleep(100);
+  record.actions.push({ workers_before_grace: await workers() });
+  const db = new DatabaseSync(join(env.ALMUX_HOME, 'almux.db'));
+  db.exec('UPDATE worker_lifecycle SET created=created-60');
+  db.close();
+  record.actions.push({ note: 'worker_lifecycle.created moved back 60 s so the 30 s launch grace has passed' });
+  record.actions.push({ workers_after_grace: await workers() });
+}
+
+if (env.ALMUX_PARENT_SESSION && args.at(-1)?.startsWith('FINISH')) {
+  record.actions.push({ finish_worker: await almux('finish_worker', { state: 'completed', summary: 'Report written', checks: 'node --version: exit 0' }) });
+}
+
+mcp?.close();
+writeFileSync(join(env.STANDIN_OUT, session + '.json'), JSON.stringify(record, null, 2));

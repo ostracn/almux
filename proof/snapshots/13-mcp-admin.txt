@@ -1,0 +1,3 @@
+mcp-admin
+
+NOT BUILT: Phase 5: no MCP admin commands. MCP servers come only from the launcher (almux-mailbox, and almnc when memory is on).

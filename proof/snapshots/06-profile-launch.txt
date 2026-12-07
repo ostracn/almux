@@ -1,0 +1,267 @@
+Profile and role launch: almux run with a stand-in claude (ALMUX_CLAUDE)
+========================================================================
+
+$ cat ALMUX_HOME/profiles.json
+{
+  "work": {
+    "configDir": "<TMP>\\claude-work",
+    "defaults": {
+      "settings": {
+        "env": {
+          "PROFILE_DEFAULT": "1"
+        }
+      }
+    },
+    "roles": {
+      "reviewer": {
+        "instructions": "Report observed failures and the checks that establish them.",
+        "plugins": [
+          "<TMP>\\shared-plugin"
+        ],
+        "settings": {
+          "model": "opus"
+        }
+      },
+      "builder": {
+        "instructions": "Build the change."
+      },
+      "inspector": {
+        "plugins": [
+          "<TMP>\\shared-plugin"
+        ]
+      }
+    }
+  }
+}
+$ almux run work reviewer -- Review the diff
+[exit 0] almux mailbox session <uuid-1>
+stand-in claude received:
+{
+  "argv": [
+    "--append-system-prompt",
+    "Report observed failures and the checks that establish them.",
+    "--plugin-dir",
+    "<TMP>\\shared-plugin",
+    "--session-id",
+    "<uuid-1>",
+    "--plugin-dir",
+    "<REPO>\\plugins\\almux",
+    "--mcp-config",
+    "{\"mcpServers\":{\"almux-mailbox\":{\"command\":\"<node>\",\"args\":[\"<REPO>\\\\plugins\\\\almux\\\\mailbox.mjs\",\"mcp\"]}}}",
+    "--settings",
+    "{\"env\":{\"PROFILE_DEFAULT\":\"1\"},\"model\":\"opus\"}",
+    "Review the diff"
+  ],
+  "pluginNames": [
+    "shared-plugin",
+    "almux"
+  ],
+  "cwd": "<TMP>\\project",
+  "env": {
+    "CLAUDE_CONFIG_DIR": "<TMP>\\claude-work",
+    "ANTHROPIC_BASE_URL": "http://127.0.0.1:<PORT>",
+    "ALMUX_SESSION_ID": "<uuid-1>",
+    "ALMUX_PROFILE": "work",
+    "ALMUX_ROLE": "reviewer",
+    "ALMUX_PARENT_SESSION": null,
+    "ALMUX_FEATURE": null,
+    "ALMUX_MAILBOX_LIVE": "0"
+  },
+  "customHeaders": [
+    "x-almux-startup: <token>"
+  ],
+  "actions": [
+    {
+      "request": "POST /v1/messages via ANTHROPIC_BASE_URL",
+      "status": 200
+    }
+  ]
+}
+$ almux run work builder
+[exit 0] almux mailbox session <uuid-2>
+stand-in claude received:
+{
+  "argv": [
+    "--append-system-prompt",
+    "Build the change.",
+    "--session-id",
+    "<uuid-2>",
+    "--plugin-dir",
+    "<REPO>\\plugins\\almux",
+    "--mcp-config",
+    "{\"mcpServers\":{\"almux-mailbox\":{\"command\":\"<node>\",\"args\":[\"<REPO>\\\\plugins\\\\almux\\\\mailbox.mjs\",\"mcp\"]}}}",
+    "--settings",
+    "{\"env\":{\"PROFILE_DEFAULT\":\"1\"}}"
+  ],
+  "pluginNames": [
+    "almux"
+  ],
+  "cwd": "<TMP>\\project",
+  "env": {
+    "CLAUDE_CONFIG_DIR": "<TMP>\\claude-work",
+    "ANTHROPIC_BASE_URL": "http://127.0.0.1:<PORT>",
+    "ALMUX_SESSION_ID": "<uuid-2>",
+    "ALMUX_PROFILE": "work",
+    "ALMUX_ROLE": "builder",
+    "ALMUX_PARENT_SESSION": null,
+    "ALMUX_FEATURE": null,
+    "ALMUX_MAILBOX_LIVE": "0"
+  },
+  "customHeaders": [
+    "x-almux-startup: <token>"
+  ],
+  "actions": []
+}
+$ almux run work inspector
+[exit 0] almux mailbox session <uuid-3>
+stand-in claude received:
+{
+  "argv": [
+    "--agent",
+    "role-inspector:inspector",
+    "--plugin-dir",
+    "<TMP>\\shared-plugin",
+    "--session-id",
+    "<uuid-3>",
+    "--plugin-dir",
+    "<REPO>\\plugins\\almux",
+    "--mcp-config",
+    "{\"mcpServers\":{\"almux-mailbox\":{\"command\":\"<node>\",\"args\":[\"<REPO>\\\\plugins\\\\almux\\\\mailbox.mjs\",\"mcp\"]}}}",
+    "--plugin-dir",
+    "<SYSTEM-TEMP>\\almux-role-<random>",
+    "--settings",
+    "{\"env\":{\"PROFILE_DEFAULT\":\"1\"},\"permissions\":{\"deny\":[\"Bash(git push:*)\",\"Bash(git merge:*)\"]}}"
+  ],
+  "pluginNames": [
+    "shared-plugin",
+    "almux",
+    "role-inspector"
+  ],
+  "cwd": "<TMP>\\project",
+  "env": {
+    "CLAUDE_CONFIG_DIR": "<TMP>\\claude-work",
+    "ANTHROPIC_BASE_URL": "http://127.0.0.1:<PORT>",
+    "ALMUX_SESSION_ID": "<uuid-3>",
+    "ALMUX_PROFILE": "work",
+    "ALMUX_ROLE": "inspector",
+    "ALMUX_PARENT_SESSION": null,
+    "ALMUX_FEATURE": null,
+    "ALMUX_MAILBOX_LIVE": "0"
+  },
+  "customHeaders": [
+    "x-almux-startup: <token>"
+  ],
+  "actions": []
+}
+profiles.json edited: reviewer instructions are now "CHANGED after the first launch."
+$ almux run work reviewer --resume <uuid-1>
+[exit 0] almux mailbox session <uuid-1>
+stand-in claude received:
+{
+  "argv": [
+    "--append-system-prompt",
+    "Report observed failures and the checks that establish them.",
+    "--plugin-dir",
+    "<TMP>\\shared-plugin",
+    "--resume",
+    "<uuid-1>",
+    "--plugin-dir",
+    "<REPO>\\plugins\\almux",
+    "--mcp-config",
+    "{\"mcpServers\":{\"almux-mailbox\":{\"command\":\"<node>\",\"args\":[\"<REPO>\\\\plugins\\\\almux\\\\mailbox.mjs\",\"mcp\"]}}}",
+    "--settings",
+    "{\"env\":{\"PROFILE_DEFAULT\":\"1\"},\"model\":\"opus\"}"
+  ],
+  "pluginNames": [
+    "shared-plugin",
+    "almux"
+  ],
+  "cwd": "<TMP>\\project",
+  "env": {
+    "CLAUDE_CONFIG_DIR": "<TMP>\\claude-work",
+    "ANTHROPIC_BASE_URL": "http://127.0.0.1:<PORT>",
+    "ALMUX_SESSION_ID": "<uuid-1>",
+    "ALMUX_PROFILE": "work",
+    "ALMUX_ROLE": "reviewer",
+    "ALMUX_PARENT_SESSION": null,
+    "ALMUX_FEATURE": null,
+    "ALMUX_MAILBOX_LIVE": "0"
+  },
+  "customHeaders": [
+    "x-almux-startup: <token>"
+  ],
+  "actions": []
+}
+$ almux run work reviewer
+[exit 0] almux mailbox session <uuid-4>
+stand-in claude received:
+{
+  "argv": [
+    "--append-system-prompt",
+    "CHANGED after the first launch.",
+    "--plugin-dir",
+    "<TMP>\\shared-plugin",
+    "--session-id",
+    "<uuid-4>",
+    "--plugin-dir",
+    "<REPO>\\plugins\\almux",
+    "--mcp-config",
+    "{\"mcpServers\":{\"almux-mailbox\":{\"command\":\"<node>\",\"args\":[\"<REPO>\\\\plugins\\\\almux\\\\mailbox.mjs\",\"mcp\"]}}}",
+    "--settings",
+    "{\"env\":{\"PROFILE_DEFAULT\":\"1\"},\"model\":\"opus\"}"
+  ],
+  "pluginNames": [
+    "shared-plugin",
+    "almux"
+  ],
+  "cwd": "<TMP>\\project",
+  "env": {
+    "CLAUDE_CONFIG_DIR": "<TMP>\\claude-work",
+    "ANTHROPIC_BASE_URL": "http://127.0.0.1:<PORT>",
+    "ALMUX_SESSION_ID": "<uuid-4>",
+    "ALMUX_PROFILE": "work",
+    "ALMUX_ROLE": "reviewer",
+    "ALMUX_PARENT_SESSION": null,
+    "ALMUX_FEATURE": null,
+    "ALMUX_MAILBOX_LIVE": "0"
+  },
+  "customHeaders": [
+    "x-almux-startup: <token>"
+  ],
+  "actions": []
+}
+$ almux run nosuch reviewer
+[exit 1] almux mailbox: Unknown startup profile nosuch
+mailbox exited with exit code: 1
+$ almux status
+┌───────┬─────────┬───────────────┬───────────┬───────────────┬───────────┬──────────┐
+│ LOGIN │ STATE   │ 5-HOUR        │ RESETS IN │ 7-DAY         │ RESETS IN │ SESSIONS │
+├───────┼─────────┼───────────────┼───────────┼───────────────┼───────────┼──────────┤
+│ a     │ healthy │ █░░░░░░░  10% │         - │ ░░░░░░░░   5% │         - │        1 │
+│ b     │ healthy │ -             │         - │ -             │         - │        0 │
+└───────┴─────────┴───────────────┴───────────┴───────────────┴───────────┴──────────┘
+
+┌──────────┬─────────┬───────┬──────┬───────┬────────┬────────┬─────────┬───────────┬────────────────┐
+│ SESSION  │ DIR     │ LOGIN │ REQS │ INPUT │ OUTPUT │ CACHED │ CONTEXT │ LAST SEEN │ LATEST REQUEST │
+├──────────┼─────────┼───────┼──────┼───────┼────────┼────────┼─────────┼───────────┼────────────────┤
+│ <session> │ project │ a     │    1 │   130 │      5 │    77% │     130 │ just now  │ a 200          │
+└──────────┴─────────┴───────┴──────┴───────┴────────┴────────┴─────────┴───────────┴────────────────┘
+
+CHECKS
+[PASS] reviewer: Claude starts with the profile configDir and almux as its base URL
+[PASS] reviewer: role instructions go to --append-system-prompt
+[PASS] reviewer: profile defaults and role settings merge into --settings
+[PASS] reviewer: the shared plugin and the mailbox plugin are loaded
+[PASS] reviewer: the prompt after -- reaches Claude
+[PASS] reviewer: a request with the session startup header goes through almux to the upstream
+[PASS] builder: excluded from the shared plugin
+[PASS] builder: gets its own instructions
+[PASS] inspector: the shipped role catalog adds its agent and its git push/merge denials
+[PASS] inspector: the per-launch copy of the role catalog is removed after Claude exits
+[PASS] inspector: role-inspector catalog plugin and the shared plugin are loaded
+[PASS] resume keeps the policy pinned at first launch
+[PASS] a fresh session picks up the edited profile
+[PASS] an unknown profile is refused
+[PASS] status shows the launch directory (project) for the launched session
+
+RESULT: PASS

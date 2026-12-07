@@ -1,0 +1,115 @@
+Role learning: scoped lesson, validated revision proposal, owner approval gate
+==============================================================================
+
+$ [reviewer] almux mailbox catalog_feedback '{"lesson":"Run the suite before approving.","evidence":"Review of PR 7 missed a failing test."}'
+{
+  "id": 1
+}
+$ [reviewer] almux mailbox catalog_inspect
+{
+  "role": "reviewer",
+  "active": 0,
+  "revision": 0,
+  "recentOutcomes": [
+    {
+      "id": 1,
+      "session": "<uuid-1>",
+      "source": "feedback",
+      "evidence": {
+        "lesson": "Run the suite before approving.",
+        "evidence": "Review of PR 7 missed a failing test."
+      },
+      "observed_revision": null,
+      "addressed_revision": null,
+      "created": <epoch>
+    }
+  ],
+  "pinned": null,
+  "files": [
+    ".claude-plugin/plugin.json"
+  ],
+  "lessons": [
+    {
+      "id": 1,
+      "session": "<uuid-1>",
+      "lesson": "Run the suite before approving.",
+      "evidence": "Review of PR 7 missed a failing test.",
+      "created": <epoch>
+    }
+  ]
+}
+$ [builder] almux mailbox catalog_inspect
+{
+  "role": "builder",
+  "active": 0,
+  "revision": 0,
+  "recentOutcomes": [],
+  "pinned": null,
+  "files": [
+    ".claude-plugin/plugin.json"
+  ],
+  "lessons": []
+}
+$ [reviewer] almux mailbox catalog_revise '{"base":0,"reason":"Add a review checklist","evidence":"lesson 1","changes":[{"path":"skills/checklist/SKILL.md","content":"---\nname: checklist\ndescription: Review checklist\n---\nRun the suite.\n"}]}'
+{
+  "role": "reviewer",
+  "proposal": 1,
+  "state": "pending",
+  "review": [
+    "skills/checklist/SKILL.md"
+  ],
+  "risky": [
+    "skills/checklist/SKILL.md"
+  ],
+  "next": "The owner must approve with: almux mailbox catalog-approve {\"role\":\"reviewer\",\"proposal\":1}"
+}
+$ [reviewer] almux mailbox catalog_revise '{"base":5,"reason":"x","evidence":"y","changes":[{"path":"a.md","content":"a"}]}'
+almux mailbox: Stale base revision
+mailbox exited with exit code: 1
+[exit 1]
+$ [owner] almux mailbox inbox
+[
+  {
+    "id": 1,
+    "profile": "proof",
+    "sender": "<uuid-1>",
+    "recipient": "owner",
+    "role": "reviewer",
+    "feature": "",
+    "kind": "question",
+    "body": "Approve role reviewer catalog proposal 1 (Add a review checklist), changing skills/checklist/SKILL.md (runs code or grants tools: skills/checklist/SKILL.md)? Run: almux mailbox catalog-approve {\"role\":\"reviewer\",\"proposal\":1} (add \"reject\":true to refuse).",
+    "created": <epoch>,
+    "answer": null,
+    "acknowledged": null,
+    "read_at": null,
+    "age_seconds": <n>
+  }
+]
+$ [reviewer] almux mailbox catalog-approve '{"role":"reviewer","proposal":1}'
+almux mailbox: Only the owner can approve catalog proposals, not a role session
+mailbox exited with exit code: 1
+[exit 1]
+$ [owner] almux mailbox catalog-approve '{"role":"reviewer","proposal":1}'
+almux mailbox: Approve catalog proposals from an interactive terminal
+mailbox exited with exit code: 1
+[exit 1]
+$ [reviewer] almux mailbox catalog_history
+[]
+$ [reviewer] almux mailbox catalog_rollback '{"base":0,"target":0,"reason":"undo"}'
+almux mailbox: Choose an earlier revision
+mailbox exited with exit code: 1
+[exit 1]
+NOT EXERCISED: approving a proposal and rolling it back, since approval asks for typed confirmation in an interactive terminal.
+
+CHECKS
+[PASS] the lesson is visible to the reviewer role
+[PASS] the lesson is scoped: the builder role does not see it
+[PASS] a revision is validated (stand-in claude plugin validate) and becomes a pending proposal
+[PASS] a revision against a stale base is refused
+[PASS] the owner inbox gets the approval question
+[PASS] a role session cannot approve its own proposal
+[PASS] approval without an interactive terminal is refused
+[PASS] nothing is active until the owner approves
+[PASS] rollback needs an earlier revision (none exists before an approval)
+
+RESULT: PASS
