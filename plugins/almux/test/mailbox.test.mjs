@@ -135,7 +135,7 @@ test('run registers the pane, passes mailbox flags to claude and releases the pa
 });
 test('run adds the alt hook when alt exists and leaves it out when disabled',{skip:!posix && 'stand-in binaries are shell scripts'},t=>{
   const home=fixture(t); const {log,env}=fakeBin(t,home);
-  writeFileSync(join(home,'bin','alt'),'#!/bin/sh\nexit 0\n'); chmodSync(join(home,'bin','alt'),0o755);
+  writeFileSync(join(home,'bin','alt'),'#!/bin/sh\necho "usage: alt hook <agent>"\n'); chmodSync(join(home,'bin','alt'),0o755);
   const session='2e8fad5b-d9cb-469f-a165-70867728950e';
   assert.equal(raw(home,['run','--resume',session,'--','-p','hi'],env).status,0);
   let line=readFileSync(log,'utf8').split('\n').find(l=>l.startsWith('claude'));
