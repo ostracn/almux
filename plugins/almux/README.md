@@ -60,7 +60,7 @@ Fresh sessions receive the active revision. Resuming a session preserves its rol
 
 ## Inspector role
 
-Inspector is the first shipped role. Its plugin lives in `roles/inspector` (name `role-inspector`, versioned in its plugin.json) and is that role's revision 0 in every profile; an owner-approved revision from `catalog_revise` builds on it as for any role. Resumed sessions load the current shipped files for revision 0.
+Inspector is the owner's own role, not part of this repo. Its plugin lives in the owner's almux home at `$ALMUX_HOME/roles/inspector` (default `~/.almux/roles/inspector`; name `role-inspector`, versioned in its plugin.json) and is that role's revision 0 in every profile; an owner-approved revision from `catalog_revise` builds on it as for any role. Resumed sessions load the current shipped files for revision 0.
 
 ```powershell
 almux run work inspector -- "INSPECT OWNER/REPO#12 BASE_SHA HEAD_SHA
