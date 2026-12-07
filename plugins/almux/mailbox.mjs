@@ -293,6 +293,12 @@ try {
     }
   } else if(command==='run' || managed)await run();
   else if(command==='mcp')await mcp();
+  else if(command==='adopt'||command==='unadopt'||command==='verify'||command==='plugins'||command==='assign'){
+    if(env.ALMUX_ROLE)throw new Error('Only the owner can manage plugins, not a role session');
+    const m=await import('./adopt.mjs');
+    const out=command==='adopt'?m.adopt(home,args[0],args[1]):command==='unadopt'?m.unadopt(home,args[0]):command==='verify'?m.verify(home,args[0]):command==='plugins'?m.listAdopted(home):m.assign(home,args[0],args[1],args[2],args[3]==='--remove');
+    console.log(typeof out==='string'?out:JSON.stringify(out,null,2));
+  }
   else if(command==='role'){
     if(env.ALMUX_ROLE)throw new Error('Only the owner can manage roles, not a role session');
     const {roleCli}=await import('./rolecli.mjs');
