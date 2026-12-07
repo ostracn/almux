@@ -249,3 +249,61 @@ test('the inspector policy blocks gh pr update-branch, which merges the base int
   assert.equal(blocked('gh pr update-branch 28'),true);
   assert.equal(blocked('gh pr update-branch 28 --rebase'),true);
 });
+
+test('the inspector policy sees git config and external diff commands given through the environment',t=>{
+  const blocked=inspectorBlocks(t);
+  for(const command of ["GIT_EXTERNAL_DIFF='git push origin HEAD #' git diff HEAD~1",
+    "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=diff.external GIT_CONFIG_VALUE_0='git push origin HEAD #' git diff HEAD~1",
+    "env GIT_EXTERNAL_DIFF='git push origin HEAD #' git diff HEAD~1","export GIT_EXTERNAL_DIFF='git push origin HEAD #'; git diff HEAD~1"])
+    assert.equal(blocked(command),true,command);
+});
+
+test('the inspector policy refuses git grep with a pager command',t=>{
+  const blocked=inspectorBlocks(t);
+  for(const command of ["git grep -O'git push origin HEAD #' -e a","git grep --open-files-in-pager='git push origin HEAD #' -e a"])
+    assert.equal(blocked(command),true,command);
+  assert.equal(blocked('git grep -n needle'),false);
+});
+
+test('the inspector policy skips the value of git --attr-source before the subcommand',t=>{
+  const blocked=inspectorBlocks(t);
+  assert.equal(blocked('git --attr-source status push origin HEAD'),true);
+});
+
+test('the inspector policy refuses a program name the shell builds by expansion',t=>{
+  const blocked=inspectorBlocks(t);
+  for(const command of ['{git,push,origin,HEAD}','gi\t push origin HEAD',"$'git' push origin HEAD",'G=git; $G push origin HEAD','G=git; "$G" push origin HEAD'])
+    assert.equal(blocked(command),true,command);
+});
+
+test('the inspector policy reads gh verbs after a flag it does not know',t=>{
+  const blocked=inspectorBlocks(t);
+  for(const command of ['gh pr -b view merge 28 --squash','gh pr --body view merge 28 --squash'])
+    assert.equal(blocked(command),true,command);
+  assert.equal(blocked('gh pr checks 28 -R ostracn/almux'),false);
+});
+
+test('the inspector policy finds the program after env -S and timeout options with values',t=>{
+  const blocked=inspectorBlocks(t);
+  for(const command of ["env -S 'git push origin HEAD'","env --split-string='git push origin HEAD'",
+    'timeout -s KILL 10 git push origin HEAD','timeout -k 1 10 git push origin HEAD'])
+    assert.equal(blocked(command),true,command);
+});
+
+test('the inspector policy refuses read-only git commands that write a file with --output',t=>{
+  const blocked=inspectorBlocks(t);
+  for(const command of ["git log -1 --format='#!/bin/sh%ngit push origin HEAD' --output=.git/hooks/post-commit",'git diff --output=x.patch HEAD~1'])
+    assert.equal(blocked(command),true,command);
+});
+
+test('the inspector policy lets the agent add and remove the scratch BASE worktree its prompt asks for',t=>{
+  const blocked=inspectorBlocks(t);
+  for(const command of ['git worktree add ../base-wt cdf5567','git -C C:/wt worktree add C:/wt-base cdf5567','git worktree remove ../base-wt'])
+    assert.equal(blocked(command),false,command);
+});
+
+test('the inspector policy allows git branch --contains with its commit',t=>{
+  const blocked=inspectorBlocks(t);
+  for(const command of ['git branch --contains 7a7725d','git branch -r --contains 7a7725d'])
+    assert.equal(blocked(command),false,command);
+});
