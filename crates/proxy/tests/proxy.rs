@@ -1195,3 +1195,36 @@ async fn meter_feedback_survives_retry_and_partial_stream() {
     assert!(latest.retry);
     assert!(!latest.complete);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn earlier_turns_reach_upstream_unchanged_after_meter_feedback() {
+    let rig = Rig::new(|_| {
+        Reply::whole(
+            200,
+            &[("content-type", "application/json")],
+            br#"{"usage":{"input_tokens":3,"output_tokens":4,"cache_read_input_tokens":8,"cache_creation_input_tokens":2}}"#,
+        )
+    })
+    .await;
+    let turns: [&[u8]; 3] = [
+        br#"{"messages":[{"role":"user","content":"u1"}]}"#,
+        br#"{"messages":[{"role":"user","content":"u1"},{"role":"assistant","content":"a1"},{"role":"user","content":"u2"}]}"#,
+        br#"{"messages":[{"role":"user","content":"u1"},{"role":"assistant","content":"a1"},{"role":"user","content":"u2"},{"role":"assistant","content":"a2"},{"role":"user","content":"u3"}]}"#,
+    ];
+    for body in turns {
+        rig.post(body).send().await.unwrap().bytes().await.unwrap();
+    }
+    let sent: Vec<serde_json::Value> = rig
+        .seen()
+        .iter()
+        .map(|s| serde_json::from_slice(&s.body).unwrap())
+        .collect();
+    assert_eq!(sent.len(), 3);
+    let second = sent[1]["messages"].as_array().unwrap();
+    let third = sent[2]["messages"].as_array().unwrap();
+    assert_eq!(
+        &third[..second.len()],
+        &second[..],
+        "turn 3 must resend turn 2's messages exactly as turn 2 sent them upstream"
+    );
+}
