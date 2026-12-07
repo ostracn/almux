@@ -469,6 +469,40 @@ async function adoptProof() {
   return snap.write();
 }
 
+async function adminProof() {
+  const snap = new Snapshot('13', 'mcp-admin', 'almux admin-mcp: owner-only MCP server');
+  const home = join(TMP, 'admin');
+  mkdirSync(home, { recursive: true });
+  const env = baseEnv(home);
+  const child = spawn(BIN, ['admin-mcp'], { env, stdio: ['pipe', 'pipe', 'pipe'] });
+  const waiting = new Map();
+  let buf = '';
+  child.stdout.on('data', d => { buf += d; let i; while ((i = buf.indexOf('\n')) >= 0) { const m = JSON.parse(buf.slice(0, i)); buf = buf.slice(i + 1); waiting.get(m.id)?.(m); } });
+  let n = 0;
+  const call = (method, params) => new Promise(done => { const id = ++n; waiting.set(id, done); child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n'); });
+  const show = (label, m) => snap.cmd(label, JSON.stringify(m.result ?? m.error, null, 2).split(home).join('<home>').split(home.replace(/\\/g, '\\\\')).join('<home>'));
+  try {
+    const list = await call('tools/list');
+    snap.cmd('tools/list', list.result.tools.map(t => t.name).join('\n'));
+    const made = await call('tools/call', { name: 'role_new', arguments: { role: 'reviewer', description: 'Reviews diffs' } });
+    show('tools/call role_new reviewer', made);
+    const roles = await call('tools/call', { name: 'role_list', arguments: {} });
+    show('tools/call role_list', roles);
+    const bad = await call('tools/call', { name: 'role_new', arguments: { role: 'Bad_Name' } });
+    show('tools/call role_new Bad_Name', bad);
+    snap.check('lists the admin tools', list.result.tools.length >= 8);
+    snap.check('role_new creates the role', /Created/.test(made.result.content[0].text));
+    snap.check('role_list shows it', roles.result.content[0].text === 'reviewer');
+    snap.check('a bad name is an error result', bad.result.isError === true);
+  } finally { child.kill(); }
+  const inRole = almux({ ...env, ALMUX_ROLE: 'reviewer' }, ['admin-mcp']);
+  snap.cmd('ALMUX_ROLE=reviewer almux admin-mcp', (inRole.stdout + inRole.stderr).split('\n').filter(l => /almux mailbox:/.test(l)).join('\n'));
+  snap.check('a role session cannot start it', inRole.exit !== 0);
+  const launch = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'plugins', 'almux', 'mailbox.mjs'), 'utf8');
+  snap.check('the launcher never registers it (no admin-mcp in a launch)', !/mcpServers[^\n]*admin/.test(launch));
+  return snap.write();
+}
+
 async function setup() {
   const snap = new Snapshot('05', 'setup', 'almux setup show / get / set / unset');
   const home = join(TMP, 'setup');
@@ -783,7 +817,6 @@ async function learning() {
 }
 
 const NOT_BUILT = [
-  ['13', 'mcp-admin', 'Phase 5: no MCP admin commands. MCP servers come only from the launcher (almux-mailbox, and almnc when memory is on).'],
   ['14', 'memory-identity', 'Phase 6: no shared memory identity across panes. Memory only attaches almnc per launch (memory, memoryHome), and a child pane gets its own session with nothing linking it to the parent memory.']
 ];
 
@@ -816,6 +849,7 @@ async function main() {
   await record('08', 'panes', 'phase 3, 7', panes);
   await record('09', 'compaction-hints', 'phase 3', compaction);
   await record('11', 'adopt-plugin', 'phase 5', adoptProof);
+  await record('13', 'mcp-admin', 'phase 5', adminProof);
   await record('12', 'role-cli', 'phase 5', roleCliProof);
   await record('10', 'learning', 'phase 8 (partial)', learning);
   await slow;
