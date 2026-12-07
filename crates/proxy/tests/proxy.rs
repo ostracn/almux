@@ -1228,3 +1228,94 @@ async fn earlier_turns_reach_upstream_unchanged_after_meter_feedback() {
         "turn 3 must resend turn 2's messages exactly as turn 2 sent them upstream"
     );
 }
+
+async fn post_and_wait_recorded(rig: &Rig, body: &[u8], recorded: u64) -> serde_json::Value {
+    rig.post(body).send().await.unwrap().bytes().await.unwrap();
+    for _ in 0..50 {
+        let report = rig.status().await;
+        if report
+            .sessions
+            .first()
+            .is_some_and(|s| s.requests >= recorded)
+        {
+            let seen = rig.seen();
+            return serde_json::from_slice(&seen.last().unwrap().body).unwrap();
+        }
+        sleep(Duration::from_millis(50)).await;
+    }
+    panic!("call {recorded} was not recorded");
+}
+
+fn usage_reply() -> Reply {
+    Reply::whole(
+        200,
+        &[("content-type", "application/json")],
+        br#"{"usage":{"input_tokens":3,"output_tokens":4,"cache_read_input_tokens":8,"cache_creation_input_tokens":2}}"#,
+    )
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_second_history_in_the_same_session_does_not_strip_the_first_historys_note() {
+    let rig = Rig::new(|_| usage_reply()).await;
+    post_and_wait_recorded(
+        &rig,
+        br#"{"messages":[{"role":"user","content":"warm"}]}"#,
+        1,
+    )
+    .await;
+    let main1 = post_and_wait_recorded(
+        &rig,
+        br#"{"messages":[{"role":"user","content":[{"type":"text","text":"main"}]}]}"#,
+        2,
+    )
+    .await;
+    assert_eq!(main1["messages"][0]["content"].as_array().unwrap().len(), 2);
+    post_and_wait_recorded(
+        &rig,
+        br#"{"messages":[{"role":"user","content":[{"type":"text","text":"side"}]}]}"#,
+        3,
+    )
+    .await;
+    let main2 = post_and_wait_recorded(
+        &rig,
+        br#"{"messages":[{"role":"user","content":[{"type":"text","text":"main"}]},{"role":"assistant","content":"a1"},{"role":"user","content":[{"type":"text","text":"u2"}]}]}"#,
+        4,
+    )
+    .await;
+    assert_eq!(
+        main2["messages"][0], main1["messages"][0],
+        "the main history's first turn must reach upstream as it did before the side request"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_note_survives_cache_control_leaving_a_block_where_it_was_the_first_key() {
+    let rig = Rig::new(|_| usage_reply()).await;
+    post_and_wait_recorded(
+        &rig,
+        br#"{"messages":[{"role":"user","content":"warm"}]}"#,
+        1,
+    )
+    .await;
+    let turn1 = post_and_wait_recorded(
+        &rig,
+        br#"{"messages":[{"role":"user","content":[{"cache_control":{"type":"ephemeral"},"type":"text","text":"main"}]}]}"#,
+        2,
+    )
+    .await;
+    let note = turn1["messages"][0]["content"][1].clone();
+    assert_eq!(note["type"], "text");
+    let turn2 = post_and_wait_recorded(
+        &rig,
+        br#"{"messages":[{"role":"user","content":[{"type":"text","text":"main"}]},{"role":"assistant","content":"a1"},{"role":"user","content":[{"cache_control":{"type":"ephemeral"},"type":"text","text":"u2"}]}]}"#,
+        3,
+    )
+    .await;
+    let first = turn2["messages"][0]["content"].as_array().unwrap();
+    assert_eq!(
+        first.len(),
+        2,
+        "the stored note must be re-attached once cache_control moves away"
+    );
+    assert_eq!(first[1], note);
+}
