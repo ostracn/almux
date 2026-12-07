@@ -8,6 +8,7 @@ import { ensureService } from './service.mjs';
 import { configureStartup, pinStartup, prepareSettings } from './startup.mjs';
 import { randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
+import { recordIdentity } from './identity.mjs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -166,6 +167,7 @@ async function run(job) {
   ).get(ctx.profile,session);
   if(!delegated && pane) registerParent(db,{...ctx,session},resolve(env.CLAUDE_CONFIG_DIR || join(homedir(),'.claude')),live,env);
   else db.prepare('DELETE FROM pane_orchestrators WHERE profile=? AND session=?').run(ctx.profile,session);
+  const identity=recordIdentity(db,{profile:ctx.profile,session,role:ctx.role,env,project:process.cwd(),configHome:resolve(env.CLAUDE_CONFIG_DIR || join(homedir(),'.claude'))});
   const catalog=role.launch(session);
   const flags=[resume?'--resume':'--session-id',session,'--plugin-dir',dirname(script)];
   try {
@@ -185,7 +187,8 @@ async function run(job) {
     if(Object.keys(settings).length)flags.push('--settings',JSON.stringify(settings));
     if(job) words.push('--',job.prompt);
     console.error('almux mailbox session '+session);
-    const launchEnv={...env,ALMUX_SESSION_ID:session,ALMUX_MAILBOX_LIVE:live?'1':'0'};
+    const launchEnv={...env,ALMUX_SESSION_ID:session,ALMUX_MAILBOX_LIVE:live?'1':'0',
+      ALMUX_LEAD_SESSION:identity.lead,ALMUX_ATTEMPT:String(identity.attempt),...(identity.feature?{ALMUX_FEATURE:identity.feature}:{})};
     let exe=env.ALMUX_CLAUDE || 'claude';
     let argv=[...flags,...words];
     if(policy?.nativeHttps || policy?.codeMode) {

@@ -499,6 +499,18 @@ impl Store {
             .flatten()
     }
 
+    pub fn session_identity(&self, id: &str) -> Option<String> {
+        self.conn
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT identity FROM session_identities WHERE session=?1",
+                [id],
+                |r| r.get(0),
+            )
+            .ok()
+    }
+
     pub fn sessions(&self) -> Result<Vec<SessionRow>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(

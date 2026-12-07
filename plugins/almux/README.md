@@ -48,6 +48,10 @@ Focus uses the pane ID from `TMUX_PANE` or `PSMUX_PANE` and a session marker on 
 
 For scripting, `almux mailbox inbox`, `statusline`, and `pending` run directly. Tools that take arguments accept one JSON object as a single argument, for example `almux mailbox reply '{"id":1,"answer":"Use the work profile."}'`. Set `ALMUX_SESSION_ID` for operations as a particular session. The MCP server and CLI share the same operations.
 
+## Memory identity
+
+Each `almux mailbox run` records the session's identity in `almux.db`: role, session, parent, lead session, feature, attempt, profile, project directory and Claude config home. A lead takes `ALMUX_FEATURE` and `ALMUX_ATTEMPT` (default 1) from its environment and is its own lead. A delegated pane takes the lead, feature and attempt of its parent. To link a separately launched Builder or Inspector pane, set `ALMUX_LEAD_SESSION` to the lead's session ID; Claude sessions started by almux already have it, with `ALMUX_FEATURE` and `ALMUX_ATTEMPT`. The proxy sends this as an `identity` object in each almnc worker rewrite request, and `almux status --json` shows it per session.
+
 ## Delegate during a conversation
 
 Start `almux serve` and launch your primary Claude session with `almux mailbox run` inside tmux or psmux. Give Claude the task. When it identifies independent work, Claude can select the child role, write its prompt, and call `open_pane` itself. The primary session retains its own catalog role. Delegated children, including resumed children, do not gain the delegation tool. The explicit `/almux:delegate` command remains available.
