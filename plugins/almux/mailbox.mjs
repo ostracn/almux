@@ -293,6 +293,11 @@ try {
     }
   } else if(command==='run' || managed)await run();
   else if(command==='mcp')await mcp();
+  else if(command==='role'){
+    if(env.ALMUX_ROLE)throw new Error('Only the owner can manage roles, not a role session');
+    const {roleCli}=await import('./rolecli.mjs');
+    console.log(roleCli(home,args));
+  }
   else if(command==='catalog-approve'){
     if(env.ALMUX_ROLE)throw new Error('Only the owner can approve catalog proposals, not a role session');
     const input=JSON.parse(args[0]||'{}');
