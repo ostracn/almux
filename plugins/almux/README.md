@@ -2,6 +2,10 @@
 
 Build the branch's almux binary and put it on PATH. Use Node 22.13 or newer with built-in SQLite and the native Claude Code CLI. A source build finds the plugin in this checkout. If you move the binary to another machine, copy this plugin directory alongside it and set ALMUX_MAILBOX_DIR to its absolute path.
 
+## Admin MCP server
+
+`almux admin-mcp` is an owner-only MCP server over stdio with tools to list, show and create roles and to adopt, verify, unadopt and assign plugins. Almux never adds it to a launch, so role sessions do not see it; register it yourself with `claude mcp add almux-admin -- almux admin-mcp`. It refuses to start when `ALMUX_ROLE` is set.
+
 ## Roles
 
 Owner commands, refused inside a role session: `almux role list`, `almux role show <role>`, and `almux role new <role> [--description text] [--prompt text]`. A role is a plugin under `$ALMUX_HOME/roles/<role>` (default `~/.almux/roles/<role>`) with an agent file and a `startup.json`; it is revision 0 of that role's catalog.

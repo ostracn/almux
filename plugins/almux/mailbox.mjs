@@ -299,6 +299,10 @@ try {
     const out=command==='adopt'?m.adopt(home,args[0],args[1]):command==='unadopt'?m.unadopt(home,args[0]):command==='verify'?m.verify(home,args[0]):command==='plugins'?m.listAdopted(home):m.assign(home,args[0],args[1],args[2],args[3]==='--remove');
     console.log(typeof out==='string'?out:JSON.stringify(out,null,2));
   }
+  else if(command==='admin-mcp'){
+    const {adminMcp}=await import('./adminmcp.mjs');
+    await adminMcp(home,env);
+  }
   else if(command==='role'){
     if(env.ALMUX_ROLE)throw new Error('Only the owner can manage roles, not a role session');
     const {roleCli}=await import('./rolecli.mjs');
