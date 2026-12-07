@@ -178,3 +178,64 @@ test('the shipped inspector denials add to the owner profile denials instead of 
   const deny=pinStartup(db,home,'work','inspector','s1',catalog.startup('s1')).settings.permissions.deny;
   for(const rule of ['Bash(rm:*)','Bash(git push:*)'])assert.ok(deny.includes(rule),rule);
 });
+
+function inspectorBlocks(t) {
+  const {db}=fixture(t);
+  const catalog=roleCatalog(db,{profile:'work',role:'inspector',session:'s1'},()=>{});
+  const launch=catalog.launch('s1');
+  t.after(()=>discard(launch.root));
+  const rules=catalog.startup('s1').settings.permissions.deny.map(bashRule).filter(Boolean);
+  const file=join(launch.root,'hooks/hooks.json');
+  const hooks=existsSync(file)?(JSON.parse(readFileSync(file,'utf8')).hooks?.PreToolUse ?? [])
+    .filter(h=>!h.matcher || h.matcher==='*' || new RegExp('^(?:'+h.matcher+')$').test('Bash')).flatMap(h=>h.hooks ?? []):[];
+  const hookDenies=command=>hooks.some(h=>{
+    const r=spawnSync(h.command.replaceAll('${CLAUDE_PLUGIN_ROOT}',launch.root),{shell:true,encoding:'utf8',
+      input:JSON.stringify({hook_event_name:'PreToolUse',tool_name:'Bash',tool_input:{command}}),env:{...process.env,CLAUDE_PLUGIN_ROOT:launch.root}});
+    if(r.status===2)return true;
+    try{const out=JSON.parse(r.stdout);return out.hookSpecificOutput?.permissionDecision==='deny' || out.decision==='block';}catch{return false;}
+  });
+  return command=>rules.some(rule=>rule.test(command)) || hookDenies(command);
+}
+
+test('the inspector policy sees a shell -c flag combined with other flags',t=>{
+  const blocked=inspectorBlocks(t);
+  for(const command of ['bash -lc "git push origin HEAD"','bash -ec "git push origin HEAD"','sh -xc "git push origin HEAD"'])
+    assert.equal(blocked(command),true,command);
+});
+
+test('the inspector policy sees a command a shell reads from a pipe, a here-string or eval',t=>{
+  const blocked=inspectorBlocks(t);
+  for(const command of ['echo "git push origin HEAD" | bash','bash <<< "git push origin HEAD"','eval "git push origin HEAD"'])
+    assert.equal(blocked(command),true,command);
+});
+
+test('the inspector policy sees a git alias defined with -c',t=>{
+  const blocked=inspectorBlocks(t);
+  assert.equal(blocked('git -c alias.p=push p origin HEAD'),true);
+  assert.equal(blocked('git -c core.pager=cat log --oneline'),false);
+});
+
+test('the inspector policy refuses a git subcommand it cannot read',t=>{
+  const blocked=inspectorBlocks(t);
+  for(const command of ['git $(echo push) origin HEAD','git `echo push` origin HEAD','echo push | xargs -I{} git {} origin HEAD'])
+    assert.equal(blocked(command),true,command);
+});
+
+test('the inspector policy blocks the git commands that push or merge under other names',t=>{
+  const blocked=inspectorBlocks(t);
+  for(const command of ['git send-pack ../remote.git HEAD:refs/heads/x','git pull origin main','git pull --rebase origin main'])
+    assert.equal(blocked(command),true,command);
+});
+
+test('the inspector policy sees gh pr merge with a repo flag before the verb',t=>{
+  const blocked=inspectorBlocks(t);
+  for(const command of ['gh pr -R owner/repo merge 28','gh pr --repo owner/repo merge 28','gh issue -R owner/repo comment 1 --body x'])
+    assert.equal(blocked(command),true,command);
+  assert.equal(blocked('gh pr -R owner/repo checks 28'),false);
+});
+
+test('the inspector policy blocks gh pr update-branch, which merges the base into the PR on GitHub',t=>{
+  const blocked=inspectorBlocks(t);
+  assert.equal(blocked('gh pr update-branch 28'),true);
+  assert.equal(blocked('gh pr update-branch 28 --rebase'),true);
+});
