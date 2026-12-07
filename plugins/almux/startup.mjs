@@ -10,12 +10,14 @@ function object(value, label) {
   return value;
 }
 
-function merge(base, override) {
+function merge(base, override, path='') {
   const result = {...base};
   for (const [name,value] of Object.entries(override)) {
     if (['__proto__','prototype','constructor'].includes(name)) throw new Error('Invalid startup key');
     result[name] = value && typeof value === 'object' && !Array.isArray(value)
-      ? merge(result[name] || {}, value) : value;
+      ? merge(result[name] || {}, value, path+'.'+name)
+      : (path+'.'+name).endsWith('.permissions.deny') && Array.isArray(value) && Array.isArray(result[name])
+        ? [...new Set([...result[name],...value])] : value;
   }
   return result;
 }

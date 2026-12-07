@@ -1,3 +1,4 @@
+import { posix } from 'node:path';
 import { observe } from './outcomes.mjs';
 import { finishWorker } from './workers.mjs';
 
@@ -29,11 +30,13 @@ export function checkVerdict(input) {
     if(!Number.isSafeInteger(f.line)||f.line<1)throw new Error('Invalid finding line');
     if(!['new','existing'].includes(f.origin))throw new Error('Invalid finding origin');
     for(const key of ['path','content','command'])text(f.test?.[key],'finding test '+key);
+    if(/^(?:[A-Za-z]:)?[\\/]/.test(f.test.path)||posix.normalize(f.test.path.replaceAll('\\','/')).split('/').includes('..'))
+      throw new Error('A finding test path must stay inside the repository');
   });
   list(suite,'suite',c=>text(c,'suite command'));
   list(sources,'sources',c=>text(c,'source'));
   if(!list(runs,'runs',r=>{
-    text(r?.command,'run command');text(r.output,'run output');
+    text(r?.command,'run command');if(typeof r.output!=='string')throw new Error('Invalid run output');
     if(!Number.isSafeInteger(r.exit))throw new Error('Invalid run exit');
   }).length)throw new Error('A verdict needs the runs behind it');
   if(verdict==='PASS'&&(findings.length||!sources.length))throw new Error('A PASS has no findings and at least one source');
