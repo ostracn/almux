@@ -124,3 +124,57 @@ test('only an Inspector session is offered record_verdict through the MCP entry 
   const denied=mcp(home,'reviewer',[{method:'tools/call',params:{name:'record_verdict',arguments:pass}}]);
   assert.equal(denied[2].result.isError,true);
 });
+
+import { writeFileSync } from 'node:fs';
+import { pinStartup } from '../startup.mjs';
+
+function bashRule(rule) {
+  const m=/^Bash\((.*)\)$/.exec(rule);
+  if(!m)return null;
+  const prefix=m[1].endsWith(':*');
+  const body=(prefix?m[1].slice(0,-2):m[1]).split('*').map(s=>s.replace(/[^\w\s]/g,'\\$&')).join('.*');
+  return new RegExp('^'+body+(prefix?'(?: .*)?':'')+'$','s');
+}
+test('the inspector policy blocks push, merge, reset and comment however the command is spelled',t=>{
+  const {db}=fixture(t);
+  const catalog=roleCatalog(db,{profile:'work',role:'inspector',session:'s1'},()=>{});
+  const launch=catalog.launch('s1');
+  t.after(()=>discard(launch.root));
+  const rules=catalog.startup('s1').settings.permissions.deny.map(bashRule).filter(Boolean);
+  const file=join(launch.root,'hooks/hooks.json');
+  const hooks=existsSync(file)?(JSON.parse(readFileSync(file,'utf8')).hooks?.PreToolUse ?? [])
+    .filter(h=>!h.matcher || h.matcher==='*' || new RegExp('^(?:'+h.matcher+')$').test('Bash')).flatMap(h=>h.hooks ?? []):[];
+  const hookDenies=command=>hooks.some(h=>{
+    const r=spawnSync(h.command.replaceAll('${CLAUDE_PLUGIN_ROOT}',launch.root),{shell:true,encoding:'utf8',
+      input:JSON.stringify({hook_event_name:'PreToolUse',tool_name:'Bash',tool_input:{command}}),env:{...process.env,CLAUDE_PLUGIN_ROOT:launch.root}});
+    if(r.status===2)return true;
+    try{const out=JSON.parse(r.stdout);return out.hookSpecificOutput?.permissionDecision==='deny' || out.decision==='block';}catch{return false;}
+  });
+  const blocked=command=>rules.some(rule=>rule.test(command)) || hookDenies(command);
+  for(const command of ['git -C C:/wt push origin HEAD','git -c core.askPass=x push origin HEAD','rtk git push origin HEAD','gh issue comment 1 --body x'])
+    assert.equal(blocked(command),true,command);
+  for(const command of ['git -C C:/wt diff a..b','git -C C:/wt log --oneline','git -C C:/wt add t.test.mjs',
+    'git -C C:/wt commit -m "test(inspector): add regression tests"','gh pr checks 1','gh run view 2'])
+    assert.equal(blocked(command),false,command);
+});
+
+test('a run whose command printed nothing is still a valid run',t=>{
+  const {db}=fixture(t);
+  const quiet={...pass,runs:[{command:'cargo fmt --all --check',exit:0,output:''}]};
+  assert.equal(recordVerdict(db,{profile:'work',session:'s1',role:'inspector'},quiet,()=>{}).verdict,'PASS');
+});
+
+test('a finding test path must stay inside the repository, as almnc requires',t=>{
+  const {db}=fixture(t);
+  ['/tmp/t.test.mjs','C:/t.test.mjs','../t.test.mjs','test/../../t.test.mjs'].forEach((path,i)=>
+    assert.throws(()=>recordVerdict(db,{profile:'work',session:'s'+i,role:'inspector'},
+      {...fail,findings:[{...finding,test:{...finding.test,path}}]},()=>{}),path));
+});
+
+test('the shipped inspector denials add to the owner profile denials instead of replacing them',t=>{
+  const {db,home}=fixture(t);
+  writeFileSync(join(home,'profiles.json'),JSON.stringify({work:{configDir:home,defaults:{settings:{permissions:{deny:['Bash(rm:*)']}}}}}));
+  const catalog=roleCatalog(db,{profile:'work',role:'inspector',session:'s1'},()=>{});
+  const deny=pinStartup(db,home,'work','inspector','s1',catalog.startup('s1')).settings.permissions.deny;
+  for(const rule of ['Bash(rm:*)','Bash(git push:*)'])assert.ok(deny.includes(rule),rule);
+});
