@@ -17,7 +17,7 @@ if (command === 'set-option') {
   const pane = '%' + state.next++;
   state.splits++;
   const argv = args.slice(args.indexOf('--') + 1);
-  if (state.splits === 1) {
+  if (state.splits === 1 || process.env.PROOF_MUX_LAUNCH_ALL) {
     state.panes[pane] = '';
     const child = spawn(argv[0], argv.slice(1), { cwd: flag('-c'), detached: true, stdio: 'ignore', windowsHide: true,
       env: { ...process.env, PSMUX_PANE: pane, TMUX_PANE: '' } });

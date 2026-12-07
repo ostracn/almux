@@ -23,7 +23,7 @@ jobs:
         with:
           node-version: '22.19.0'
       - run: npm install -g @anthropic-ai/claude-code
-      - run: node --test plugins/almux/test/mailbox.test.mjs plugins/almux/test/panes.test.mjs plugins/almux/test/catalog.test.mjs plugins/almux/test/workers.test.mjs plugins/almux/test/outcomes.test.mjs plugins/almux/test/startup.test.mjs plugins/almux/test/rolecli.test.mjs plugins/almux/test/adminmcp.test.mjs plugins/almux/test/adopt.test.mjs plugins/almux/test/identity.test.mjs
+      - run: node --test plugins/almux/test/mailbox.test.mjs plugins/almux/test/panes.test.mjs plugins/almux/test/catalog.test.mjs plugins/almux/test/workers.test.mjs plugins/almux/test/outcomes.test.mjs plugins/almux/test/startup.test.mjs plugins/almux/test/rolecli.test.mjs plugins/almux/test/adminmcp.test.mjs plugins/almux/test/adopt.test.mjs plugins/almux/test/identity.test.mjs plugins/almux/test/panelimits.test.mjs
       - run: python -B -m unittest discover -s test -p 'test_startup*.py'
         working-directory: plugins/almux
       - run: cargo fmt --all --check

@@ -54,11 +54,25 @@ Each `almux mailbox run` records the session's identity in `almux.db`: role, ses
 
 ## Delegate during a conversation
 
-Start `almux serve` and launch your primary Claude session with `almux mailbox run` inside tmux or psmux. Give Claude the task. When it identifies independent work, Claude can select the child role, write its prompt, and call `open_pane` itself. The primary session retains its own catalog role. Delegated children, including resumed children, do not gain the delegation tool. The explicit `/almux:delegate` command remains available.
+Start `almux serve` and launch your primary Claude session with `almux mailbox run` inside tmux or psmux. Give Claude the task. When it identifies independent work, Claude can select the child role, write its prompt, and call `open_pane` itself. The primary session retains its own catalog role. Delegated children, including resumed children, do not gain the delegation tool unless their role is `orchestrator` (see the limits below). The explicit `/almux:delegate` command remains available.
 
 The orchestrator calls the MCP tool `open_pane` with a stable task name and a complete initial prompt. The proxy authenticates the local request to `POST /api/panes`, verifies the registered parent pane through the mailbox helper, and splits it in the background. Use a mux version supporting `split-window -d -P -F` and direct command argv after `--`. The split launches an interactive Claude child in the parent's launch directory, with the same config profile, its own session ID, and a generic role. The initial prompt is passed as one Claude argument and consumed from SQLite once. The child has the parent session ID for mailbox updates. Inside a Git repository each child gets its own branch `pane/<task>` and worktree at `<repo>-wt/pane-<task>`, a folder beside the main checkout named after the branch with each `/` replaced by `-`; the worktree is kept after the child exits so its work can be reviewed and merged. If the worktree cannot be created (for example the branch already exists), the task is marked failed and no pane opens. Outside a repository the child shares the parent's directory.
 
-Up to four active children can be delegated per orchestrator. Repeating a task name and identical prompt returns the recorded child instead of splitting again. A changed prompt needs a new task name. A launch-unknown result means the mux outcome could not be confirmed: inspect the panes before requesting another task. Abruptly killing the launcher can leave its last recorded state. Ordinary inference responses and upstream login retries do not initiate splits.
+Limits come from the session's profile entry in `ALMUX_HOME/profiles.json` (the file that already holds roles and startup settings); a profile without an entry gets the defaults:
+
+```json
+{"work": {"panes": {"max_concurrent": 4, "max_depth": 2, "stagger_seconds": 60},
+          "roles": {"orchestrator": {"children": ["builder", "reviewer"]}}}}
+```
+
+- `panes.max_concurrent` (default 4): active children per orchestrator.
+- `panes.max_depth` (default 2): how deep the pane tree may go. A top-level session's children are depth 1; an `orchestrator` child may open grandchildren at depth 2.
+- `roles.<role>.children`: the child roles that role may open. Without the key, `orchestrator` and top-level sessions may open any role and delegated children of other roles may open none.
+- `panes.stagger_seconds` (default 60, 0 turns it off): a new child waits before starting Claude until the previously opened child has produced cache usage (a recorded call with cache read or write tokens), has ended, or this many seconds pass, so the children share a warm prompt cache.
+
+`open_pane` refuses a call that breaks a limit with an error naming the limit, and spawns nothing. Refusals and stagger waits are recorded in the `pane_limit_events` table of `almux.db`.
+
+Repeating a task name and identical prompt returns the recorded child instead of splitting again. A changed prompt needs a new task name. A launch-unknown result means the mux outcome could not be confirmed: inspect the panes before requesting another task. Abruptly killing the launcher can leave its last recorded state. Ordinary inference responses and upstream login retries do not initiate splits.
 
 ## Evolving roles
 

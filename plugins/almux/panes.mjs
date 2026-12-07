@@ -1,9 +1,11 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { initWorkers, reconcileWorkers, workers } from './workers.mjs';
+import { readFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { roleName } from './catalog.mjs';
 import { text } from './store.mjs';
+import { identityOf } from './identity.mjs';
 
 export function initPanes(db) {
   db.exec(`CREATE TABLE IF NOT EXISTS pane_orchestrators (
@@ -14,6 +16,10 @@ export function initPanes(db) {
   CREATE TABLE IF NOT EXISTS pane_tasks (
     child TEXT PRIMARY KEY, profile TEXT NOT NULL, parent TEXT NOT NULL, task TEXT NOT NULL,
     prompt TEXT, prompt_hash TEXT NOT NULL, context TEXT NOT NULL, pane TEXT, state TEXT NOT NULL, error TEXT, UNIQUE(profile,parent,task)
+  );
+  CREATE TABLE IF NOT EXISTS pane_limit_events (
+    id INTEGER PRIMARY KEY, profile TEXT NOT NULL, parent TEXT NOT NULL, task TEXT, kind TEXT NOT NULL,
+    detail TEXT NOT NULL, created INTEGER NOT NULL DEFAULT(unixepoch())
   );`);
   initWorkers(db);
 }
@@ -65,14 +71,51 @@ export function allocateWorktree(cwd,task,git=runGit) {
   return {cwd:path,branch};
 }
 
+export function paneLimits(home, profile, role, topLevel=false) {
+  let entry={};
+  try {
+    const all=JSON.parse(readFileSync(join(home,'profiles.json'),'utf8'));
+    if (all && typeof all==='object' && Object.hasOwn(all,profile)) entry=all[profile] ?? {};
+  } catch (err) { if (err.code!=='ENOENT') throw new Error('profiles.json: '+err.message); }
+  const panes=entry.panes ?? {};
+  const count=(key,fallback,min)=>{
+    const v=panes[key] ?? fallback;
+    if (!Number.isSafeInteger(v) || v<min) throw new Error('profiles.json: panes.'+key+' must be an integer of at least '+min);
+    return v;
+  };
+  const limits={max_concurrent:count('max_concurrent',4,1),max_depth:count('max_depth',2,1),stagger_seconds:count('stagger_seconds',60,0)};
+  if (role===undefined) return limits;
+  const children=entry.roles?.[role]?.children;
+  if (children!==undefined && (!Array.isArray(children) || !children.every(c=>typeof c==='string')))
+    throw new Error('profiles.json: roles.'+role+'.children must be a list of role names');
+  return {...limits,children:children ?? (role==='orchestrator' || topLevel ? null : [])};
+}
+
+export function paneDepth(db, session) {
+  let depth=0;
+  const seen=new Set();
+  for (let id=session; id && !seen.has(id); id=identityOf(db,id)?.parent) { seen.add(id); depth++; }
+  return depth-1;
+}
+
+function limitEvent(db, profile, parent, task, kind, detail) {
+  db.prepare('INSERT INTO pane_limit_events(profile,parent,task,kind,detail) VALUES(?,?,?,?,?)').run(profile,parent,task ?? null,kind,detail);
+}
+
 export function dispatchPane(db, request, {home, script, muxCall=runMux, git}) {
   const deadline=Date.now()+15000;
   git ??= (cwd,args)=>runGit(cwd,args,deadline);
   const {profile,parent,task,prompt}=request;
   const role=roleName(request.role===undefined?'generic':request.role);
-  if(role==='orchestrator')throw new Error('Delegated roles cannot open more panes');
   text(profile,'profile',4096); text(parent,'parent',256); text(prompt,'prompt',16000);
   if (typeof task!=='string' || !/^[a-zA-Z0-9_-]{1,80}$/.test(task)) throw new Error('Use a stable task name up to 80 letters, digits, hyphens or underscores');
+  const parentIdentity=identityOf(db,parent);
+  const depth=paneDepth(db,parent)+1;
+  const limits=paneLimits(home,profile,parentIdentity?.role ?? 'orchestrator',depth===1);
+  const refuse=message=>{limitEvent(db,profile,parent,task,'refused',message);throw new Error(message);};
+  if (limits.children && !limits.children.includes(role))
+    refuse('Limit roles.'+(parentIdentity?.role ?? 'orchestrator')+'.children: role '+role+' is not a permitted child role (allowed: '+(limits.children.join(', ') || 'none')+')');
+  if (depth>limits.max_depth) refuse('Limit panes.max_depth='+limits.max_depth+' reached: a child here would be at depth '+depth);
   const binding=db.prepare(`SELECT p.*,s.pane,s.mux FROM pane_orchestrators p
     JOIN mailbox_sessions s USING(profile,session) WHERE profile=? AND session=?`).get(profile,parent);
   if (!binding || !['tmux','psmux'].includes(binding.mux) || !/^%\d+$/.test(binding.pane)) throw new Error('Start the orchestrator inside a tmux or psmux pane');
@@ -94,11 +137,15 @@ export function dispatchPane(db, request, {home, script, muxCall=runMux, git}) {
       return result;
     }
     const {active}=db.prepare("SELECT COUNT(*) AS active FROM pane_tasks WHERE profile=? AND parent=? AND state IN ('starting','opening','opened')").get(profile,parent);
-    if(active>=4) throw new Error('Four delegated panes are already active');
+    if(active>=limits.max_concurrent) throw Object.assign(new Error('Limit panes.max_concurrent='+limits.max_concurrent+' reached: '+active+' delegated panes are already active'),{limit:true});
     db.prepare("INSERT INTO pane_tasks(child,profile,parent,task,prompt,prompt_hash,context,state) VALUES(?,?,?,?,?,?,?,'opening')")
       .run(child,profile,parent,task,prompt,hash,context);
     db.exec('COMMIT');
-  } catch(error) {db.exec('ROLLBACK');throw error;}
+  } catch(error) {
+    db.exec('ROLLBACK');
+    if (error.limit) limitEvent(db,profile,parent,task,'refused',error.message);
+    throw error;
+  }
   let cwd;
   try {
     const tree=allocateWorktree(binding.cwd,task,git);
@@ -128,4 +175,27 @@ export function claimPane(db, child) {
     db.exec('COMMIT');
     return {...job,...JSON.parse(job.context)};
   } catch (error) {db.exec('ROLLBACK'); throw error;}
+}
+
+function cacheSeen(db, session) {
+  try {
+    return Boolean(db.prepare('SELECT 1 FROM calls WHERE session=? AND (cache_read>0 OR cache_write>0)').get(session));
+  } catch (err) { if (/no such table/.test(err.message)) return false; throw err; }
+}
+
+export async function staggerLaunch(db, job, seconds, pause=ms=>new Promise(done=>setTimeout(done,ms))) {
+  const previous=db.prepare(`SELECT child,task FROM pane_tasks WHERE profile=? AND rowid<(SELECT rowid FROM pane_tasks WHERE child=?)
+    ORDER BY rowid DESC LIMIT 1`).get(job.profile,job.child);
+  if (!previous || seconds<=0) return null;
+  const active=()=>db.prepare("SELECT 1 FROM pane_tasks WHERE child=? AND state IN ('opening','opened','starting')").get(previous.child);
+  const start=Date.now();
+  let reason='timeout';
+  while (Date.now()-start<seconds*1000) {
+    if (cacheSeen(db,previous.child)) { reason='cache'; break; }
+    if (!active()) { reason='previous ended'; break; }
+    await pause(250);
+  }
+  const waited={after:previous.task,reason,waited_ms:Date.now()-start};
+  limitEvent(db,job.profile,job.parent,job.task,'staggered',JSON.stringify(waited));
+  return waited;
 }

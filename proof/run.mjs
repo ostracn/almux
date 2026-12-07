@@ -6,6 +6,7 @@ import { homedir, tmpdir } from 'node:os';
 import { delimiter, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { DatabaseSync } from 'node:sqlite';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const SNAPSHOTS = join(ROOT, 'proof', 'snapshots');
@@ -745,6 +746,48 @@ async function panes() {
   return snap.write();
 }
 
+async function paneLimitsProof() {
+  const snap = new Snapshot('15', 'pane-limits', 'Pane limits and cache-aware stagger through the mailbox open_pane tool (stand-in psmux and claude)');
+  const up = await upstream();
+  const home = makeHome('pane-limits');
+  const profilesJson = { proof: { panes: { max_concurrent: 2, max_depth: 1, stagger_seconds: 20 }, roles: { orchestrator: { children: ['builder'] } } } };
+  writeFileSync(join(home, 'profiles.json'), JSON.stringify(profilesJson, null, 2));
+  snap.cmd('cat profiles.json', profilesJson);
+  const svc = await serve(home, up, { ALMUX_PROFILE: 'proof', PROOF_MUX_LAUNCH_ALL: '1' });
+  const workdir = join(TMP, 'pane-limits-project');
+  mkdirSync(workdir, { recursive: true });
+  snap.say('Each child stand-in waits until the orchestrator stand-in has made all its open_pane calls, then 1 s more, sends one request through almux (the stand-in upstream answers with cache_read 100) and finishes.');
+  const r = await launch(['mailbox', 'run', '--orchestrator'], { ...svc.env, PSMUX_PANE: '%1', STANDIN_PLAN: 'limits' }, workdir);
+  const lead = sessionOf(r.stderr);
+  snap.cmd('PSMUX_PANE=%1 almux mailbox run --orchestrator (opens first, second, third and review)', '[exit ' + r.status + '] ' + r.stderr.trim());
+  const actions = standin(lead).actions.filter(a => a.open_pane);
+  for (const a of actions) snap.say('open_pane ' + a.open_pane + ': ' + (a.result.isError ? 'ERROR ' + a.result.text : 'state ' + JSON.parse(a.result.text).state));
+  const builders = actions.slice(0, 3);
+  const refused = builders.filter(a => a.result.isError);
+  snap.check('two of the three builder panes are allowed', builders.filter(a => !a.result.isError).length === 2);
+  snap.check('the third is refused by panes.max_concurrent', refused.length === 1 && refused[0].result.text.includes('panes.max_concurrent=2'));
+  snap.check('open_pane review (reviewer) is refused by roles.orchestrator.children', actions[3].result.isError && actions[3].result.text.includes('roles.orchestrator.children'));
+  const d = await launch(['mailbox', 'run', '--orchestrator'], { ...svc.env, PSMUX_PANE: '%40', STANDIN_PLAN: 'limits-depth', ALMUX_PARENT_SESSION: lead }, workdir);
+  const childLead = sessionOf(d.stderr);
+  snap.cmd('PSMUX_PANE=%40 ALMUX_PARENT_SESSION=<lead> almux mailbox run --orchestrator (a child orchestrator at depth 1 opens grandchild)', '[exit ' + d.status + '] ' + d.stderr.trim().replaceAll(lead, '<lead>'));
+  const deep = standin(childLead).actions.find(a => a.open_pane);
+  snap.say('open_pane ' + deep.open_pane + ': ERROR ' + deep.result.text);
+  snap.check('open_pane from depth 1 is refused by panes.max_depth', deep.result.isError && deep.result.text.includes('panes.max_depth=1'));
+  const db = new DatabaseSync(join(home, 'almux.db'));
+  const events = db.prepare('SELECT task,kind,detail FROM pane_limit_events ORDER BY id').all();
+  const tasks = db.prepare('SELECT task,state FROM pane_tasks ORDER BY rowid').all();
+  db.close();
+  snap.cmd('SELECT task,kind,detail FROM pane_limit_events', events.map(e => ({ ...e, detail: e.kind === 'staggered' ? { ...JSON.parse(e.detail), waited_ms: JSON.parse(e.detail).waited_ms >= 1000 ? '>= 1000' : '< 1000' } : e.detail })));
+  snap.cmd('SELECT task,state FROM pane_tasks', tasks);
+  const refusedTask = refused[0]?.open_pane.split(' ')[0];
+  snap.check('every refusal is recorded', [refusedTask, 'review', 'grandchild'].every(t => events.some(e => e.task === t && e.kind === 'refused')));
+  snap.check('nothing was spawned for a refused call', tasks.length === 2 && !tasks.some(t => t.task === refusedTask));
+  const stagger = events.find(e => e.kind === 'staggered');
+  const waited = stagger && JSON.parse(stagger.detail);
+  snap.check('the second launch waited for the first pane\'s cache usage (at least 1 s)', waited?.reason === 'cache' && waited.after === tasks[0].task && stagger.task === tasks[1].task && waited.waited_ms >= 1000);
+  return snap.write();
+}
+
 async function compaction() {
   const snap = new Snapshot('09', 'compaction-hints', 'Compaction hints sent to a fake almnc worker (crates/proxy/tests/fake_almnc.py)');
   const up = await upstream();
@@ -889,6 +932,7 @@ async function main() {
   await record('14', 'memory-identity', 'phase 6', memoryIdentity);
   await record('12', 'role-cli', 'phase 5', roleCliProof);
   await record('10', 'learning', 'phase 8 (partial)', learning);
+  await record('15', 'pane-limits', 'session launching', paneLimitsProof);
   await slow;
   for (const [nn, name, why] of NOT_BUILT) {
     writeFileSync(join(SNAPSHOTS, nn + '-' + name + '.txt'), name + '\n\nNOT BUILT: ' + why + '\n');
