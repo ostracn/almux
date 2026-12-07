@@ -424,6 +424,51 @@ async function roleCliProof() {
   return snap.write();
 }
 
+async function adoptProof() {
+  const snap = new Snapshot('11', 'adopt-plugin', 'almux adopt / plugins / verify / assign / unadopt');
+  const home = join(TMP, 'adopt');
+  mkdirSync(home, { recursive: true });
+  const env = baseEnv(home);
+  const src = join(TMP, 'adopt-src');
+  mkdirSync(join(src, '.claude-plugin'), { recursive: true });
+  mkdirSync(join(src, 'hooks'), { recursive: true });
+  mkdirSync(join(src, 'skills', 'a'), { recursive: true });
+  writeFileSync(join(src, '.claude-plugin', 'plugin.json'), JSON.stringify({ name: 'helper' }));
+  writeFileSync(join(src, 'hooks', 'hooks.json'), '{}');
+  writeFileSync(join(src, 'skills', 'a', 'SKILL.md'), 'hello');
+  const run = (...args) => {
+    const r = almux(env, args);
+    const clean = s => s.split('\n').filter(l => !/ExperimentalWarning|trace-warnings/.test(l)).join('\n').split(home).join('<home>').split(src).join('<src>').replace(/"(adoptedAt|pinned|now)": "[^"]*"/g, '"$1": "<masked>"').trim();
+    snap.cmd('almux ' + args.map(a => a.replace(home, '<home>').replace(src, '<src>')).join(' '), clean(r.stdout + r.stderr) + (r.exit ? '\n[exit ' + r.exit + ']' : ''));
+    return r;
+  };
+  const added = run('adopt', src);
+  const listed = run('plugins');
+  const ok = run('verify', 'helper');
+  writeFileSync(join(home, 'catalog', 'helper', 'skills', 'a', 'SKILL.md'), 'tampered');
+  snap.say('(the catalog copy of skills/a/SKILL.md is edited by hand)');
+  const bad = run('verify', 'helper');
+  const dup = run('adopt', src);
+  run('assign', 'work', 'reviewer', 'helper');
+  run('assign', 'work', 'builder', 'helper');
+  run('assign', 'work', 'builder', 'helper', '--remove');
+  const roles = JSON.parse(readFileSync(join(home, 'profiles.json'), 'utf8')).work.roles;
+  snap.cmd('profiles.json roles (plugins per role)', Object.fromEntries(Object.entries(roles).map(([k, v]) => [k, v.plugins.map(p => p.replace(home, '<home>').replace(/\\\\/g, '/'))])));
+  const inRole = almux({ ...env, ALMUX_ROLE: 'reviewer' }, ['adopt', src]);
+  snap.cmd('ALMUX_ROLE=reviewer almux adopt <src>', (inRole.stdout + inRole.stderr).split('\n').filter(l => /almux mailbox:/.test(l)).join('\n'));
+  const gone = run('unadopt', 'helper');
+  snap.check('adopt succeeds and pins the plugin', added.exit === 0 && /"pinned"/.test(added.stdout));
+  snap.check('the scan flags hooks/hooks.json', /hooks\/hooks\.json/.test(added.stdout));
+  snap.check('plugins lists it', /"name": "helper"/.test(listed.stdout));
+  snap.check('verify passes before tampering', /"ok": true/.test(ok.stdout));
+  snap.check('verify fails after tampering', /"ok": false/.test(bad.stdout));
+  snap.check('a second adopt is refused', dup.exit !== 0);
+  snap.check('assigned to reviewer, not builder after remove', roles.reviewer.plugins.length === 1 && roles.builder.plugins.length === 0);
+  snap.check('a role session cannot adopt', inRole.exit !== 0);
+  snap.check('unadopt removes it', gone.exit === 0 && !existsSync(join(home, 'catalog', 'helper')));
+  return snap.write();
+}
+
 async function setup() {
   const snap = new Snapshot('05', 'setup', 'almux setup show / get / set / unset');
   const home = join(TMP, 'setup');
@@ -738,7 +783,6 @@ async function learning() {
 }
 
 const NOT_BUILT = [
-  ['11', 'adopt-plugin', 'Phase 5: no adopt command or code. There is no catalog import, quarantine, scan or pin for an outside plugin; roles get plugins only as absolute plugins paths in profiles.json.'],
   ['13', 'mcp-admin', 'Phase 5: no MCP admin commands. MCP servers come only from the launcher (almux-mailbox, and almnc when memory is on).'],
   ['14', 'memory-identity', 'Phase 6: no shared memory identity across panes. Memory only attaches almnc per launch (memory, memoryHome), and a child pane gets its own session with nothing linking it to the parent memory.']
 ];
@@ -771,6 +815,7 @@ async function main() {
   await record('07', 'mailbox', 'phase 7', mailboxProof);
   await record('08', 'panes', 'phase 3, 7', panes);
   await record('09', 'compaction-hints', 'phase 3', compaction);
+  await record('11', 'adopt-plugin', 'phase 5', adoptProof);
   await record('12', 'role-cli', 'phase 5', roleCliProof);
   await record('10', 'learning', 'phase 8 (partial)', learning);
   await slow;
