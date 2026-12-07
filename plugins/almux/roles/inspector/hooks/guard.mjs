@@ -12,17 +12,80 @@ const gitValue=new Set(['-C','--git-dir','--work-tree','--namespace','--attr-sou
 const ghValue=new Set(['-R','--repo','--hostname']);
 const wrappers=new Set(['rtk','env','command','sudo','exec','nice','time','nohup','timeout']);
 const wrapperValue={env:new Set(['-u','-C','--unset','--chdir']),timeout:new Set(['-s','-k','--signal','--kill-after']),nice:new Set(['-n','--adjustment']),sudo:new Set(['-u','-g','-h','-p','-C','-D','-R','-T','-U'])};
-const refused=new Set(['sh','bash','zsh','dash','ksh','fish','csh','tcsh','pwsh','powershell','cmd','eval','source','.','xargs','export','declare','typeset','set','readonly','local']);
+const refused=new Set(['alias','unalias','builtin','sh','bash','zsh','dash','ksh','fish','csh','tcsh','pwsh','powershell','cmd','eval','source','.','xargs','export','declare','typeset','set','readonly','local']);
 const unreadable=/\$\(|`|<<|<\(|>\(/;
-const commitBody=/"\$\(cat[ \t]*\n\)"/g;
-const quotedHeredoc=/(?<!<)<<(-?)[ \t]*(['"])(\w+)\2([^\n]*)\n[\s\S]*?\n\t*\3(?=\n|$)/g;
+const hole='\x01';
+const commitHead=/"\$\(cat[ \t]*<<(-?)'(\w+)'\n/y;
+const heredocMark=/<<(-?)[ \t]*(['"])(\w+)\2(?![\w'"\\$])/y;
+const msgFlag=/^(?:-[A-Za-z]*m|--message)$/;
+const redirect=/^(?:\d*|&)(?:>>|>\||>&|<&|<>|>|<)(.*)$/;
+
+function heredocEnd(text,pos,dash,tag) {
+  for(;;){
+    let end=text.indexOf('\n',pos);
+    if(end<0)end=text.length;
+    const line=text.slice(pos,end);
+    if((dash?line.replace(/^\t+/,''):line)===tag)return end;
+    if(end>=text.length)return -1;
+    pos=end+1;
+  }
+}
+
+function strip(text) {
+  let out='',q=null,pending=[];
+  for(let k=0;k<text.length;k++){
+    const c=text[k];
+    if(q==="'"){out+=c;if(c==="'")q=null;continue;}
+    if(c==='\\'&&k+1<text.length&&q!=="'"){
+      if(text[k+1]==='\n'){k++;continue;}
+      out+=c+text[++k];
+      continue;
+    }
+    if(q==='"'){out+=c;if(c==='"')q=null;continue;}
+    if(c==="'"){q=c;out+=c;continue;}
+    if(c==='"'){
+      commitHead.lastIndex=k;
+      const m=commitHead.exec(text);
+      if(m){
+        const end=heredocEnd(text,k+m[0].length,m[1],m[2]);
+        if(end>=0&&text.startsWith('\n)"',end)){out+='"'+hole+'"';k=end+2;continue;}
+      }
+      q=c;out+=c;continue;
+    }
+    if(c==='#'){
+      if(/[<>]/.test(text[k-1]??''))return null;
+      if(k===0||/[\s;|&(]/.test(text[k-1])){while(k+1<text.length&&text[k+1]!=='\n')k++;continue;}
+    }
+    if(c==='<'&&text[k-1]!=='<'&&text.startsWith('<<',k)&&text[k+2]!=='<'){
+      heredocMark.lastIndex=k;
+      const m=heredocMark.exec(text);
+      if(m){pending.push({dash:m[1],tag:m[3]});k+=m[0].length-1;continue;}
+    }
+    if(c==='\n'&&pending.length){
+      let pos=k+1;
+      for(const p of pending){
+        const end=heredocEnd(text,pos,p.dash,p.tag);
+        if(end<0)return null;
+        pos=end+1;
+      }
+      out+=c;k=pos-2;pending=[];
+      continue;
+    }
+    out+=c;
+  }
+  return q||pending.length?null:out;
+}
 
 function words(text) {
   const out=[];
   let word='',open=null,any=false;
-  for(const ch of text) {
-    if(open){if(ch===open)open=null;else word+=ch;}
+  for(let k=0;k<text.length;k++){
+    const ch=text[k],n=text[k+1];
+    if(open==="'"){if(ch==="'")open=null;else word+=ch;}
+    else if(ch==='\\'&&n!==undefined&&(!open||'"\\$`'.includes(n))){word+=n;any=true;k++;}
+    else if(open){if(ch===open)open=null;else word+=ch;}
     else if(ch==='"'||ch==="'"){open=ch;any=true;}
+    else if(ch==='&'&&(/[<>]/.test(text[k-1]??'')||n==='>'))word+=ch;
     else if(/\s/.test(ch)||';|&()`'.includes(ch)){if(word||any)out.push(word);word='';any=false;if(ch!==' '&&ch!=='\t')out.push(null);}
     else word+=ch;
   }
@@ -31,6 +94,7 @@ function words(text) {
 }
 
 function gitDenied(rest) {
+  if(rest.length===1&&(rest[0]==='--version'||rest[0]==='version'))return false;
   let i=0;
   while(i<rest.length&&rest[i].startsWith('-')){
     const o=rest[i].split('=')[0];
@@ -41,6 +105,11 @@ function gitDenied(rest) {
   const sub=rest[i];
   const args=rest.slice(i+1);
   if(!gitOk.has(sub)&&!['branch','remote','config','worktree'].includes(sub))return `git ${sub} is not allowed; allowed: ${[...gitOk,'branch','remote','config','worktree'].join(', ')}`;
+  for(let k=0;k<rest.length;k++){
+    if(!rest[k].includes(hole))continue;
+    const ok=k>i&&sub==='commit'&&(msgFlag.test(rest[k-1])||rest[k]==='--message='+hole);
+    if(!ok)return 'the heredoc message form is allowed only after -m of git commit';
+  }
   const bad=args.find(a=>gitBadOption.test(a));
   if(bad)return `git option ${bad} is not allowed because it writes files or runs programs`;
   if(sub==='branch'){
@@ -55,7 +124,11 @@ function gitDenied(rest) {
     }
     return false;
   }
-  if(sub==='remote')return args[0]==='-v'||args[0]==='show'?false:'git remote is allowed only as -v or show';
+  if(sub==='remote'){
+    const names=args[0]==='show'?args.slice(1).filter(a=>a!=='-n'):[];
+    const readOnly=args.every(a=>a==='-v'||a==='--verbose')||(names.length===1&&!names[0].startsWith('-'));
+    return readOnly?false:'git remote is allowed only as -v, --verbose or show <name>';
+  }
   if(sub==='config')return args[0]==='--get'?false:'git config is allowed only as --get';
   if(sub==='worktree'){
     const verb=args[0];
@@ -88,8 +161,11 @@ function unsafe(command) {
     const c=command[k],n=command[k+1]||'';
     if(q==="'"){if(c==="'")q=null;continue;}
     if(c==='$'&&/[A-Za-z_{'"]/.test(n))return 'variable or $-quote expansion';
-    if(q==='"'){if(c==='"')q=null;continue;}
-    if(c==='\\'&&/[A-Za-z]/.test(n))return 'backslash escape before a letter';
+    if(q==='"'){if(c==='\\')k++;else if(c==='"')q=null;continue;}
+    if(c==='\\'){
+      if(/[A-Za-z]/.test(n))return 'backslash escape before a letter';
+      k++;plain+='x';continue;
+    }
     if(c==="'"||c==='"'){q=c;plain+='x';continue;}
     plain+=c;
   }
@@ -97,8 +173,10 @@ function unsafe(command) {
 }
 
 function denied(command) {
-  command=command.replace(quotedHeredoc,(m,d,q,tag,tail)=>tail);
-  command=command.replace(commitBody,'"x"');
+  if(command.includes(hole))return 'unreadable control character';
+  const text=strip(command);
+  if(text===null)return 'a heredoc, quote or comment the guard cannot read';
+  command=text;
   if(unreadable.test(command))return 'command substitution, backtick, unquoted heredoc or process substitution cannot be read; allowed only as git commit -m "$(cat <<\'EOF\' ... EOF)"';
   const odd=unsafe(command);
   if(odd)return odd;
@@ -114,7 +192,10 @@ function denied(command) {
 function segmentDenied(seg) {
     let i=0;
     while(i<seg.length){
+      const skip=redirect.exec(seg[i]);
+      if(skip){i+=skip[1]?1:2;continue;}
       const name=base(seg[i]);
+      if(name==='command'&&['-v','-V'].includes(seg[i+1]))return false;
       if(/^[A-Za-z_]\w*\+?=/.test(seg[i])){if(envBad.test(seg[i]))return true;i++;continue;}
       if(seg[i]==='function'||seg[i]==='coproc')return `${seg[i]} definitions are not allowed`;
       if(keywords.has(seg[i])){i++;continue;}
@@ -128,7 +209,8 @@ function segmentDenied(seg) {
     if(i>=seg.length)return false;
     const prog=base(seg[i]);
     const rest=seg.slice(i+1);
-    if(refused.has(prog))return `${prog} is not allowed: shells, eval, source and xargs run code the guard cannot read`;
+    if(seg.some(w=>w.includes(hole))&&(prog!=='git'||seg.slice(0,i+1).some(w=>w.includes(hole))))return 'the heredoc message form is allowed only after -m of git commit';
+    if(refused.has(prog))return `${prog} is not allowed: shells, eval, source, aliases and xargs run code the guard cannot read`;
     if(prog==='git')return gitDenied(rest);
     if(prog==='gh')return ghDenied(rest);
     return false;

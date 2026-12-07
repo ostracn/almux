@@ -3,9 +3,6 @@
   "settings": {
     "permissions": {
       "deny": [
-        "Edit",
-        "Write",
-        "NotebookEdit",
         "Read(**/almnc.db)",
         "Bash(git push:*)",
         "Bash(git merge:*)",

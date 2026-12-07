@@ -28,7 +28,7 @@ function fixture(t) {
   return {db,home};
 }
 
-test('the shipped inspector plugin is revision 0, launches with its agent and denies edits',t=>{
+test('the shipped inspector plugin is revision 0, launches with its agent and omits the edit tools',t=>{
   const {db}=fixture(t);
   const catalog=roleCatalog(db,{profile:'work',role:'inspector',session:'s1'},()=>{});
   const launch=catalog.launch('s1');
@@ -43,7 +43,7 @@ test('the shipped inspector plugin is revision 0, launches with its agent and de
   assert.ok(tools.includes('mcp__almux-mailbox__record_verdict'));
   const policy=catalog.startup('s1');
   assert.equal(policy.agent,'role-inspector:inspector');
-  for(const denied of ['Edit','Write','Bash(git push:*)','Bash(gh pr merge:*)'])assert.ok(policy.settings.permissions.deny.includes(denied));
+  for(const denied of ['Bash(git push:*)','Bash(gh pr merge:*)'])assert.ok(policy.settings.permissions.deny.includes(denied));
   const flags=[];
   configureStartup({configDir:'/c',token:'t',agent:policy.agent},{},{mcpServers:{}},flags,{},1);
   assert.deepEqual(flags.slice(0,2),['--agent','role-inspector:inspector']);
@@ -424,4 +424,26 @@ test('the inspector keeps Edit and Write out of its tools list instead of denyin
     assert.equal(deny.includes(tool),false,tool);
     assert.equal(tools.includes(tool),false,tool);
   }
+});
+
+test('the inspector guard closes the round-5 sibling gaps',()=>{
+  const refuses=[
+    'exec 2>/dev/null; git -C . push origin HEAD','2>&1 git -C . push origin HEAD','&>/dev/null git -C . push origin HEAD',
+    'env 2>/dev/null git -C . push origin HEAD',"$'git' -C . push origin HEAD","echo $'a\\'b'; git -C . push origin HEAD",
+    "cat <<-'EOF'\n\tx\n\tEOF\ngit -C . push origin HEAD","cat <<'EOF'\nfoo\\\nEOF\ngit -C . push origin HEAD\nEOF",
+    "cat <<'EOF'\nx","echo a #it's\ngit -C . push origin HEAD","echo \\' ; git -C . push origin HEAD ; echo '",
+    'git remote -v add evil ../evil.git','git remote add evil ../evil.git','git remote set-url origin x','git remote rename a b',
+    'git remote remove origin','git remote prune origin','git remote update','git remote show -d','git remote show a b',
+    "alias g='git -C . push'; g origin HEAD",'unalias git','builtin eval x','command git -C . push origin HEAD','command -x git',
+    'git version --build-options; git push',"git commit -m \"$(cat <<'EOF'\nx\nEOF\n)\" && git -C . push","git -C \"$(cat <<'EOF'\nx\nEOF\n)\" log",
+    "echo \"$(cat <<'EOF'\nx\nEOF\n)\"","git log \"$(cat <<'EOF'\n--output=x\nEOF\n)\"","git commit -m \"$(cat <<'EOF'\nx\nEOF\nrm\n)\"",
+    'echo x >#y; git -C . push origin HEAD'
+  ];
+  for(const command of refuses)assert.equal(guardSays(command).status,2,command);
+  const allows=[
+    'git remote','git remote -v','git remote --verbose','git remote show -n origin','command -v node','command -V git','git version','git --version',
+    "cat > t.mjs <<-'EOF'\n\tx\n\tEOF",'git log 2>/dev/null','git log 2>&1','echo "a # b"',"git commit -am \"$(cat <<'EOF'\nmsg\nEOF\n)\"",
+    "git commit --message=\"$(cat <<'EOF'\nmsg\nEOF\n)\"",'echo a # note it\'s fine\ngit log'
+  ];
+  for(const command of allows)assert.equal(guardSays(command).status,0,command);
 });
