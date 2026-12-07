@@ -2,7 +2,7 @@ import { catalogStartup } from './startup.mjs';
 import { initOutcomes, observe, outcomes } from './outcomes.mjs';
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -52,7 +52,8 @@ export function roleName(role) {
 
 // A role with a directory under roles/ ships a plugin as its revision 0; later revisions build on it.
 function shipped(role) {
-  const root=fileURLToPath(new URL('./roles/'+role,import.meta.url));
+  // Roles live in the owner's own almux home: $ALMUX_HOME/roles/<role> (default ~/.almux/roles/<role>), not in this repo.
+  const root=join(process.env.ALMUX_HOME || join(homedir(),'.almux'),'roles',role);
   if(!existsSync(root))return null;
   const files={};
   const walk=(dir,prefix)=>{
