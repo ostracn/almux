@@ -6,7 +6,7 @@ pub const DEFAULT_PORT: u16 = 7878;
 pub const DEFAULT_PROFILE: &str = "default";
 pub const DEFAULT_ROLE: &str = "orchestrator";
 
-const USAGE: &str = "usage: almux serve [--port N] | almux setup [show | get <key> | set <key> <value> | unset login.<name>] | almux [run [<profile> [<role>]]] [-- <claude args>] | almux status [--json] [--watch [seconds]] | almux mailbox <command> [args]";
+const USAGE: &str = "usage: almux serve [--port N] | almux setup [show | get <key> | set <key> <value> | unset login.<name>] | almux [run [<profile> [<role>]]] [-- <claude args>] | almux status [--json] [--watch [seconds]] | almux role list | show <role> | new <role> | almux mailbox <command> [args]";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
@@ -35,6 +35,11 @@ pub fn parse_args(args: &[String]) -> Result<Command, String> {
             .parse()
             .map(|port| Command::Serve { port })
             .map_err(|_| USAGE.to_string()),
+        ["role", rest @ ..] => Ok(Command::Mailbox(
+            std::iter::once("role".to_string())
+                .chain(rest.iter().map(|s| s.to_string()))
+                .collect(),
+        )),
         ["mailbox", command, rest @ ..] => Ok(Command::Mailbox(
             std::iter::once(command.to_string())
                 .chain(rest.iter().map(|s| s.to_string()))
