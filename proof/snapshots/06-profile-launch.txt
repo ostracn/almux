@@ -130,7 +130,7 @@ stand-in claude received:
     "--plugin-dir",
     "<SYSTEM-TEMP>\\almux-role-<random>",
     "--settings",
-    "{\"env\":{\"PROFILE_DEFAULT\":\"1\"},\"permissions\":{\"deny\":[\"Read(**/almnc.db)\",\"Bash(git push:*)\",\"Bash(git merge:*)\",\"Bash(git reset:*)\",\"Bash(git rebase:*)\",\"Bash(gh pr merge:*)\",\"Bash(gh pr comment:*)\",\"Bash(gh pr review:*)\",\"Bash(gh pr edit:*)\",\"Bash(gh pr close:*)\",\"Bash(gh api:*)\",\"Bash(rtk git push:*)\",\"Bash(gh issue comment:*)\",\"Bash(gh issue edit:*)\",\"Bash(gh issue close:*)\"]}}"
+    "{\"env\":{\"PROFILE_DEFAULT\":\"1\"},\"permissions\":{\"deny\":[\"Bash(git push:*)\",\"Bash(git merge:*)\"]}}"
   ],
   "pluginNames": [
     "shared-plugin",

@@ -395,6 +395,35 @@ async function keepalive() {
   return snap.write();
 }
 
+async function roleCliProof() {
+  const snap = new Snapshot('12', 'role-cli', 'almux role list / show / new');
+  const home = join(TMP, 'rolecli');
+  mkdirSync(home, { recursive: true });
+  const env = baseEnv(home);
+  const run = (...args) => {
+    const r = almux(env, ['role', ...args]);
+    const clean = s => s.split('\n').filter(l => !/ExperimentalWarning|trace-warnings/.test(l)).join('\n').split(home).join('<home>').trim();
+    snap.cmd('almux role ' + args.join(' '), clean(r.stdout + r.stderr) + (r.exit ? '\n[exit ' + r.exit + ']' : ''));
+    return r;
+  };
+  const empty = run('list');
+  const made = run('new', 'reviewer', '--description', 'Reviews diffs');
+  const listed = run('list');
+  const shown = run('show', 'reviewer');
+  const dup = run('new', 'reviewer');
+  const bad = run('new', 'Bad_Name');
+  const inRole = almux({ ...env, ALMUX_ROLE: 'reviewer' }, ['role', 'list']);
+  snap.cmd('ALMUX_ROLE=reviewer almux role list', (inRole.stdout + inRole.stderr).split('\n').filter(l => /almux mailbox:/.test(l)).join('\n'));
+  snap.check('list is empty before any role exists', empty.exit === 0 && !empty.stdout.trim());
+  snap.check('new creates the role', made.exit === 0 && /Created/.test(made.stdout));
+  snap.check('list shows it', listed.stdout.trim() === 'reviewer');
+  snap.check('show lists the plugin, agent and startup files', /plugin\.json/.test(shown.stdout) && /agents\/reviewer\.md/.test(shown.stdout) && /startup\.json/.test(shown.stdout));
+  snap.check('a duplicate is refused', dup.exit !== 0);
+  snap.check('a bad name is refused', bad.exit !== 0);
+  snap.check('a role session cannot manage roles', inRole.exit !== 0);
+  return snap.write();
+}
+
 async function setup() {
   const snap = new Snapshot('05', 'setup', 'almux setup show / get / set / unset');
   const home = join(TMP, 'setup');
@@ -482,6 +511,9 @@ async function profiles() {
   const builder = await start(['run', 'work', 'builder']);
   snap.check('builder: excluded from the shared plugin', !builder.seen.pluginNames.includes('shared-plugin'));
   snap.check('builder: gets its own instructions', flagValue(builder.seen.argv, '--append-system-prompt') === 'Build the change.');
+  // The Inspector is the owner's own role, not shipped in the repo: create it in this home with the role CLI.
+  almux(baseEnv(home), ['role', 'new', 'inspector', '--description', 'Independent inspection']);
+  writeFileSync(join(home, 'roles', 'inspector', 'startup.json'), JSON.stringify({ agent: 'role-inspector:inspector', settings: { permissions: { deny: ['Bash(git push:*)', 'Bash(git merge:*)'] } } }));
   const inspector = await start(['run', 'work', 'inspector']);
   const inspectorSettings = JSON.parse(flagValue(inspector.seen.argv, '--settings'));
   snap.check('inspector: the shipped role catalog adds its agent and its git push/merge denials',
@@ -707,7 +739,6 @@ async function learning() {
 
 const NOT_BUILT = [
   ['11', 'adopt-plugin', 'Phase 5: no adopt command or code. There is no catalog import, quarantine, scan or pin for an outside plugin; roles get plugins only as absolute plugins paths in profiles.json.'],
-  ['12', 'role-cli', 'Phase 5: no role create or edit command. almux run only reads roles from profiles.json and the setup editor says it does not edit profiles or roles.'],
   ['13', 'mcp-admin', 'Phase 5: no MCP admin commands. MCP servers come only from the launcher (almux-mailbox, and almnc when memory is on).'],
   ['14', 'memory-identity', 'Phase 6: no shared memory identity across panes. Memory only attaches almnc per launch (memory, memoryHome), and a child pane gets its own session with nothing linking it to the parent memory.']
 ];
@@ -740,6 +771,7 @@ async function main() {
   await record('07', 'mailbox', 'phase 7', mailboxProof);
   await record('08', 'panes', 'phase 3, 7', panes);
   await record('09', 'compaction-hints', 'phase 3', compaction);
+  await record('12', 'role-cli', 'phase 5', roleCliProof);
   await record('10', 'learning', 'phase 8 (partial)', learning);
   await slow;
   for (const [nn, name, why] of NOT_BUILT) {

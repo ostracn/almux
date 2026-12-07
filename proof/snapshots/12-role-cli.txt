@@ -1,3 +1,35 @@
-role-cli
+almux role list / show / new
+============================
 
-NOT BUILT: Phase 5: no role create or edit command. almux run only reads roles from profiles.json and the setup editor says it does not edit profiles or roles.
+$ almux role list
+
+$ almux role new reviewer --description Reviews diffs
+Created <home>\roles\reviewer
+$ almux role list
+reviewer
+$ almux role show reviewer
+<home>\roles\reviewer
+.claude-plugin/plugin.json
+agents/reviewer.md
+startup.json
+$ almux role new reviewer
+almux mailbox: Role reviewer already exists at <home>\roles\reviewer
+mailbox exited with exit code: 1
+[exit 1]
+$ almux role new Bad_Name
+almux mailbox: Use a lowercase role name of 1 to 48 letters, digits or hyphens
+mailbox exited with exit code: 1
+[exit 1]
+$ ALMUX_ROLE=reviewer almux role list
+almux mailbox: Only the owner can manage roles, not a role session
+
+CHECKS
+[PASS] list is empty before any role exists
+[PASS] new creates the role
+[PASS] list shows it
+[PASS] show lists the plugin, agent and startup files
+[PASS] a duplicate is refused
+[PASS] a bad name is refused
+[PASS] a role session cannot manage roles
+
+RESULT: PASS
