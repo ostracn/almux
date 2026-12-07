@@ -968,6 +968,7 @@ async fn status(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
         logins,
         sessions,
         compaction,
+        panes: crate::status::pane_status(&app.home, &app.store),
     })
     .into_response()
 }

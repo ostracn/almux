@@ -97,7 +97,7 @@ max_idle_minutes = 240  # stop this long after the last real request
 max_lanes = 4           # conversations kept alive at once; the least recently active is dropped first
 ```
 
-Only the main thread of a session with cache marks is kept, never sub-agents, forks, titles or classifiers. The body and headers (login included) live in memory only. A conversation stops being pinged on a 429, any other 4xx, 3 failures in a row, a reply that read nothing from the cache, or the idle cap. Pings are recorded as keepalive calls in `almux status`. `POST /api/session/end` with `x-almux-key` and `{"session_id": "..."}` stops a session's lanes at once.
+Only the main thread of a session with cache marks is kept, never sub-agents, forks, titles or classifiers. The body and headers (login included) live in memory only. A conversation stops being pinged on a 429, any other 4xx, 3 failures in a row, a reply that read nothing from the cache, or the idle cap. For tests, `ALMUX_KEEPALIVE_PING_SECONDS` replaces the ping interval (`node proof/run.mjs --only=16` uses it to prove each stop rule). Pings are recorded as keepalive calls in `almux status`. `POST /api/session/end` with `x-almux-key` and `{"session_id": "..."}` stops a session's lanes at once.
 
 ## Roles, plugins and the proof suite
 

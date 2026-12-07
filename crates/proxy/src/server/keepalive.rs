@@ -184,7 +184,7 @@ impl Kept {
                 .unwrap_or("")
                 .to_string(),
             rates,
-            delay: delay_for(&request),
+            delay: delay_for(&request).map(|d| app.config.keepalive.ping_seconds.unwrap_or(d)),
         })
     }
 

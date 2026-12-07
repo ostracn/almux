@@ -253,6 +253,30 @@ pub fn render_table(report: &StatusReport, now: f64, color: bool) -> String {
             out += "\n";
         }
     }
+    for p in &report.panes {
+        let limits = match (&p.limits, &p.error) {
+            (Some(l), _) => format!(
+                "max_concurrent {}, max_depth {}, stagger {}s",
+                l.max_concurrent, l.max_depth, l.stagger_seconds
+            ),
+            (None, e) => format!("invalid limits: {}", e.as_deref().unwrap_or("unknown")),
+        };
+        let trees: Vec<String> = p
+            .trees
+            .iter()
+            .map(|t| format!("{} under {}", t.active, short(&t.root)))
+            .collect();
+        out += &format!(
+            "panes ({}): {} active{}; {limits}\n",
+            p.profile,
+            p.active,
+            if trees.is_empty() {
+                String::new()
+            } else {
+                format!(" ({})", trees.join(", "))
+            }
+        );
+    }
     if report.sessions.is_empty() {
         return out + "\nNo sessions yet.\n";
     }

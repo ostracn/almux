@@ -27,6 +27,9 @@ pub struct Keepalive {
     /// Tests only: never start timers, so a test fires each tick itself.
     #[serde(skip)]
     pub manual_timers: bool,
+    /// Tests only: seconds between pings instead of 0.9 x the cache life.
+    #[serde(skip)]
+    pub ping_seconds: Option<f64>,
 }
 
 impl Default for Keepalive {
@@ -36,6 +39,7 @@ impl Default for Keepalive {
             max_idle_minutes: 240.0,
             max_lanes: 4,
             manual_timers: false,
+            ping_seconds: None,
         }
     }
 }
