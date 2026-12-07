@@ -223,6 +223,7 @@ test('the inspector policy sees a git alias defined with -c',t=>{
   const blocked=inspectorBlocks(t);
   assert.equal(blocked('git -c alias.p=push p origin HEAD'),true);
   assert.equal(blocked('git -c core.pager=cat log --oneline'),true);
+  // refused on purpose: any -c can set pager, alias or diff.external, which run arbitrary commands
 });
 
 test('the inspector policy refuses a git subcommand it cannot read',t=>{
@@ -254,7 +255,7 @@ test('the inspector policy sees git config and external diff commands given thro
   const blocked=inspectorBlocks(t);
   for(const command of ["GIT_EXTERNAL_DIFF='git push origin HEAD #' git diff HEAD~1",
     "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=diff.external GIT_CONFIG_VALUE_0='git push origin HEAD #' git diff HEAD~1",
-    "env GIT_EXTERNAL_DIFF='git push origin HEAD #' git diff HEAD~1","export GIT_EXTERNAL_DIFF='git push origin HEAD #'; git diff HEAD~1"])
+    "env GIT_EXTERNAL_DIFF='git push origin HEAD #' git diff HEAD~1","export GIT_EXTERNAL_DIFF='git push origin HEAD #'; git diff HEAD~1","export GIT_PAGER=x","declare GIT_PAGER=x","GIT_PAGER=x git log"])
     assert.equal(blocked(command),true,command);
 });
 
@@ -268,17 +269,20 @@ test('the inspector policy refuses git grep with a pager command',t=>{
 test('the inspector policy skips the value of git --attr-source before the subcommand',t=>{
   const blocked=inspectorBlocks(t);
   assert.equal(blocked('git --attr-source status push origin HEAD'),true);
+  assert.equal(blocked('git --exec-path=x log'),true);
+  assert.equal(blocked('git --attr-source=HEAD log'),false);
+  assert.equal(blocked('git --unknown-opt log'),true);
 });
 
 test('the inspector policy refuses a program name the shell builds by expansion',t=>{
   const blocked=inspectorBlocks(t);
-  for(const command of ['{git,push,origin,HEAD}','gi\t push origin HEAD',"$'git' push origin HEAD",'G=git; $G push origin HEAD','G=git; "$G" push origin HEAD'])
+  for(const command of ['{git,push,origin,HEAD}','gi\\t push origin HEAD',"$'git' push origin HEAD",'G=git; $G push origin HEAD','G=git; "$G" push origin HEAD'])
     assert.equal(blocked(command),true,command);
 });
 
 test('the inspector policy reads gh verbs after a flag it does not know',t=>{
   const blocked=inspectorBlocks(t);
-  for(const command of ['gh pr -b view merge 28 --squash','gh pr --body view merge 28 --squash'])
+  for(const command of ['gh pr -b view merge 28 --squash','gh pr --body view merge 28 --squash','gh pr --body x view merge'])
     assert.equal(blocked(command),true,command);
   assert.equal(blocked('gh pr checks 28 -R ostracn/almux'),false);
 });
