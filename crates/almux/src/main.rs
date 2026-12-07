@@ -10,7 +10,7 @@ fn main() {
     let explicit_port = args.len() > 1;
     let result = parse_args(&args).and_then(|command| match command {
         Command::Serve { port } => serve(port, explicit_port),
-        Command::Status => status(),
+        Command::Status { watch, json } => status(watch, json),
         Command::Setup(args) => setup(&args),
         Command::Mailbox(args) => mailbox(&args),
         Command::Run(args) => {
@@ -115,36 +115,71 @@ fn setup(args: &[String]) -> Result<(), String> {
     }
 }
 
-fn status() -> Result<(), String> {
+fn status(watch: Option<u64>, json: bool) -> Result<(), String> {
     const NOT_RUNNING: &str = "almux is not running; start it with `almux serve`";
     let text =
         std::fs::read_to_string(home().join("serve.json")).map_err(|_| NOT_RUNNING.to_string())?;
     let info: serde_json::Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
     let port = info["port"].as_u64().ok_or("serve.json has no port")?;
     let key = info["key"].as_str().ok_or("serve.json has no key")?;
-    let report: StatusReport = runtime()?.block_on(async {
-        let response = reqwest::Client::builder()
-            .no_proxy()
-            .build()
+    let rt = runtime()?;
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .map_err(|e| e.to_string())?;
+    loop {
+        let report: StatusReport = rt.block_on(async {
+            let response = client
+                .get(format!("http://127.0.0.1:{port}/api/status"))
+                .header("x-almux-key", key)
+                .send()
+                .await
+                .map_err(|_| NOT_RUNNING.to_string())?;
+            response
+                .error_for_status()
+                .map_err(|e| e.to_string())?
+                .json()
+                .await
+                .map_err(|e| e.to_string())
+        })?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
             .map_err(|e| e.to_string())?
-            .get(format!("http://127.0.0.1:{port}/api/status"))
-            .header("x-almux-key", key)
-            .send()
-            .await
-            .map_err(|_| NOT_RUNNING.to_string())?;
-        response
-            .error_for_status()
-            .map_err(|e| e.to_string())?
-            .json()
-            .await
-            .map_err(|e| e.to_string())
-    })?;
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_err(|e| e.to_string())?
-        .as_secs_f64();
-    print!("{}", render_table(&report, now));
-    Ok(())
+            .as_secs_f64();
+        let Some(seconds) = watch else {
+            print_report(&report, now, json)?;
+            return Ok(());
+        };
+        if !json {
+            print!("\x1b[2J\x1b[H"); // clear the screen and move to the top
+        }
+        print_report(&report, now, json)?;
+        std::thread::sleep(std::time::Duration::from_secs(seconds));
+    }
+}
+
+/// Color only on a real terminal, and never when NO_COLOR is set.
+fn color() -> bool {
+    use std::io::IsTerminal;
+    std::io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none()
+}
+
+/// --json prints the report as one line of JSON (so --watch --json gives one line per refresh).
+fn print_report(report: &StatusReport, now: f64, json: bool) -> Result<(), String> {
+    use std::io::Write;
+    let text = if json {
+        format!(
+            "{}\n",
+            serde_json::to_string(report).map_err(|e| e.to_string())?
+        )
+    } else {
+        render_table(report, now, color())
+    };
+    let mut out = std::io::stdout().lock();
+    match out.write_all(text.as_bytes()).and_then(|_| out.flush()) {
+        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => std::process::exit(0), // e.g. piped into head
+        other => other.map_err(|e| e.to_string()),
+    }
 }
 
 fn mailbox(args: &[String]) -> Result<(), String> {

@@ -23,8 +23,60 @@ fn serve_takes_an_optional_port() {
 
 #[test]
 fn status_takes_no_arguments() {
-    assert_eq!(parse_args(&args(&["status"])), Ok(Command::Status));
+    assert_eq!(
+        parse_args(&args(&["status"])),
+        Ok(Command::Status {
+            watch: None,
+            json: false
+        })
+    );
     assert!(parse_args(&args(&["status", "extra"])).is_err());
+}
+
+#[test]
+fn status_takes_json_and_watch() {
+    let status = |flags: &[&str]| {
+        let mut a = vec!["status"];
+        a.extend(flags);
+        parse_args(&args(&a))
+    };
+    assert_eq!(
+        status(&["--json"]),
+        Ok(Command::Status {
+            watch: None,
+            json: true
+        })
+    );
+    assert_eq!(
+        status(&["--watch"]),
+        Ok(Command::Status {
+            watch: Some(2),
+            json: false
+        })
+    );
+    assert_eq!(
+        status(&["--watch", "5"]),
+        Ok(Command::Status {
+            watch: Some(5),
+            json: false
+        })
+    );
+    assert_eq!(
+        status(&["--json", "--watch", "10"]),
+        Ok(Command::Status {
+            watch: Some(10),
+            json: true
+        })
+    );
+    assert_eq!(
+        status(&["--watch", "--json"]),
+        Ok(Command::Status {
+            watch: Some(2),
+            json: true
+        })
+    );
+    assert!(status(&["--watch", "0"]).is_err());
+    assert!(status(&["--bogus"]).is_err());
 }
 
 #[test]
@@ -98,7 +150,7 @@ fn the_table_names_logins_states_utilization_and_sessions() {
     tokens.output = 4;
     tokens.cache_read = 8;
     tokens.cache_write = 2;
-    let text = render_table(&report, 1_796_299_200.0);
+    let text = render_table(&report, 1_796_299_200.0, false);
     for needle in [
         "personal",
         "resting",
@@ -106,11 +158,12 @@ fn the_table_names_logins_states_utilization_and_sessions() {
         "12%",
         "work",
         "healthy",
-        "session-abc",
-        "request req-a attempt 1: personal (HTTP 429)\n  request req-a attempt 2: work (HTTP 200)",
-        "latest: input 3, output 4, cache read 8, write 2, context 13,",
-        "1234",
+        "session-",
+        "personal 429 → work 200",
+        "13",    // context of the latest call
+        "1,323", // fresh input 1234 + cache read 89
         "567",
+        "partial usage",
     ] {
         assert!(text.contains(needle), "missing {needle:?} in:\n{text}");
     }
@@ -174,4 +227,45 @@ fn mailbox_runs_the_plugin_script_and_reports_its_failure() {
     assert_eq!(failed.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&failed.stderr).contains("mailbox exited"));
     std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn the_latest_request_column_shows_the_newest_request_the_store_returns() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = state::Store::open(&dir.path().join("state.db")).unwrap();
+    for (id, n, login, status) in [
+        ("req-old", 1, "work", Some(429)),
+        ("req-old", 2, "personal", Some(200)),
+        ("req-new", 1, "arissa", Some(200)),
+    ] {
+        store
+            .record_attempt("s", login, &Default::default(), 1., Some((id, n, status)))
+            .unwrap();
+    }
+    let report = StatusReport {
+        logins: vec![],
+        sessions: vec![SessionStatus {
+            id: "s".into(),
+            login: "arissa".into(),
+            requests: 2,
+            input_tokens: 0,
+            output_tokens: 0,
+            cache_read_tokens: 0,
+            elapsed_ms: 0,
+            cost_usd: None,
+            recent_attempts: store.recent_attempts("s").unwrap(),
+            latest: None,
+            cache_write_tokens: 0,
+            last_seen: 1.,
+        }],
+    };
+    let text = render_table(&report, 1., false);
+    assert!(
+        text.contains("│ arissa 200 "),
+        "newest request missing in:\n{text}"
+    );
+    assert!(
+        !text.contains("work 429"),
+        "older request shown as latest in:\n{text}"
+    );
 }
