@@ -99,6 +99,22 @@ max_lanes = 4           # conversations kept alive at once; the least recently a
 
 Only the main thread of a session with cache marks is kept, never sub-agents, forks, titles or classifiers. The body and headers (login included) live in memory only. A conversation stops being pinged on a 429, any other 4xx, 3 failures in a row, a reply that read nothing from the cache, or the idle cap. Pings are recorded as keepalive calls in `almux status`. `POST /api/session/end` with `x-almux-key` and `{"session_id": "..."}` stops a session's lanes at once.
 
+## Roles, plugins and the proof suite
+
+Owner commands (refused inside a role session; see the [mailbox guide](plugins/almux/README.md)):
+
+```sh
+almux role list | show <role> | new <role> [--description text] [--prompt text]
+almux adopt <plugin-dir> [name]     # quarantine, scan, pin; origin and digest in the provenance file
+almux plugins | verify <name> | unadopt <name>
+almux assign <profile> <role> <name> [--remove]
+almux admin-mcp                     # owner-only MCP server for the same actions; never added to a launch
+```
+
+Each session also carries an identity (role, lead, feature, attempt, project) that the proxy passes to the almnc worker and shows in `almux status --json`.
+
+`node proof/run.mjs [--slow]` drives the real binary against a fake upstream and writes one snapshot per feature to `proof/snapshots/`; `00-index.txt` lists each result.
+
 ## Claude mailbox
 
 Start a mailbox-enabled session with `almux mailbox run`. Use `/almux:inbox`, `/almux:reply`, and `/almux:focus` across panes. See the [mailbox guide](plugins/almux/README.md) for live delivery, profile selection, and restart recovery.
