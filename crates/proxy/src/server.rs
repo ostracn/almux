@@ -353,27 +353,53 @@ fn prepare_message(
     if keepalive || session.is_empty() {
         return (body, rates);
     }
-    let Some(message) = request
-        .get_mut("messages")
-        .and_then(Value::as_array_mut)
-        .and_then(|m| m.last_mut())
-        .filter(|m| m["role"] == "user")
-    else {
+    let Some(messages) = request.get_mut("messages").and_then(Value::as_array_mut) else {
         return (body, rates);
     };
-    let Ok(Some(snapshot)) = app.store.latest(session, true) else {
-        return (body, rates);
-    };
-    let note = format!("[almux previous call] {}", json!(snapshot));
-    match &mut message["content"] {
-        Value::String(text) => {
-            text.push_str("\n\n");
-            text.push_str(&note)
+    let last = messages.len().saturating_sub(1);
+    let mut changed = false;
+    for (idx, message) in messages.iter_mut().enumerate() {
+        if message["role"] != "user" {
+            continue;
         }
-        Value::Array(blocks) => blocks.push(json!({"type":"text","text":note})),
-        _ => return (body, rates),
+        let digest = digest(message);
+        let note = match app.store.note(session, idx, &digest) {
+            Ok(Some(note)) => note,
+            _ if idx == last => {
+                let Ok(Some(snapshot)) = app.store.latest(session, true) else {
+                    continue;
+                };
+                let note = format!("[almux previous call] {}", json!(snapshot));
+                let _ = app.store.save_note(session, idx, &digest, &note);
+                note
+            }
+            _ => continue,
+        };
+        match &mut message["content"] {
+            Value::String(text) => {
+                text.push_str("\n\n");
+                text.push_str(&note)
+            }
+            Value::Array(blocks) => blocks.push(json!({"type":"text","text":note})),
+            _ => continue,
+        }
+        changed = true;
+    }
+    if !changed {
+        return (body, rates);
     }
     (Bytes::from(request.to_string()), rates)
+}
+
+fn digest(message: &serde_json::Value) -> String {
+    use sha2::{Digest, Sha256};
+    let mut plain = message.clone();
+    if let Some(blocks) = plain["content"].as_array_mut() {
+        for block in blocks.iter_mut().filter_map(|b| b.as_object_mut()) {
+            block.shift_remove("cache_control");
+        }
+    }
+    format!("{:x}", Sha256::digest(plain.to_string().as_bytes()))
 }
 
 async fn handle(
