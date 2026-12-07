@@ -113,14 +113,14 @@ test('a parent may have at most four active delegated panes',t=>{
   const options={home,script,git:()=>{throw new Error('not a repo');},muxCall:(binary,args)=>args[0]==='show-options'?JSON.stringify(['work','parent']):'%'+(n++)};
   const open=task=>dispatchPane(db,{profile:'work',parent:'parent',prompt:'do '+task,task},options);
   const jobs=['a','b','c','d'].map(open);
-  assert.throws(()=>open('e'),/Four delegated panes/);
+  assert.throws(()=>open('e'),/panes.max_concurrent=4 reached/);
   // Every active state counts; a finished child frees a slot.
   const setState=db.prepare('UPDATE pane_tasks SET state=? WHERE child=?');
   setState.run('starting',jobs[0].child);
-  assert.throws(()=>open('e'),/Four delegated panes/);
+  assert.throws(()=>open('e'),/panes.max_concurrent=4 reached/);
   setState.run('exited',jobs[1].child);
   assert.equal(open('e').state,'opened');
-  assert.throws(()=>open('f'),/Four delegated panes/);
+  assert.throws(()=>open('f'),/panes.max_concurrent=4 reached/);
   setState.run('failed',jobs[2].child);
   assert.equal(open('f').state,'opened');
 });

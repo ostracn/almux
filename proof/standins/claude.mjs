@@ -54,7 +54,7 @@ const almux = async (tool, input) => {
 const workers = async () => JSON.parse((await almux('workers', {})).text);
 const sleep = ms => new Promise(done => setTimeout(done, ms));
 
-if (env.STANDIN_REQUEST === '1') {
+async function request() {
   const sent = { 'content-type': 'application/json', 'x-claude-code-session-id': session, 'anthropic-version': '2023-06-01' };
   for (const h of headers) { const i = h.indexOf(':'); sent[h.slice(0, i).trim()] = h.slice(i + 1).trim(); }
   const body = { model: 'claude-proof', max_tokens: 16, stream: true, messages: [{ role: 'user', content: 'stand-in hello' }] };
@@ -62,6 +62,7 @@ if (env.STANDIN_REQUEST === '1') {
   record.actions.push({ request: 'POST /v1/messages via ANTHROPIC_BASE_URL', status: res.status });
   await res.text();
 }
+if (env.STANDIN_REQUEST === '1') await request();
 
 if (env.STANDIN_PLAN === 'orchestrator') {
   record.actions.push({ open_pane: 'finish-me', result: await almux('open_pane', { task: 'finish-me', prompt: 'FINISH: write the report' }) });
@@ -80,6 +81,26 @@ if (env.STANDIN_PLAN === 'orchestrator') {
 if (env.STANDIN_PLAN === 'identity') {
   record.actions.push({ open_pane: 'build', result: await almux('open_pane', { task: 'build', role: 'builder', prompt: 'FINISH: build feature A' }) });
   for (let i = 0; i < 150 && !(await workers()).find(w => w.task === 'build')?.report; i++) await sleep(100);
+}
+
+if (env.STANDIN_PLAN === 'limits') {
+  for (const task of ['first', 'second', 'third'])
+    record.actions.push({ open_pane: task + ' (builder)', result: await almux('open_pane', { task, role: 'builder', prompt: 'CACHE ' + task }) });
+  record.actions.push({ open_pane: 'review (reviewer)', result: await almux('open_pane', { task: 'review', role: 'reviewer', prompt: 'CACHE review' }) });
+  writeFileSync(join(env.STANDIN_OUT, 'go'), '');
+  for (let i = 0; i < 300 && (await workers()).filter(w => w.report).length < 2; i++) await sleep(100);
+}
+
+if (env.STANDIN_PLAN === 'limits-depth') {
+  record.actions.push({ open_pane: 'grandchild (builder)', result: await almux('open_pane', { task: 'grandchild', role: 'builder', prompt: 'CACHE grandchild' }) });
+}
+
+if (env.ALMUX_PARENT_SESSION && args.at(-1)?.startsWith('CACHE')) {
+  for (let i = 0; i < 600 && !existsSync(join(env.STANDIN_OUT, 'go')); i++) await sleep(100);
+  await sleep(1000);
+  await request();
+  await sleep(1000);
+  record.actions.push({ finish_worker: await almux('finish_worker', { state: 'completed', summary: 'Cached', checks: 'none' }) });
 }
 
 if (env.ALMUX_PARENT_SESSION && args.at(-1)?.startsWith('FINISH')) {

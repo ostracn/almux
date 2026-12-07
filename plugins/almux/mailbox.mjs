@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { reviewWorker } from './outcomes.mjs';
 import { finishWorker } from './workers.mjs';
 import { initInspections, inspections, recordVerdict } from './inspections.mjs';
-import { workerStatus, initPanes, registerParent, dispatchPane, claimPane } from './panes.mjs';
+import { workerStatus, initPanes, registerParent, dispatchPane, claimPane, paneLimits, staggerLaunch } from './panes.mjs';
 import { roleCatalog, roleName, catalogTools, discard, catalogRole } from './catalog.mjs';
 import { ensureService } from './service.mjs';
 import { configureStartup, pinStartup, prepareSettings } from './startup.mjs';
@@ -165,7 +165,7 @@ async function run(job) {
   const delegated = job || env.ALMUX_PARENT_SESSION || db.prepare(
     'SELECT 1 FROM pane_tasks WHERE profile=? AND child=?'
   ).get(ctx.profile,session);
-  if(!delegated && pane) registerParent(db,{...ctx,session},resolve(env.CLAUDE_CONFIG_DIR || join(homedir(),'.claude')),live,env);
+  if(pane && (!delegated || ctx.role==='orchestrator')) registerParent(db,{...ctx,session},resolve(env.CLAUDE_CONFIG_DIR || join(homedir(),'.claude')),live,env);
   else db.prepare('DELETE FROM pane_orchestrators WHERE profile=? AND session=?').run(ctx.profile,session);
   const identity=recordIdentity(db,{profile:ctx.profile,session,role:ctx.role,env,project:process.cwd(),configHome:resolve(env.CLAUDE_CONFIG_DIR || join(homedir(),'.claude'))});
   const catalog=role.launch(session);
@@ -288,6 +288,7 @@ try {
       env.CLAUDE_CONFIG_DIR=job.config_dir;
       env.ANTHROPIC_BASE_URL='http://127.0.0.1:'+serviceInfo().port;
       process.chdir(job.cwd);
+      await staggerLaunch(db,job,paneLimits(home,job.profile).stagger_seconds);
       await run(job);
       finishWorker(db,job.profile,job.child,process.exitCode?'failed':'exited',process.exitCode?'Claude exited with code '+process.exitCode:'Session exited without an explicit completion report');
     } catch(error) {
