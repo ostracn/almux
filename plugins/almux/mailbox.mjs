@@ -104,8 +104,8 @@ async function requestPane({task,prompt,role}) {
 function altHook(env){
   const exe=env.ALMUX_ALT || 'alt';
   if(exe==='off')return null;
-  const probe=spawnSync(exe,['--version'],{stdio:'ignore',env});
-  if(probe.error)return null;
+  const probe=spawnSync(exe,['--version'],{encoding:'utf8',env});
+  if(probe.error || !/usage: alt hook/.test((probe.stdout||'')+(probe.stderr||'')))return null;
   return JSON.stringify(exe)+' hook claude';
 }
 
