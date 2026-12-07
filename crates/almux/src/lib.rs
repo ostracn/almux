@@ -6,7 +6,7 @@ pub const DEFAULT_PORT: u16 = 7878;
 pub const DEFAULT_PROFILE: &str = "default";
 pub const DEFAULT_ROLE: &str = "orchestrator";
 
-const USAGE: &str = "usage: almux serve [--port N] | almux setup [show | get <key> | set <key> <value> | unset login.<name>] | almux [run [<profile> [<role>]]] [-- <claude args>] | almux status [--json] [--watch [seconds]] | almux adopt <dir> | unadopt|verify <name> | plugins | assign <profile> <role> <name> [--remove] | almux role list | show <role> | new <role> | almux mailbox <command> [args]";
+const USAGE: &str = "usage: almux serve [--port N] | almux setup [show | get <key> | set <key> <value> | unset login.<name>] | almux [run [<profile> [<role>]]] [-- <claude args>] | almux status [--json] [--watch [seconds]] | almux adopt <dir> | unadopt|verify <name> | plugins | assign <profile> <role> <name> [--remove] | almux admin-mcp | almux role list | show <role> | new <role> | almux mailbox <command> [args]";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
@@ -35,7 +35,7 @@ pub fn parse_args(args: &[String]) -> Result<Command, String> {
             .parse()
             .map(|port| Command::Serve { port })
             .map_err(|_| USAGE.to_string()),
-        [cmd @ ("adopt" | "unadopt" | "verify" | "plugins" | "assign"), rest @ ..] => {
+        [cmd @ ("adopt" | "unadopt" | "admin-mcp" | "verify" | "plugins" | "assign"), rest @ ..] => {
             Ok(Command::Mailbox(
                 std::iter::once(cmd.to_string())
                     .chain(rest.iter().map(|s| s.to_string()))
