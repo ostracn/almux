@@ -35,8 +35,17 @@ pub struct SessionStatus {
     pub last_seen: f64,
 }
 
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct CompactionStatus {
+    pub enabled: bool,
+    pub degraded: Option<String>,
+    pub recent: Vec<state::CompactionRecord>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StatusReport {
     pub logins: Vec<LoginStatus>,
     pub sessions: Vec<SessionStatus>,
+    #[serde(default)]
+    pub compaction: CompactionStatus,
 }

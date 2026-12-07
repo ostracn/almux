@@ -64,6 +64,7 @@ async fn a_ping_keeps_the_sessions_cost_estimate() {
     let running = start(Options {
         home: home.path().to_path_buf(),
         config: Config {
+            compaction: Default::default(),
             mode: Mode::Fallback,
             cooldown_minutes: 30.0,
             keepalive: Keepalive {

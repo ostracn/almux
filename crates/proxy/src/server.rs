@@ -54,8 +54,16 @@ const CLIENT_KEY: &str = "x-api-key";
 const MAX_REQUEST_BYTES: usize = 32 * 1024 * 1024;
 const REFRESH_RETRY_SECS: f64 = 15.0 * 60.0;
 
+#[derive(Clone, Copy)]
+struct Footprint {
+    tokens: u64,
+    at: f64,
+}
+
 struct App {
     startup: crate::startup::Startup,
+    compaction: crate::compaction::Compaction,
+    footprints: Mutex<HashMap<String, Footprint>>,
     config: Config,
     home: PathBuf,
     upstream: String,
@@ -264,8 +272,15 @@ fn upstream_request(
     parts: &axum::http::request::Parts,
     body: &Bytes,
     authorization: HeaderValue,
+    identity: bool,
 ) -> reqwest::RequestBuilder {
-    let headers = upstream_headers(&parts.headers, authorization);
+    let mut headers = upstream_headers(&parts.headers, authorization);
+    if identity {
+        headers.insert(
+            header::ACCEPT_ENCODING,
+            HeaderValue::from_static("identity"),
+        );
+    }
     let pq = parts.uri.path_and_query().map(|p| p.as_str()).unwrap_or("");
     app.client
         .post(format!("{}{}", app.upstream, pq))
@@ -294,6 +309,8 @@ struct Attempt {
     http_status: Option<u16>,
     keepalive: bool,
     rates: Option<[f64; 4]>,
+    lane: Option<String>,
+    observe: Option<String>,
 }
 
 impl Attempt {
@@ -316,6 +333,16 @@ impl Attempt {
             keepalive: self.keepalive,
             cost_usd,
         };
+        if let (Some(lane), true) = (&self.lane, complete) {
+            let footprint = Footprint {
+                tokens: tokens.input + tokens.cache_read + tokens.cache_write,
+                at: now(),
+            };
+            app.footprints
+                .lock()
+                .unwrap()
+                .insert(lane.clone(), footprint);
+        }
         let total = tokens.input + tokens.output + tokens.cache_read + tokens.cache_write;
         if total > 0 {
             let _ = app.store.record_window(login, now(), total, false);
@@ -448,6 +475,9 @@ async fn handle(
         if let Some(entry) = arm {
             app.keepalive.arm(app, entry, 429);
         }
+        if let Some(id) = attempt.observe.take() {
+            app.compaction.observe(&id, 429, login, &bytes).await;
+        }
         return (builder.body(Body::from(bytes)).unwrap(), limited);
     }
     let encoding = header_str(resp.headers(), "content-encoding");
@@ -461,6 +491,7 @@ async fn handle(
         let mut eof = false;
         let mut stream = resp.bytes_stream();
         let mut scanner = UsageScanner::new(encoding.as_deref());
+        let mut reply = attempt.observe.as_ref().map(|_| Vec::new());
         loop {
             let chunk = tokio::select! {
                 _ = tx.closed() => break,
@@ -473,6 +504,9 @@ async fn handle(
             match chunk {
                 Ok(b) => {
                     scanner.feed(&b);
+                    if let Some(reply) = reply.as_mut() {
+                        reply.extend_from_slice(&b);
+                    }
                     if tx.send(Ok(b)).await.is_err() {
                         break;
                     }
@@ -489,6 +523,9 @@ async fn handle(
             app.keepalive.arm(&app, entry, status);
         }
         drop(tx);
+        if let (Some(id), Some(reply)) = (attempt.observe.take(), reply) {
+            app.compaction.observe(&id, status, &login, &reply).await;
+        }
     });
     let body = Body::from_stream(tokio_stream_from(rx));
     (builder.body(body).unwrap(), false)
@@ -558,13 +595,41 @@ where
         body
     };
     let client = body.clone();
-    let (body, rates) = if messages {
-        prepare_message(&app, &session, body, keepalive)
-    } else {
-        (body, None)
-    };
+    let compacting = messages && !keepalive && !session.is_empty() && app.config.compaction.enabled;
+    let lane = compacting
+        .then(|| serde_json::from_slice(&client).ok())
+        .flatten()
+        .and_then(|request| keepalive::lane_for(&parts.headers, &session, &request));
     let Ok(request_id) = random_key() else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    let outbound = |number: u32, login: String, recompact: bool| {
+        let (app, parts, session, lane, request_id, body) =
+            (&app, &parts, &session, &lane, &request_id, &body);
+        async move {
+            let (sent, observe) = if compacting {
+                let attempt = Compacting {
+                    request_id,
+                    number,
+                    session,
+                    lane: lane.as_deref(),
+                    login: &login,
+                };
+                compact(app, &parts.headers, attempt, body, recompact).await?
+            } else {
+                (body.clone(), None)
+            };
+            Ok::<_, Response>(if messages {
+                let (sent, rates) = prepare_message(app, session, sent, keepalive);
+                (sent, rates, observe)
+            } else {
+                (sent, None, observe)
+            })
+        }
+    };
+    let (body, rates, first_observe) = match outbound(1, login.clone(), false).await {
+        Ok(prepared) => prepared,
+        Err(reply) => return reply,
     };
     let kept = keepalive::Kept::new(
         &app,
@@ -575,22 +640,25 @@ where
         rates,
         messages && !keepalive,
     );
-    let arm = |login: &str, auth: &HeaderValue| {
+    let arm = |login: &str, auth: &HeaderValue, body: &Bytes| {
         kept.as_ref()
-            .map(|k| k.entry(login, upstream_headers(&parts.headers, auth.clone())))
+            .map(|k| k.entry(login, upstream_headers(&parts.headers, auth.clone()), body))
     };
-    let attempt = |number| Attempt {
+    let attempt = |number, observe| Attempt {
         started: std::time::Instant::now(),
         number,
         request_id: request_id.clone(),
         http_status: None,
         keepalive,
         rates,
+        lane: lane.clone(),
+        observe,
     };
-    let first_attempt = attempt(1);
-    let first_arm = arm(&login, &auth);
+    let identity = first_observe.is_some();
+    let first_attempt = attempt(1, first_observe);
+    let first_arm = arm(&login, &auth, &body);
     let first_busy = kept.as_ref().map(|k| k.busy(&app));
-    let Ok(resp) = send(upstream_request(&app, &parts, &body, auth)).await else {
+    let Ok(resp) = send(upstream_request(&app, &parts, &body, auth, identity)).await else {
         first_attempt.record(&app, &session, &login, Default::default(), false);
         return StatusCode::BAD_GATEWAY.into_response();
     };
@@ -610,11 +678,15 @@ where
     let Some((next, auth)) = pick(&app, &session, &[login.as_str()]).await else {
         return first;
     };
+    let Ok((body, _, retry_observe)) = outbound(2, next.clone(), true).await else {
+        return first;
+    };
     // Like almnc: the second login's reply replaces the first 429 only when it succeeded.
-    let retry = attempt(2);
-    let retry_arm = arm(&next, &auth);
+    let identity = retry_observe.is_some();
+    let retry = attempt(2, retry_observe);
+    let retry_arm = arm(&next, &auth, &body);
     let retry_busy = kept.as_ref().map(|k| k.busy(&app));
-    match send(upstream_request(&app, &parts, &body, auth)).await {
+    match send(upstream_request(&app, &parts, &body, auth, identity)).await {
         Ok(resp) => {
             let use_reply = resp.status().as_u16() < 400;
             let (response, _) =
@@ -630,6 +702,78 @@ where
             first
         }
     }
+}
+
+struct Compacting<'a> {
+    request_id: &'a str,
+    number: u32,
+    session: &'a str,
+    lane: Option<&'a str>,
+    login: &'a str,
+}
+
+/// One compaction decision for one outbound attempt, always from the body Claude Code sent.
+/// Ok((body to send, almnc's id for observe)), or Err(the refusal to answer with instead).
+async fn compact(
+    app: &App,
+    headers: &HeaderMap,
+    attempt: Compacting<'_>,
+    body: &Bytes,
+    recompact: bool,
+) -> Result<(Bytes, Option<String>), Response> {
+    let seen = attempt
+        .lane
+        .and_then(|lane| app.footprints.lock().unwrap().get(lane).copied());
+    let ttl = serde_json::from_slice(body)
+        .ok()
+        .and_then(|request| keepalive::ttl_for(&request));
+    let hints = crate::compaction::Hints {
+        context_tokens: seen.map(|s| s.tokens),
+        cold: if recompact {
+            Some(true)
+        } else {
+            seen.zip(ttl).map(|(s, ttl)| now() - s.at > ttl)
+        },
+        recompact,
+    };
+    let id = format!("{}-{}", attempt.request_id, attempt.number);
+    let (outcome, result) = match app
+        .compaction
+        .rewrite(&id, headers, body, attempt.login, hints)
+        .await
+    {
+        Ok(crate::compaction::Outcome::Body(sent)) => {
+            let outcome = if sent == *body {
+                "unchanged"
+            } else {
+                "rewritten"
+            };
+            (outcome, Ok((sent, Some(id))))
+        }
+        Ok(crate::compaction::Outcome::Reply(status, reply)) => {
+            let response = Response::builder()
+                .status(status)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(reply))
+                .unwrap_or_else(|_| StatusCode::BAD_GATEWAY.into_response());
+            ("refused", Err(response))
+        }
+        Err(_) => ("degraded", Ok((body.clone(), None))),
+    };
+    let record = state::CompactionRecord {
+        request_id: attempt.request_id.to_string(),
+        attempt: attempt.number,
+        session: attempt.session.to_string(),
+        context_tokens: hints.context_tokens,
+        cold: hints.cold,
+        recompact,
+        outcome: outcome.into(),
+        at: now(),
+    };
+    if let Err(err) = app.store.record_compaction(&record) {
+        eprintln!("almux: recording compaction failed: {err}");
+    }
+    result
 }
 
 #[derive(serde::Deserialize, serde::Serialize)]
@@ -802,7 +946,17 @@ async fn status(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
             last_seen: s.last_seen,
         })
         .collect();
-    Json(StatusReport { logins, sessions }).into_response()
+    let compaction = crate::status::CompactionStatus {
+        enabled: app.config.compaction.enabled,
+        degraded: app.compaction.degraded(),
+        recent: app.store.recent_compactions(10).unwrap_or_default(),
+    };
+    Json(StatusReport {
+        logins,
+        sessions,
+        compaction,
+    })
+    .into_response()
 }
 
 #[cfg(unix)]
@@ -841,6 +995,8 @@ pub async fn start(options: Options) -> std::io::Result<Running> {
         .collect();
     let app = Arc::new(App {
         startup: Default::default(),
+        compaction: Default::default(),
+        footprints: Mutex::default(),
         config: options.config,
         home: options.home,
         upstream: options.upstream.trim_end_matches('/').to_string(),
@@ -884,6 +1040,8 @@ mod pane_tests {
         let home = tempfile::tempdir().unwrap();
         let app = Arc::new(App {
             startup: Default::default(),
+            compaction: Default::default(),
+            footprints: Default::default(),
             config: pool::config::parse("").unwrap(),
             home: home.path().to_owned(),
             upstream: String::new(),
@@ -983,6 +1141,8 @@ mod relay_tests {
         let app = Arc::new(App {
             config,
             startup: Default::default(),
+            compaction: Default::default(),
+            footprints: Default::default(),
             home: home.path().into(),
             upstream: "http://upstream.invalid".into(),
             runner: Arc::new(creds::SystemRunner::default()),

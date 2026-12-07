@@ -1,3 +1,4 @@
+mod compaction;
 pub mod server;
 pub mod sse;
 mod startup;

@@ -18,8 +18,8 @@ const MAX_FAILS: u32 = 3;
 const BUSY_RETRY: f64 = 5.0; // seconds before trying again when a real request is in flight
 const PING_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// Seconds until the ping: 0.9 x the shortest ttl among the body's cache marks, or None when it has none.
-fn delay_for(body: &Value) -> Option<f64> {
+/// The shortest ttl in seconds among the body's cache marks, or None when it has none.
+pub(super) fn ttl_for(body: &Value) -> Option<f64> {
     let mut shortest: Option<f64> = None;
     let mut walk = |blocks: Option<&Value>| {
         for block in blocks.and_then(Value::as_array).into_iter().flatten() {
@@ -34,7 +34,12 @@ fn delay_for(body: &Value) -> Option<f64> {
     for message in body["messages"].as_array().into_iter().flatten() {
         walk(message.get("content"));
     }
-    shortest.map(|s| s * FACTOR)
+    shortest
+}
+
+/// Seconds until the ping: 0.9 x the shortest ttl among the body's cache marks, or None when it has none.
+fn delay_for(body: &Value) -> Option<f64> {
+    ttl_for(body).map(|s| s * FACTOR)
 }
 
 /// The smallest max_tokens that keeps the request valid. Thinking with a budget needs max_tokens above the budget.
@@ -98,7 +103,7 @@ fn typed_text(message: &Value) -> String {
 
 /// One conversation thread: the session and its first human text (so `/clear` starts a new lane), or None when
 /// the request is not the main thread: no tools (titles, classifiers), a sub-agent, a fork, or a non-main class.
-fn lane_for(headers: &HeaderMap, session: &str, request: &Value) -> Option<String> {
+pub(super) fn lane_for(headers: &HeaderMap, session: &str, request: &Value) -> Option<String> {
     let text = |name: &str| {
         headers
             .get(name)
@@ -145,7 +150,6 @@ pub(super) struct Kept {
     lane: String,
     session: String,
     path: String,
-    body: Bytes,
     rates: Option<[f64; 4]>,
     delay: Option<f64>,
 }
@@ -179,20 +183,19 @@ impl Kept {
                 .map(|p| p.as_str())
                 .unwrap_or("")
                 .to_string(),
-            body: body.clone(),
             rates,
             delay: delay_for(&request),
         })
     }
 
-    pub(super) fn entry(&self, login: &str, mut headers: HeaderMap) -> Entry {
+    pub(super) fn entry(&self, login: &str, mut headers: HeaderMap, body: &Bytes) -> Entry {
         headers.insert("accept-encoding", HeaderValue::from_static("identity"));
         Entry {
             lane: self.lane.clone(),
             session: self.session.clone(),
             login: login.to_string(),
             path: self.path.clone(),
-            body: self.body.clone(),
+            body: body.clone(),
             headers,
             rates: self.rates,
             delay: self.delay,
@@ -352,6 +355,9 @@ async fn tick(app: &Arc<App>, entry: Arc<Entry>) {
         entry.fails.store(0, Ordering::SeqCst);
         if tokens.cache_read == 0 {
             return state.remove(&entry.lane); // nothing was read: the entry is already gone
+        }
+        if let Some(seen) = app.footprints.lock().unwrap().get_mut(&entry.lane) {
+            seen.at = now();
         }
     } else if entry.fails.fetch_add(1, Ordering::SeqCst) + 1 >= MAX_FAILS {
         return state.remove(&entry.lane);

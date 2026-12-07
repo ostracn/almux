@@ -3,13 +3,14 @@ use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 use toml_edit::{value, ArrayOfTables, DocumentMut, Item, Table};
 
-pub const KEYS: [&str; 7] = [
+pub const KEYS: [&str; 8] = [
     "mode",
     "cooldown_minutes",
     "port",
     "keepalive.enabled",
     "keepalive.max_idle_minutes",
     "keepalive.max_lanes",
+    "compaction.enabled",
     "login.<name>",
 ];
 
@@ -72,6 +73,7 @@ pub fn get(doc: &DocumentMut, key: &str) -> Result<String, String> {
         "keepalive.enabled" => "false",
         "keepalive.max_idle_minutes" => "240",
         "keepalive.max_lanes" => "4",
+        "compaction.enabled" => "false",
         _ => return Err(unknown(key)),
     };
     Ok(scalar(item).unwrap_or_else(|| default.to_string()))
@@ -104,7 +106,7 @@ pub fn set(doc: &mut DocumentMut, key: &str, text: &str) -> Result<(), String> {
                 .filter(|n| *n >= 1)
                 .ok_or(bad("expected a whole number of at least 1"))?,
         ),
-        "keepalive.enabled" => value(match text {
+        "keepalive.enabled" | "compaction.enabled" => value(match text {
             "true" => true,
             "false" => false,
             _ => return Err(bad("expected true or false")),
@@ -207,7 +209,7 @@ pub fn unset_login(doc: &mut DocumentMut, name: &str) -> Result<(), String> {
 
 pub fn show(doc: &DocumentMut) -> String {
     let mut out = String::new();
-    for key in &KEYS[..6] {
+    for key in &KEYS[..KEYS.len() - 1] {
         out += &format!("{key} = {}\n", get(doc, key).unwrap_or_default());
     }
     let list = logins(doc);

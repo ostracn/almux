@@ -90,6 +90,7 @@ impl Rig {
         )
         .unwrap();
         let config = Config {
+            compaction: Default::default(),
             mode: Mode::Fallback,
             cooldown_minutes: 30.0,
             keepalive: Keepalive {

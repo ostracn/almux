@@ -97,6 +97,7 @@ fn bad_input_is_an_error_with_a_usage_text() {
 #[test]
 fn the_table_names_logins_states_utilization_and_sessions() {
     let report = StatusReport {
+        compaction: Default::default(),
         logins: vec![
             LoginStatus {
                 name: "personal".into(),
@@ -243,6 +244,7 @@ fn the_latest_request_column_shows_the_newest_request_the_store_returns() {
             .unwrap();
     }
     let report = StatusReport {
+        compaction: Default::default(),
         logins: vec![],
         sessions: vec![SessionStatus {
             id: "s".into(),

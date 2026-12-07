@@ -58,6 +58,7 @@ async fn the_startup_workers_rewritten_body_is_what_reaches_upstream() {
     let running = start(Options {
         home: home.path().to_path_buf(),
         config: Config {
+            compaction: Default::default(),
             mode: Mode::Fallback,
             cooldown_minutes: 30.0,
             keepalive: Default::default(),
