@@ -209,10 +209,20 @@ test('the inspector policy sees a command a shell reads from a pipe, a here-stri
     assert.equal(blocked(command),true,command);
 });
 
+test('the inspector guard is an allowlist: unreadable shell forms and writing commands fail closed',t=>{
+  const blocked=inspectorBlocks(t);
+  for(const command of ['bash -c "git log"','zsh -c "git log"','git fetch origin','git pull','git checkout main','git branch -D x','git remote add o u',
+    'gh pr update-branch 28','gh pr -R x merge 1','gh api repos/x','source ./x.sh','. ./x.sh','cat x | sh','echo a; git $(echo log)','rtk bypass git push','timeout 5 git push','git -c core.pager=cat log'])
+    assert.equal(blocked(command),true,command);
+  for(const command of ['git -C C:/wt log --oneline','git --git-dir C:/r/.git status','git branch -a','git remote -v','git config --get user.name',
+    'gh pr checks 28 -R ostracn/almux','timeout 5 node --test','rtk cargo test'])
+    assert.equal(blocked(command),false,command);
+});
+
 test('the inspector policy sees a git alias defined with -c',t=>{
   const blocked=inspectorBlocks(t);
   assert.equal(blocked('git -c alias.p=push p origin HEAD'),true);
-  assert.equal(blocked('git -c core.pager=cat log --oneline'),false);
+  assert.equal(blocked('git -c core.pager=cat log --oneline'),true);
 });
 
 test('the inspector policy refuses a git subcommand it cannot read',t=>{
