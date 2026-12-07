@@ -1168,7 +1168,10 @@ async fn meter_feedback_survives_retry_and_partial_stream() {
     assert_eq!(calls[1].body, calls[2].body);
     let sent: serde_json::Value = serde_json::from_slice(&calls[2].body).unwrap();
     assert_eq!(sent["system"], "stable");
-    let suffix = sent["messages"][0]["content"].as_str().unwrap();
+    let content = sent["messages"][0]["content"].as_array().unwrap();
+    assert_eq!(content.len(), 2);
+    assert_eq!(content[0]["text"], "hello");
+    let suffix = content[1]["text"].as_str().unwrap();
     assert_eq!(suffix.matches("[almux previous call]").count(), 1);
     let meter: state::Call =
         serde_json::from_str(suffix.split_once("[almux previous call] ").unwrap().1).unwrap();

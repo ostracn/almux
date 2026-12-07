@@ -375,14 +375,11 @@ fn prepare_message(
             }
             _ => continue,
         };
-        match &mut message["content"] {
-            Value::String(text) => {
-                text.push_str("\n\n");
-                text.push_str(&note)
-            }
-            Value::Array(blocks) => blocks.push(json!({"type":"text","text":note})),
-            _ => continue,
-        }
+        as_blocks(message);
+        let Some(blocks) = message["content"].as_array_mut() else {
+            continue;
+        };
+        blocks.push(json!({"type":"text","text":note}));
         changed = true;
     }
     if !changed {
@@ -391,9 +388,16 @@ fn prepare_message(
     (Bytes::from(request.to_string()), rates)
 }
 
+fn as_blocks(message: &mut serde_json::Value) {
+    if let Some(text) = message["content"].as_str() {
+        message["content"] = serde_json::json!([{"type": "text", "text": text}]);
+    }
+}
+
 fn digest(message: &serde_json::Value) -> String {
     use sha2::{Digest, Sha256};
     let mut plain = message.clone();
+    as_blocks(&mut plain);
     if let Some(blocks) = plain["content"].as_array_mut() {
         for block in blocks.iter_mut().filter_map(|b| b.as_object_mut()) {
             block.shift_remove("cache_control");
