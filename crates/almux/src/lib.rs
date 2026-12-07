@@ -3,8 +3,10 @@ use proxy::status::StatusReport;
 pub mod setup;
 
 pub const DEFAULT_PORT: u16 = 7878;
+pub const DEFAULT_PROFILE: &str = "default";
+pub const DEFAULT_ROLE: &str = "orchestrator";
 
-const USAGE: &str = "usage: almux serve [--port N] | almux setup [show | get <key> | set <key> <value> | unset login.<name>] | almux run <profile> <role> [-- <claude args>] | almux status [--json] [--watch [seconds]] | almux mailbox <command> [args]";
+const USAGE: &str = "usage: almux serve [--port N] | almux setup [show | get <key> | set <key> <value> | unset login.<name>] | almux [run [<profile> [<role>]]] [-- <claude args>] | almux status [--json] [--watch [seconds]] | almux mailbox <command> [args]";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
@@ -38,7 +40,9 @@ pub fn parse_args(args: &[String]) -> Result<Command, String> {
                 .chain(rest.iter().map(|s| s.to_string()))
                 .collect(),
         )),
-        ["run", _, _, ..] => Ok(Command::Run(args[1..].to_vec())),
+        [] => Ok(Command::Run(launch(&[]))),
+        ["--", ..] => Ok(Command::Run(launch(args))),
+        ["run", ..] => Ok(Command::Run(launch(&args[1..]))),
         ["status", flags @ ..] => parse_status(flags),
         ["setup"]
         | ["setup", "show"]
@@ -47,6 +51,19 @@ pub fn parse_args(args: &[String]) -> Result<Command, String> {
         | ["setup", "unset", _] => Ok(Command::Setup(args.to_vec())),
         _ => Err(USAGE.to_string()),
     }
+}
+
+/// Profile and role come first and are optional; the rest (flags, `-- <claude args>`) is passed on.
+fn launch(words: &[String]) -> Vec<String> {
+    let named = words
+        .iter()
+        .take(2)
+        .take_while(|w| !w.starts_with('-'))
+        .count();
+    let mut out = vec![DEFAULT_PROFILE.to_string(), DEFAULT_ROLE.to_string()];
+    out[..named].clone_from_slice(&words[..named]);
+    out.extend_from_slice(&words[named..]);
+    out
 }
 
 fn parse_status(flags: &[&str]) -> Result<Command, String> {
@@ -297,6 +314,7 @@ pub fn render_table(report: &StatusReport, now: f64, color: bool) -> String {
             }
             let mut row = vec![
                 plain(short(&s.id)),
+                plain(s.cwd.as_deref().map_or("-", label)),
                 plain(s.login.clone()),
                 plain(s.requests.to_string()),
                 plain(grouped(input)),
@@ -317,9 +335,9 @@ pub fn render_table(report: &StatusReport, now: f64, color: bool) -> String {
         })
         .collect();
     let mut headers = vec![
-        "SESSION", "LOGIN", "REQS", "INPUT", "OUTPUT", "CACHED", "CONTEXT",
+        "SESSION", "DIR", "LOGIN", "REQS", "INPUT", "OUTPUT", "CACHED", "CONTEXT",
     ];
-    let mut right = vec![false, false, true, true, true, true, true];
+    let mut right = vec![false, false, false, true, true, true, true, true];
     if show_cost {
         headers.push("API COST");
         right.push(true);
@@ -327,6 +345,15 @@ pub fn render_table(report: &StatusReport, now: f64, color: bool) -> String {
     headers.extend(["LAST SEEN", "LATEST REQUEST"]);
     right.extend([false, false]);
     out + "\n" + &draw(&headers, &right, &rows, color)
+}
+
+/// The last component of a working directory, for either kind of path separator.
+fn label(cwd: &str) -> &str {
+    cwd.trim_end_matches(['/', '\\'])
+        .rsplit(['/', '\\'])
+        .next()
+        .filter(|s| !s.is_empty())
+        .unwrap_or("-")
 }
 
 /// The first 8 characters of an id: enough to tell sessions and requests apart.

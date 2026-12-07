@@ -793,6 +793,7 @@ async fn status(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
             cost_usd: s.cost_usd,
             latest: app.store.latest(&s.id, false).ok().flatten(),
             cache_write_tokens: s.tokens.cache_write,
+            cwd: app.store.session_cwd(&s.id),
             id: s.id,
             login: s.login,
             requests: s.requests,

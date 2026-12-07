@@ -33,6 +33,8 @@ pub struct SessionStatus {
     #[serde(default)]
     pub cache_write_tokens: u64,
     pub last_seen: f64,
+    #[serde(default)]
+    pub cwd: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

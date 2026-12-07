@@ -430,6 +430,19 @@ impl Store {
             .optional()
     }
 
+    pub fn session_cwd(&self, id: &str) -> Option<String> {
+        self.conn
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT json_extract(policy,'$.cwd') FROM startup_sessions WHERE session=?1",
+                [id],
+                |r| r.get(0),
+            )
+            .ok()
+            .flatten()
+    }
+
     pub fn sessions(&self) -> Result<Vec<SessionRow>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
