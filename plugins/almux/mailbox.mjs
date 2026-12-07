@@ -100,6 +100,15 @@ async function requestPane({task,prompt,role}) {
   return res.json();
 }
 
+// ALT adds a usage note to each tool result. It is on when the alt binary exists; ALMUX_ALT=off disables it.
+function altHook(env){
+  const exe=env.ALMUX_ALT || 'alt';
+  if(exe==='off')return null;
+  const probe=spawnSync(exe,['--version'],{encoding:'utf8',env});
+  if(probe.error || !/usage: alt hook/.test((probe.stdout||'')+(probe.stderr||'')))return null;
+  return JSON.stringify(exe)+' hook claude';
+}
+
 async function run(job) {
   let session=randomUUID(), resume=false,live=false,status=false;
   const words=job?[]:[...args];
@@ -159,6 +168,11 @@ async function run(job) {
     flags.unshift(...startupFlags);
     if(catalog.root)flags.push('--plugin-dir',catalog.root);
     if(live)flags.push('--dangerously-load-development-channels','server:almux-mailbox');
+    const alt=altHook(env);
+    if(alt){
+      const hooks=settings.hooks={...settings.hooks};
+      hooks.PostToolUse=[...(hooks.PostToolUse||[]),{hooks:[{type:'command',command:alt}]}];
+    }
     if(status)settings.statusLine={type:'command',command:'almux mailbox statusline',refreshInterval:5};
     if(Object.keys(settings).length)flags.push('--settings',JSON.stringify(settings));
     if(job) words.push('--',job.prompt);
