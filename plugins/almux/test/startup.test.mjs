@@ -32,15 +32,21 @@ test('primary, delegated and resumed Claude launches use the selected profile an
     const child=spawnSync(process.execPath,['--import',pathToFileURL(shim).href,script,...args],{env,encoding:'utf8'});
     assert.equal(child.status,0,child.stderr);
     const result=JSON.parse(child.stdout);
-    result.settings=JSON.parse(result.args[result.args.indexOf('--settings')+1]);
+    const at=result.args.indexOf('--settings');
+    result.settings=at<0?{}:JSON.parse(result.args[at+1]);
     return result;
   }
   const lead=launch('profile-run','work','lead','--','original prompt');
   assert.equal(lead.dir,home);
+  assert.equal(lead.args[lead.args.indexOf('--plugin-dir')+1],fileURLToPath(new URL('..',import.meta.url)).replace(/[\\/]$/,''));
+  assert.ok(JSON.parse(lead.args[lead.args.indexOf('--mcp-config')+1]).mcpServers['almux-mailbox']);
   assert.equal(lead.args.at(-1),'original prompt');
   assert.equal(lead.settings.model,'lead-model');
   assert.ok(lead.settings.hooks.SessionStart.length);
   assert.match(lead.headers,/example: unchanged\nx-almux-startup: /);
+  const bare=launch('profile-run','default','orchestrator');
+  assert.ok(bare.args.includes('--plugin-dir'));
+  assert.ok(JSON.parse(bare.args[bare.args.indexOf('--mcp-config')+1]).mcpServers['almux-mailbox']);
   roles.lead.settings.model='later-model'; save();
   const resumed=launch('profile-run','work','lead','--resume',lead.session);
   assert.deepEqual(resumed.settings,lead.settings);

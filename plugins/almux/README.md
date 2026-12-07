@@ -10,7 +10,7 @@ almux mailbox run --live --statusline
 almux mailbox run --resume YOUR-SESSION-UUID --live --statusline
 ```
 
-The launcher prints the session UUID and passes it to Claude. Run the same command in other panes to share the inbox. Pass ordinary Claude arguments after `--`. The launcher loads the slash commands and the local stdio MCP server for that session. It inherits the active Claude configuration and permissions. The status-line option selects the mailbox line for this launch. To keep an existing custom line, append the output of `almux mailbox statusline` to your own renderer and configure Claude's idle refresh interval.
+`almux run` and bare `almux` load the same slash commands and MCP server; the status line stays opt-in with `--statusline`. The launcher prints the session UUID and passes it to Claude. Run the same command in other panes to share the inbox. Pass ordinary Claude arguments after `--`. The launcher loads the slash commands and the local stdio MCP server for that session. It inherits the active Claude configuration and permissions. The status-line option selects the mailbox line for this launch. To keep an existing custom line, append the output of `almux mailbox statusline` to your own renderer and configure Claude's idle refresh interval.
 
 Live mode opts this local MCP server into Claude's development-channel mechanism. It requires a Claude installation and account that support channels. Without it, the same tools and commands read durable state on demand.
 

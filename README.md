@@ -13,8 +13,8 @@ cargo install --path crates/almux
 ```sh
 almux setup     # add logins and tune settings (writes ALMUX_HOME/config.toml, default ~/.almux)
 almux serve     # start the pool on 127.0.0.1:7878
-almux run default orchestrator   # start Claude through it
-almux status    # logins, usage and sessions
+almux            # start Claude through it (profile "default", role "orchestrator")
+almux status     # logins, usage and sessions; add --json or --watch [seconds]
 ```
 
 ## Setup reference
@@ -35,7 +35,7 @@ Profiles and roles are not edited by setup. They live in `ALMUX_HOME/profiles.js
 
 ## Profile and role startup
 
-`almux run default orchestrator` starts Claude in the current working directory. It uses the current Claude config directory, starts or verifies the shared almux service, and loads the orchestrator's pinned catalog. Run inside tmux or psmux for Claude-initiated pane delegation. The pool still needs its ordinary `ALMUX_HOME/config.toml`. The launcher needs Node 22.13+ and Python 3.10+ on PATH. Set `ALMUX_PYTHON` or `ALMUX_CLAUDE` to select a particular executable.
+`almux` with no arguments starts Claude. It is the same as `almux run default orchestrator`: `almux run [<profile> [<role>]] [-- <claude args>]`, where the profile defaults to `default` and the role to `orchestrator`. `almux -- -p "hi"` passes arguments to Claude. A launch starts Claude in the current working directory. It uses the current Claude config directory, starts or verifies the shared almux service, and loads the role's pinned catalog. Run inside tmux or psmux for Claude-initiated pane delegation. The pool still needs its ordinary `ALMUX_HOME/config.toml`. The launcher needs Node 22.13+ and Python 3.10+ on PATH. Set `ALMUX_PYTHON` or `ALMUX_CLAUDE` to select a particular executable.
 
 Named profiles live in `ALMUX_HOME/profiles.json`. Each named profile selects an absolute Claude configuration directory, independent of which upstream login answers an inference. For example:
 
@@ -75,6 +75,8 @@ Profile defaults apply first, then the selected role, then the pinned role catal
 Memory, scanning, and native HTTPS integrations are opt-in and require almnc installed for the selected Python. The core profile and role launcher and its request rewriter run without almnc. The proxy reuses a Python stdio worker and applies startup rewrites before the retry loop. Unmanaged requests retain the existing proxy behavior. Configure a custom service endpoint with `ALMUX_UPSTREAM`. A launch using an existing gateway checks that the shared service uses the same endpoint.
 
 ### Per-call usage
+
+`almux status` prints a table; `--json` prints the raw report as one line and `--watch [seconds]` refreshes it (default 2). The DIR column is the last component of the working directory the session was launched from (the full path is `cwd` in `--json`). The proxy never receives the directory, so it comes from the launcher's record: sessions not started with `almux` show `-`.
 
 For requests carrying `x-claude-code-session-id`, `almux status` shows session totals and the latest upstream attempt. Context includes fresh input, cache reads, and cache writes for that attempt. Output is shown separately. Cached share divides session cache reads by all session input. Interrupted streams retain observed tokens and are marked partial.
 

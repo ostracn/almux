@@ -82,8 +82,7 @@ fn status_takes_json_and_watch() {
 #[test]
 fn bad_input_is_an_error_with_a_usage_text() {
     for bad in [
-        &[][..],
-        &["nope"],
+        &["nope"][..],
         &["serve", "--port"],
         &["serve", "--port", "abc"],
         &["serve", "--port", "70000"],
@@ -142,6 +141,7 @@ fn the_table_names_logins_states_utilization_and_sessions() {
             latest: Some(Default::default()),
             cache_write_tokens: 0,
             last_seen: 1_796_299_100.0,
+            cwd: Some("C:\\work\\almux-demo\\".into()),
         }],
     };
     let mut report = report;
@@ -159,6 +159,7 @@ fn the_table_names_logins_states_utilization_and_sessions() {
         "work",
         "healthy",
         "session-",
+        "│ almux-demo │",
         "personal 429 → work 200",
         "13",    // context of the latest call
         "1,323", // fresh input 1234 + cache read 89
@@ -257,6 +258,7 @@ fn the_latest_request_column_shows_the_newest_request_the_store_returns() {
             latest: None,
             cache_write_tokens: 0,
             last_seen: 1.,
+            cwd: None,
         }],
     };
     let text = render_table(&report, 1., false);
@@ -267,5 +269,57 @@ fn the_latest_request_column_shows_the_newest_request_the_store_returns() {
     assert!(
         !text.contains("work 429"),
         "older request shown as latest in:\n{text}"
+    );
+}
+
+#[test]
+fn bare_almux_and_run_fill_in_the_default_profile_and_role() {
+    let default = ["default", "orchestrator"];
+    let expect = |tail: &[&str]| Ok(Command::Run(args(&[&default[..], tail].concat())));
+    assert_eq!(parse_args(&args(&[])), expect(&[]));
+    assert_eq!(
+        parse_args(&args(&["--", "-p", "hi"])),
+        expect(&["--", "-p", "hi"])
+    );
+    assert_eq!(parse_args(&args(&["run"])), expect(&[]));
+    assert_eq!(
+        parse_args(&args(&["run", "--resume", "abc"])),
+        expect(&["--resume", "abc"])
+    );
+    assert_eq!(
+        parse_args(&args(&["run", "work"])),
+        Ok(Command::Run(args(&["work", "orchestrator"])))
+    );
+    assert_eq!(
+        parse_args(&args(&["run", "work", "reviewer", "--", "hi"])),
+        Ok(Command::Run(args(&["work", "reviewer", "--", "hi"])))
+    );
+}
+
+#[test]
+fn bare_almux_starts_the_mailbox_launcher_with_the_default_profile_and_role() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("mailbox.mjs"),
+        "console.log(JSON.stringify(process.argv.slice(2)));",
+    )
+    .unwrap();
+    let run = |extra: &[&str]| {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_almux"))
+            .args(extra)
+            .env("ALMUX_MAILBOX_DIR", dir.path())
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    assert_eq!(run(&[]), r#"["profile-run","default","orchestrator"]"#);
+    assert_eq!(
+        run(&["--", "-p", "hi"]),
+        r#"["profile-run","default","orchestrator","--","-p","hi"]"#
+    );
+    assert_eq!(
+        run(&["run", "work", "reviewer"]),
+        r#"["profile-run","work","reviewer"]"#
     );
 }
