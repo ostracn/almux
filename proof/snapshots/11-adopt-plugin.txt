@@ -1,3 +1,80 @@
-adopt-plugin
+almux adopt / plugins / verify / assign / unadopt
+=================================================
 
-NOT BUILT: Phase 5: no adopt command or code. There is no catalog import, quarantine, scan or pin for an outside plugin; roles get plugins only as absolute plugins paths in profiles.json.
+$ almux adopt <home>-src
+{
+  "name": "helper",
+  "origin": "<TMP>\\adopt-src",
+  "pinned": "<masked>",
+  "files": 3,
+  "findings": [
+    ".claude-plugin/plugin.json: runs code or configures Claude",
+    "hooks/hooks.json: registers hooks or MCP servers",
+    "hooks/hooks.json: runs code or configures Claude"
+  ],
+  "adoptedAt": "<masked>"
+}
+$ almux plugins
+[
+  {
+    "name": "helper",
+    "origin": "<TMP>\\adopt-src",
+    "pinned": "<masked>",
+    "files": 3,
+    "findings": [
+      ".claude-plugin/plugin.json: runs code or configures Claude",
+      "hooks/hooks.json: registers hooks or MCP servers",
+      "hooks/hooks.json: runs code or configures Claude"
+    ],
+    "adoptedAt": "<masked>"
+  }
+]
+$ almux verify helper
+{
+  "name": "helper",
+  "pinned": "<masked>",
+  "now": "<masked>",
+  "ok": true
+}
+(the catalog copy of skills/a/SKILL.md is edited by hand)
+$ almux verify helper
+{
+  "name": "helper",
+  "pinned": "<masked>",
+  "now": "<masked>",
+  "ok": false
+}
+$ almux adopt <home>-src
+almux mailbox: Plugin helper is already adopted; run almux unadopt helper first
+mailbox exited with exit code: 1
+[exit 1]
+$ almux assign work reviewer helper
+Added helper to work/reviewer
+$ almux assign work builder helper
+Added helper to work/builder
+$ almux assign work builder helper --remove
+Removed helper from work/builder
+$ profiles.json roles (plugins per role)
+{
+  "reviewer": [
+    "<home>\\catalog\\helper"
+  ],
+  "builder": []
+}
+$ ALMUX_ROLE=reviewer almux adopt <src>
+almux mailbox: Only the owner can manage plugins, not a role session
+$ almux unadopt helper
+Removed helper
+
+CHECKS
+[PASS] adopt succeeds and pins the plugin
+[PASS] the scan flags hooks/hooks.json
+[PASS] plugins lists it
+[PASS] verify passes before tampering
+[PASS] verify fails after tampering
+[PASS] a second adopt is refused
+[PASS] assigned to reviewer, not builder after remove
+[PASS] a role session cannot adopt
+[PASS] unadopt removes it
+
+RESULT: PASS
