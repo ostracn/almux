@@ -1,4 +1,4 @@
-# <type>(<scope>): <description>   (72 chars max, imperative, no period)
+# <type>(<scope>): <description>   (100 chars max, imperative, no period)
 # types: feat fix refactor perf style test docs build ci chore revert
 # breaking change: add ! before the colon, e.g. feat(api)!: ...
 #
