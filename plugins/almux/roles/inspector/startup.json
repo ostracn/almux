@@ -1,0 +1,23 @@
+{
+  "agent": "role-inspector:inspector",
+  "settings": {
+    "permissions": {
+      "deny": [
+        "Edit",
+        "Write",
+        "NotebookEdit",
+        "Read(**/almnc.db)",
+        "Bash(git push:*)",
+        "Bash(git merge:*)",
+        "Bash(git reset:*)",
+        "Bash(git rebase:*)",
+        "Bash(gh pr merge:*)",
+        "Bash(gh pr comment:*)",
+        "Bash(gh pr review:*)",
+        "Bash(gh pr edit:*)",
+        "Bash(gh pr close:*)",
+        "Bash(gh api:*)"
+      ]
+    }
+  }
+}

@@ -1,0 +1,126 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { roleCatalog, discard } from '../catalog.mjs';
+import { catalogStartup, configureStartup } from '../startup.mjs';
+import { openMailbox } from '../store.mjs';
+import { initPanes } from '../panes.mjs';
+import { initInspections, inspections, recordVerdict } from '../inspections.mjs';
+
+const script=fileURLToPath(new URL('../mailbox.mjs',import.meta.url));
+const sha='a'.repeat(40);
+const request='INSPECT owner/repo#7 '+'b'.repeat(40)+' '+sha;
+const runs=[{command:'node --test',exit:0,output:'pass 3'}];
+const pass={request,verdict:'PASS',findings:[],suite:['node --test'],sources:['plugins/almux/mailbox.mjs'],runs};
+const finding={path:'a.mjs',line:3,issue:'It drops the error',origin:'new',test:{path:'t.test.mjs',content:'x',command:'node --test t.test.mjs'}};
+const fail={...pass,verdict:'FAIL',findings:[finding],tests_commit:sha};
+
+function fixture(t) {
+  const home=mkdtempSync(join(tmpdir(),'inspector-'));
+  const db=openMailbox(home);
+  t.after(()=>{db.close();rmSync(home,{recursive:true,force:true});});
+  initPanes(db);
+  initInspections(db);
+  return {db,home};
+}
+
+test('the shipped inspector plugin is revision 0, launches with its agent and denies edits',t=>{
+  const {db}=fixture(t);
+  const catalog=roleCatalog(db,{profile:'work',role:'inspector',session:'s1'},()=>{});
+  const launch=catalog.launch('s1');
+  t.after(()=>discard(launch.root));
+  assert.equal(launch.revision,0);
+  const manifest=JSON.parse(readFileSync(join(launch.root,'.claude-plugin/plugin.json'),'utf8'));
+  assert.equal(manifest.name,'role-inspector');
+  assert.match(manifest.version,/^\d+\.\d+\.\d+$/);
+  const agent=readFileSync(join(launch.root,'agents/inspector.md'),'utf8');
+  const tools=/^tools: (.*)$/m.exec(agent)[1].split(', ');
+  for(const banned of ['Edit','Write','NotebookEdit'])assert.equal(tools.includes(banned),false);
+  assert.ok(tools.includes('mcp__almux-mailbox__record_verdict'));
+  const policy=catalog.startup('s1');
+  assert.equal(policy.agent,'role-inspector:inspector');
+  for(const denied of ['Edit','Write','Bash(git push:*)','Bash(gh pr merge:*)'])assert.ok(policy.settings.permissions.deny.includes(denied));
+  const flags=[];
+  configureStartup({configDir:'/c',token:'t',agent:policy.agent},{},{mcpServers:{}},flags,{},1);
+  assert.deepEqual(flags.slice(0,2),['--agent','role-inspector:inspector']);
+  const proposal=catalog.catalog_revise({base:0,reason:'Tighten',evidence:'e',changes:[{path:'notes/extra.md',content:'More.'}]});
+  assert.equal(proposal.state,'pending');
+  assert.equal(roleCatalog(db,{profile:'work',role:'reviewer',session:'s2'},()=>{}).launch('s2').root,null);
+});
+
+test('startup.json rejects an agent that is not plugin:agent',()=>{
+  assert.throws(()=>catalogStartup('{"agent":"inspector"}'),/plugin:agent/);
+  assert.equal(catalogStartup('{"agent":"a-b:c"}').agent,'a-b:c');
+});
+
+test('verdicts are validated, kept once per session and readable by id',t=>{
+  const {db}=fixture(t);
+  const ctx={profile:'work',session:'s1',role:'inspector'};
+  const posts=[];
+  const record=input=>recordVerdict(db,ctx,input,body=>posts.push(body));
+  for(const [bad,message] of [
+    [{...pass,request:'INSPECT x 1 2'},/Expected request/],
+    [{...pass,verdict:'MAYBE'},/verdict/],
+    [{...pass,runs:[]},/runs/],
+    [{...pass,findings:[finding]},/PASS/],
+    [{...pass,sources:[]},/PASS/],
+    [{...fail,tests_commit:'abc'},/FAIL/],
+    [{...fail,findings:[{...finding,origin:'old'}]},/origin/],
+    [{...fail,findings:[{...finding,test:{path:'t'}}]},/test/]
+  ])assert.throws(()=>record(bad),message);
+  assert.deepEqual(inspections(db,ctx),[]);
+  const saved=record(fail);
+  assert.equal(saved.verdict,'FAIL');
+  assert.deepEqual(record(fail),saved);
+  assert.throws(()=>record(pass),/one inspection per revision/);
+  assert.equal(posts.length,1);
+  assert.match(posts[0],/almux mailbox inspections/);
+  assert.deepEqual(inspections(db,ctx,{id:saved.id}),{request,verdict:'FAIL',findings:[finding],tests_commit:sha,suite:['node --test'],sources:pass.sources,runs});
+  assert.equal(inspections(db,ctx)[0].request,request);
+  assert.deepEqual(inspections(db,{...ctx,profile:'other'}),[]);
+  assert.throws(()=>inspections(db,{...ctx,profile:'other'},{id:saved.id}),/Unknown/);
+  const outcome=db.prepare("SELECT role,source FROM role_outcomes WHERE session='s1'").get();
+  assert.deepEqual({...outcome},{role:'inspector',source:'inspection'});
+});
+
+test('a delegated inspector reports through the worker path to its parent',t=>{
+  const {db}=fixture(t);
+  db.prepare("INSERT INTO pane_tasks(child,profile,parent,task,prompt_hash,context,state) VALUES('kid','work','boss','look','h',?,'opened')")
+    .run(JSON.stringify({role:'inspector',cwd:tmpdir()}));
+  const ctx={profile:'work',session:'kid',role:'inspector'};
+  recordVerdict(db,ctx,pass,()=>assert.fail('a delegated inspector reports through finish_worker'));
+  const row=db.prepare('SELECT state FROM pane_tasks WHERE child=?').get('kid');
+  assert.equal(row.state,'completed');
+  const report=JSON.parse(db.prepare('SELECT report FROM worker_lifecycle WHERE child=?').get('kid').report);
+  assert.equal(JSON.parse(report.checks).verdict,'PASS');
+  const update=db.prepare("SELECT body FROM mailbox_items WHERE recipient='boss'").get();
+  assert.match(update.body,/Inspection PASS/);
+});
+
+function mcp(home,role,calls) {
+  const input=[{method:'initialize',params:{}},{method:'tools/list',params:{}},...calls]
+    .map((m,i)=>JSON.stringify({jsonrpc:'2.0',id:i+1,...m})).join('\n')+'\n';
+  const env={...process.env,ALMUX_HOME:home,ALMUX_PROFILE:'work',ALMUX_SESSION_ID:'11111111-1111-4111-8111-111111111111'};
+  delete env.ALMUX_ROLE;
+  if(role)env.ALMUX_ROLE=role;
+  const r=spawnSync(process.execPath,[script,'mcp'],{input,env,encoding:'utf8'});
+  assert.equal(r.status,0,r.stderr);
+  return r.stdout.trim().split('\n').map(line=>JSON.parse(line));
+}
+test('only an Inspector session is offered record_verdict through the MCP entry point',t=>{
+  const {home}=fixture(t);
+  const names=out=>out[1].result.tools.map(tool=>tool.name);
+  assert.equal(names(mcp(home,'Inspector',[])).includes('record_verdict'),true);
+  assert.equal(names(mcp(home,'reviewer',[])).includes('record_verdict'),false);
+  assert.equal(names(mcp(home,'',[])).includes('inspections'),true);
+  const out=mcp(home,'Inspector',[{method:'tools/call',params:{name:'record_verdict',arguments:fail}},{method:'tools/call',params:{name:'inspections',arguments:{}}}]);
+  assert.equal(out[2].result.isError,undefined);
+  assert.equal(JSON.parse(out[2].result.content[0].text).verdict,'FAIL');
+  assert.equal(JSON.parse(out[3].result.content[0].text)[0].request,request);
+  const denied=mcp(home,'reviewer',[{method:'tools/call',params:{name:'record_verdict',arguments:pass}}]);
+  assert.equal(denied[2].result.isError,true);
+});

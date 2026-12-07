@@ -1,9 +1,10 @@
 import { catalogStartup } from './startup.mjs';
 import { initOutcomes, observe, outcomes } from './outcomes.mjs';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const manifest = '.claude-plugin/plugin.json';
 const number = { type: 'integer', minimum: 0 };
@@ -47,6 +48,22 @@ export function catalogRole(label) {
 export function roleName(role) {
   if (typeof role !== 'string' || !/^[a-z][a-z0-9-]{0,47}$/.test(role)) throw new Error('Use a lowercase role name of 1 to 48 letters, digits or hyphens');
   return role;
+}
+
+// A role with a directory under roles/ ships a plugin as its revision 0; later revisions build on it.
+function shipped(role) {
+  const root=fileURLToPath(new URL('./roles/'+role,import.meta.url));
+  if(!existsSync(root))return null;
+  const files={};
+  const walk=(dir,prefix)=>{
+    for(const entry of readdirSync(dir,{withFileTypes:true})) {
+      const name=prefix+entry.name;
+      if(entry.isDirectory())walk(join(dir,entry.name),name+'/');
+      else files[name]=readFileSync(join(dir,entry.name),'utf8');
+    }
+  };
+  walk(root,'');
+  return files;
 }
 
 function fileName(path) {
@@ -103,7 +120,7 @@ export function roleCatalog(db,ctx, validatePlugin = claudeValidate, onProposal)
     db.exec("ALTER TABLE role_proposals ADD COLUMN outcomes TEXT NOT NULL DEFAULT '[]'");
   const head=()=>db.prepare('SELECT COALESCE(MAX(revision),0) AS rev FROM role_revisions WHERE profile=? AND role=?').get(...scope).rev;
   function filesAt(rev) {
-    if(rev===0) return {[manifest]:JSON.stringify({name:'role-'+role,description:'Evolving catalog for '+role},null,2)+'\n'};
+    if(rev===0) return shipped(role) ?? {[manifest]:JSON.stringify({name:'role-'+role,description:'Evolving catalog for '+role},null,2)+'\n'};
     const row=db.prepare('SELECT files FROM role_revisions WHERE profile=? AND role=? AND revision=?').get(...scope,rev);
     if(!row)throw new Error('Unknown role revision');
     return JSON.parse(row.files);
@@ -167,7 +184,7 @@ export function roleCatalog(db,ctx, validatePlugin = claudeValidate, onProposal)
     },
     launch(session) {
       const rev=pin(session);
-      return {revision:rev,root:rev?snapshot(filesAt(rev)):null};
+      return {revision:rev,root:rev||shipped(role)?snapshot(filesAt(rev)):null};
     },
     catalog_inspect({revision=head(),path}={}) {
       const files=filesAt(revision);

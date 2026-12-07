@@ -41,11 +41,12 @@ function validateRewrite(value) {
 export function catalogStartup(source) {
   const policy=object(JSON.parse(source),'catalog startup.json');
   for(const name of Object.keys(policy)) {
-    if(!['instructions','rewrite','settings'].includes(name))throw new Error('Unknown role catalog startup field '+name);
+    if(!['agent','instructions','rewrite','settings'].includes(name))throw new Error('Unknown role catalog startup field '+name);
   }
   validateRewrite(policy.rewrite ?? {});
   object(policy.settings ?? {},'settings');
   if(policy.instructions!==undefined && typeof policy.instructions!=='string')throw new Error('Expected startup instructions text');
+  if(policy.agent!==undefined && !/^[a-z][a-z0-9-]*:[a-z][a-z0-9-]*$/.test(policy.agent))throw new Error('Expected a plugin agent as plugin:agent');
   return policy;
 }
 
@@ -106,6 +107,7 @@ export function configureStartup(policy, env, config, flags, settings, port) {
     settings.hooks={...settings.hooks,SessionStart:[...(settings.hooks?.SessionStart || []),
       {matcher:'startup|resume|clear|compact',hooks:[{type:'command',command:'almnc memory banner',timeout:10}]}]};
   }
+  if (policy.agent) flags.push('--agent',policy.agent);
   if (policy.instructions) flags.push('--append-system-prompt',policy.instructions);
   for(const path of policy.plugins ?? []) flags.push('--plugin-dir',path);
 }
