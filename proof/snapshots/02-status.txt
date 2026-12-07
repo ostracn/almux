@@ -76,7 +76,8 @@ $ almux status --json
       },
       "cache_write_tokens": 20,
       "last_seen": <epoch>,
-      "cwd": null
+      "cwd": null,
+      "identity": null
     },
     {
       "id": "route-2",
@@ -116,7 +117,8 @@ $ almux status --json
       },
       "cache_write_tokens": 20,
       "last_seen": <epoch>,
-      "cwd": null
+      "cwd": null,
+      "identity": null
     },
     {
       "id": "route-3",
@@ -150,7 +152,8 @@ $ almux status --json
       },
       "cache_write_tokens": 20,
       "last_seen": <epoch>,
-      "cwd": null
+      "cwd": null,
+      "identity": null
     }
   ],
   "compaction": {
