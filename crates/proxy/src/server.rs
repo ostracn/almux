@@ -366,7 +366,7 @@ fn digest(message: &serde_json::Value) -> String {
     let mut plain = message.clone();
     if let Some(blocks) = plain["content"].as_array_mut() {
         for block in blocks.iter_mut().filter_map(|b| b.as_object_mut()) {
-            block.remove("cache_control");
+            block.shift_remove("cache_control");
         }
     }
     format!("{:x}", Sha256::digest(plain.to_string().as_bytes()))

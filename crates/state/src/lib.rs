@@ -69,7 +69,7 @@ impl Store {
                 value TEXT NOT NULL,
                 PRIMARY KEY (login, idx)
             );
-            CREATE TABLE IF NOT EXISTS notes (session TEXT, idx INTEGER, digest TEXT, note TEXT, PRIMARY KEY (session, idx));
+            CREATE TABLE IF NOT EXISTS meter_notes (session TEXT, idx INTEGER, digest TEXT, note TEXT, PRIMARY KEY (session, idx, digest));
             CREATE TABLE IF NOT EXISTS calls (
                 session TEXT NOT NULL, login TEXT NOT NULL, input INTEGER, output INTEGER,
                 cache_read INTEGER, cache_write INTEGER, elapsed_ms INTEGER, complete INTEGER,
@@ -173,7 +173,7 @@ impl Store {
             .lock()
             .unwrap()
             .query_row(
-                "SELECT note FROM notes WHERE session=?1 AND idx=?2 AND digest=?3",
+                "SELECT note FROM meter_notes WHERE session=?1 AND idx=?2 AND digest=?3",
                 params![session, idx as i64, digest],
                 |r| r.get(0),
             )
@@ -185,7 +185,7 @@ impl Store {
             .lock()
             .unwrap()
             .execute(
-                "INSERT OR REPLACE INTO notes VALUES (?1,?2,?3,?4)",
+                "INSERT OR REPLACE INTO meter_notes VALUES (?1,?2,?3,?4)",
                 params![session, idx as i64, digest, note],
             )
             .map(|_| ())
