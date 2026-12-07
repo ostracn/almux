@@ -328,3 +328,10 @@ test('the inspector can write its regression test file with a quoted heredoc, as
   assert.equal(blocked(write+'\ngit -C . push origin HEAD'),true);
   assert.equal(blocked('cat > x.sh <<EOF\n$(git -C . push origin HEAD)\nEOF'),true);
 });
+
+test('the inspector policy lets the agent detach the scratch BASE worktree and force its removal with -f',t=>{
+  const blocked=inspectorBlocks(t);
+  for(const command of ['git worktree add --detach ../base-wt cdf5567','git -C C:/wt worktree add --detach C:/wt-base cdf5567',
+    'git worktree remove -f ../base-wt'])
+    assert.equal(blocked(command),false,command);
+});
