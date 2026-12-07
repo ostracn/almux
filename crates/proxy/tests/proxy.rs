@@ -1437,3 +1437,48 @@ async fn a_note_survives_cache_control_leaving_a_block_where_it_was_the_first_ke
     );
     assert_eq!(first[1], note);
 }
+
+fn as_blocks_without_cache_control(message: &serde_json::Value) -> serde_json::Value {
+    let blocks = match &message["content"] {
+        serde_json::Value::String(text) => vec![serde_json::json!({"type":"text","text":text})],
+        serde_json::Value::Array(blocks) => blocks.clone(),
+        other => panic!("unexpected content {other}"),
+    };
+    let blocks: Vec<serde_json::Value> = blocks
+        .into_iter()
+        .map(|mut block| {
+            block.as_object_mut().unwrap().remove("cache_control");
+            block
+        })
+        .collect();
+    serde_json::json!({"role": message["role"], "content": blocks})
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_string_message_keeps_its_note_after_its_cached_block_form_turns_back_into_a_string() {
+    let rig = Rig::new(|_| usage_reply()).await;
+    post_and_wait_recorded(
+        &rig,
+        br#"{"messages":[{"role":"user","content":"warm"}]}"#,
+        1,
+    )
+    .await;
+    let turn1 = post_and_wait_recorded(
+        &rig,
+        br#"{"messages":[{"role":"user","content":[{"type":"text","text":"u1","cache_control":{"type":"ephemeral"}}]}]}"#,
+        2,
+    )
+    .await;
+    assert_eq!(turn1["messages"][0]["content"].as_array().unwrap().len(), 2);
+    let turn2 = post_and_wait_recorded(
+        &rig,
+        br#"{"messages":[{"role":"user","content":"u1"},{"role":"assistant","content":"a1"},{"role":"user","content":[{"type":"text","text":"u2","cache_control":{"type":"ephemeral"}}]}]}"#,
+        3,
+    )
+    .await;
+    assert_eq!(
+        as_blocks_without_cache_control(&turn2["messages"][0]),
+        as_blocks_without_cache_control(&turn1["messages"][0]),
+        "a user message sent as one cached text block, then as a plain string, must reach upstream with the same text blocks and note"
+    );
+}
