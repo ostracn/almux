@@ -315,13 +315,17 @@ try {
   else if(command==='catalog-approve'){
     if(env.ALMUX_ROLE)throw new Error('Only the owner can approve catalog proposals, not a role session');
     const input=JSON.parse(args[0]||'{}');
-    // Claude's Bash tool has no terminal, so a role cannot answer this prompt from a tool call.
-    if(!process.stdin.isTTY)throw new Error('Approve catalog proposals from an interactive terminal');
-    const rl=createInterface({input:process.stdin,output:process.stderr});
     const word=input.reject?'reject':'approve';
-    const typed=await new Promise(done=>rl.question('Type "'+word+' '+input.proposal+'" to '+word+' proposal '+input.proposal+' for role '+input.role+': ',done));
-    rl.close();
-    if(typed.trim()!==word+' '+input.proposal)throw new Error('Not confirmed');
+    let typed;
+    if(process.stdin.isTTY){
+      const rl=createInterface({input:process.stdin,output:process.stderr});
+      typed=await new Promise(done=>rl.question('Type "'+word+' '+input.proposal+'" to '+word+' proposal '+input.proposal+' for role '+input.role+': ',done));
+      rl.close();
+    } else {
+      if(env.CLAUDECODE)throw new Error('Approve catalog proposals from an interactive terminal, not from Claude');
+      typed=readFileSync(0,'utf8');
+    }
+    if(typed.trim()!==word+' '+input.proposal)throw new Error('Not confirmed: type "'+word+' '+input.proposal+'" in an interactive terminal or pipe it on stdin');
     console.log(JSON.stringify(roleCatalog(db,{...ctx,role:input.role}).approve(input),null,2));
   }
   else if(command==='statusline')console.log('Inbox: '+box.count()+' blocked');

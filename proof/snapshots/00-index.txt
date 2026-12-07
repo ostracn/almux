@@ -11,7 +11,7 @@ Rerun: node proof/run.mjs --slow (or without --slow to skip the 270 s keepalive 
 07  mailbox            PASS  (phase 7)
 08  panes              PASS  (phase 3, 7)
 09  compaction-hints   PASS  (phase 3)
-10  learning           PASS  (phase 8 (partial))
+10  learning           PASS  (phase 8)
 11  adopt-plugin       NOT BUILT
 12  role-cli           PASS  (phase 5)
 13  mcp-admin          NOT BUILT

@@ -825,13 +825,13 @@ async function compaction() {
 }
 
 async function learning() {
-  const snap = new Snapshot('10', 'learning', 'Role learning: scoped lesson, validated revision proposal, owner approval gate');
+  const snap = new Snapshot('10', 'learning', 'Role learning: scoped lesson, proposal, owner approval, rollback');
   const home = join(TMP, 'learning');
   const session = '33333333-3333-4333-8333-333333333333';
   const env = baseEnv(home, { ALMUX_PROFILE: 'proof', ALMUX_SESSION_ID: session });
-  const cli = (role, tool, input, extra = {}) => {
-    const r = almux({ ...env, ALMUX_ROLE: role, ...extra }, ['mailbox', tool, ...(input ? [JSON.stringify(input)] : [])]);
-    snap.cmd('[' + (role || 'owner') + '] almux mailbox ' + tool + (input ? " '" + JSON.stringify(input) + "'" : ''), (r.stdout + r.stderr).trim() + (r.exit ? '\n[exit ' + r.exit + ']' : ''));
+  const cli = (role, tool, input, extra = {}, stdin) => {
+    const r = almux({ ...env, ALMUX_ROLE: role, ...extra }, ['mailbox', tool, ...(input ? [JSON.stringify(input)] : [])], stdin);
+    snap.cmd((stdin === undefined ? '' : 'echo ' + JSON.stringify(stdin) + ' | ') + '[' + (role || 'owner') + '] almux mailbox ' + tool + (input ? " '" + JSON.stringify(input) + "'" : ''), (r.stdout + r.stderr).trim() + (r.exit ? '\n[exit ' + r.exit + ']' : ''));
     return r;
   };
   cli('reviewer', 'catalog_feedback', { lesson: 'Run the suite before approving.', evidence: 'Review of PR 7 missed a failing test.' });
@@ -849,13 +849,34 @@ async function learning() {
   snap.check('the owner inbox gets the approval question', ownerInbox.some(i => i.body.includes('catalog-approve')));
   const fromRole = cli('reviewer', 'catalog-approve', { role: 'reviewer', proposal: proposed.proposal });
   snap.check('a role session cannot approve its own proposal', fromRole.exit !== 0);
-  const noTty = cli('', 'catalog-approve', { role: 'reviewer', proposal: proposed.proposal }, { ALMUX_ROLE: '' });
-  snap.check('approval without an interactive terminal is refused', noTty.exit !== 0 && noTty.stderr.includes('interactive terminal'));
+  const owner = { ALMUX_ROLE: '', CLAUDECODE: '' };
+  const approve = (proposal, stdin, extra = {}) => cli('', 'catalog-approve', { role: 'reviewer', proposal }, { ...owner, ...extra }, stdin);
+  const fromClaude = approve(proposed.proposal, 'approve ' + proposed.proposal, { CLAUDECODE: '1' });
+  snap.check('piped approval from inside Claude (CLAUDECODE set) is refused', fromClaude.exit !== 0 && fromClaude.stderr.includes('not from Claude'));
+  const noPhrase = approve(proposed.proposal, '');
+  snap.check('approval without the typed phrase is refused', noPhrase.exit !== 0 && noPhrase.stderr.includes('Not confirmed'));
+  const wrong = approve(proposed.proposal, 'approve 99');
+  snap.check('approval with the wrong phrase is refused', wrong.exit !== 0 && wrong.stderr.includes('Not confirmed'));
   const history = JSON.parse(cli('reviewer', 'catalog_history').stdout);
   snap.check('nothing is active until the owner approves', history.length === 0);
   const rollback = cli('reviewer', 'catalog_rollback', { base: 0, target: 0, reason: 'undo' });
   snap.check('rollback needs an earlier revision (none exists before an approval)', rollback.exit !== 0);
-  snap.say('NOT EXERCISED: approving a proposal and rolling it back, since approval asks for typed confirmation in an interactive terminal.');
+  const ok = approve(proposed.proposal, 'approve ' + proposed.proposal + '\n');
+  snap.check('the owner approves with the phrase piped on stdin', ok.exit === 0 && JSON.parse(ok.stdout).state === 'approved' && JSON.parse(ok.stdout).revision === 1);
+  const after = JSON.parse(cli('reviewer', 'catalog_inspect').stdout);
+  snap.check('revision 1 is active and carries the new skill', after.active === 1 && after.files.includes('skills/checklist/SKILL.md'));
+  const again = approve(proposed.proposal, 'approve ' + proposed.proposal);
+  snap.check('an approved proposal cannot be approved twice', again.exit !== 0);
+  const back = JSON.parse(cli('reviewer', 'catalog_rollback', { base: 1, target: 0, reason: 'undo the checklist' }).stdout || '{}');
+  snap.check('rollback to revision 0 becomes a pending proposal', back.state === 'pending');
+  const held = JSON.parse(cli('reviewer', 'catalog_inspect').stdout);
+  snap.check('revision 1 stays active until the rollback is approved', held.active === 1);
+  const rolled = approve(back.proposal, 'approve ' + back.proposal);
+  snap.check('the owner approves the rollback', rolled.exit === 0 && JSON.parse(rolled.stdout).revision === 2);
+  const final = JSON.parse(cli('reviewer', 'catalog_inspect').stdout);
+  snap.check('revision 2 is active and restores revision 0 files', final.active === 2 && !final.files.includes('skills/checklist/SKILL.md'));
+  const log = JSON.parse(cli('reviewer', 'catalog_history').stdout);
+  snap.check('history keeps both revisions', log.length === 2);
   return snap.write();
 }
 
@@ -931,7 +952,7 @@ async function main() {
   await record('13', 'mcp-admin', 'phase 5', adminProof);
   await record('14', 'memory-identity', 'phase 6', memoryIdentity);
   await record('12', 'role-cli', 'phase 5', roleCliProof);
-  await record('10', 'learning', 'phase 8 (partial)', learning);
+  await record('10', 'learning', 'phase 8', learning);
   await record('15', 'pane-limits', 'session launching', paneLimitsProof);
   await slow;
   for (const [nn, name, why] of NOT_BUILT) {

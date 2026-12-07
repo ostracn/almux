@@ -1,5 +1,5 @@
-Role learning: scoped lesson, validated revision proposal, owner approval gate
-==============================================================================
+Role learning: scoped lesson, proposal, owner approval, rollback
+================================================================
 
 $ [reviewer] almux mailbox catalog_feedback '{"lesson":"Run the suite before approving.","evidence":"Review of PR 7 missed a failing test."}'
 {
@@ -89,8 +89,16 @@ $ [reviewer] almux mailbox catalog-approve '{"role":"reviewer","proposal":1}'
 almux mailbox: Only the owner can approve catalog proposals, not a role session
 mailbox exited with exit code: 1
 [exit 1]
-$ [owner] almux mailbox catalog-approve '{"role":"reviewer","proposal":1}'
-almux mailbox: Approve catalog proposals from an interactive terminal
+$ echo "approve 1" | [owner] almux mailbox catalog-approve '{"role":"reviewer","proposal":1}'
+almux mailbox: Approve catalog proposals from an interactive terminal, not from Claude
+mailbox exited with exit code: 1
+[exit 1]
+$ echo "" | [owner] almux mailbox catalog-approve '{"role":"reviewer","proposal":1}'
+almux mailbox: Not confirmed: type "approve 1" in an interactive terminal or pipe it on stdin
+mailbox exited with exit code: 1
+[exit 1]
+$ echo "approve 99" | [owner] almux mailbox catalog-approve '{"role":"reviewer","proposal":1}'
+almux mailbox: Not confirmed: type "approve 1" in an interactive terminal or pipe it on stdin
 mailbox exited with exit code: 1
 [exit 1]
 $ [reviewer] almux mailbox catalog_history
@@ -99,7 +107,155 @@ $ [reviewer] almux mailbox catalog_rollback '{"base":0,"target":0,"reason":"undo
 almux mailbox: Choose an earlier revision
 mailbox exited with exit code: 1
 [exit 1]
-NOT EXERCISED: approving a proposal and rolling it back, since approval asks for typed confirmation in an interactive terminal.
+$ echo "approve 1\n" | [owner] almux mailbox catalog-approve '{"role":"reviewer","proposal":1}'
+{
+  "role": "reviewer",
+  "revision": 1,
+  "proposal": 1,
+  "state": "approved"
+}
+$ [reviewer] almux mailbox catalog_inspect
+{
+  "role": "reviewer",
+  "active": 1,
+  "revision": 1,
+  "recentOutcomes": [
+    {
+      "id": 1,
+      "session": "<uuid-1>",
+      "source": "feedback",
+      "evidence": {
+        "lesson": "Run the suite before approving.",
+        "evidence": "Review of PR 7 missed a failing test."
+      },
+      "observed_revision": null,
+      "addressed_revision": null,
+      "created": <epoch>
+    }
+  ],
+  "pinned": null,
+  "files": [
+    ".claude-plugin/plugin.json",
+    "skills/checklist/SKILL.md"
+  ],
+  "lessons": [
+    {
+      "id": 1,
+      "session": "<uuid-1>",
+      "lesson": "Run the suite before approving.",
+      "evidence": "Review of PR 7 missed a failing test.",
+      "created": <epoch>
+    }
+  ]
+}
+$ echo "approve 1" | [owner] almux mailbox catalog-approve '{"role":"reviewer","proposal":1}'
+almux mailbox: No pending proposal 1 for role reviewer
+mailbox exited with exit code: 1
+[exit 1]
+$ [reviewer] almux mailbox catalog_rollback '{"base":1,"target":0,"reason":"undo the checklist"}'
+{
+  "role": "reviewer",
+  "proposal": 2,
+  "state": "pending",
+  "review": [
+    "skills/checklist/SKILL.md"
+  ],
+  "risky": [
+    "skills/checklist/SKILL.md"
+  ],
+  "next": "The owner must approve with: almux mailbox catalog-approve {\"role\":\"reviewer\",\"proposal\":2}"
+}
+$ [reviewer] almux mailbox catalog_inspect
+{
+  "role": "reviewer",
+  "active": 1,
+  "revision": 1,
+  "recentOutcomes": [
+    {
+      "id": 1,
+      "session": "<uuid-1>",
+      "source": "feedback",
+      "evidence": {
+        "lesson": "Run the suite before approving.",
+        "evidence": "Review of PR 7 missed a failing test."
+      },
+      "observed_revision": null,
+      "addressed_revision": null,
+      "created": <epoch>
+    }
+  ],
+  "pinned": null,
+  "files": [
+    ".claude-plugin/plugin.json",
+    "skills/checklist/SKILL.md"
+  ],
+  "lessons": [
+    {
+      "id": 1,
+      "session": "<uuid-1>",
+      "lesson": "Run the suite before approving.",
+      "evidence": "Review of PR 7 missed a failing test.",
+      "created": <epoch>
+    }
+  ]
+}
+$ echo "approve 2" | [owner] almux mailbox catalog-approve '{"role":"reviewer","proposal":2}'
+{
+  "role": "reviewer",
+  "revision": 2,
+  "proposal": 2,
+  "state": "approved"
+}
+$ [reviewer] almux mailbox catalog_inspect
+{
+  "role": "reviewer",
+  "active": 2,
+  "revision": 2,
+  "recentOutcomes": [
+    {
+      "id": 1,
+      "session": "<uuid-1>",
+      "source": "feedback",
+      "evidence": {
+        "lesson": "Run the suite before approving.",
+        "evidence": "Review of PR 7 missed a failing test."
+      },
+      "observed_revision": null,
+      "addressed_revision": null,
+      "created": <epoch>
+    }
+  ],
+  "pinned": null,
+  "files": [
+    ".claude-plugin/plugin.json"
+  ],
+  "lessons": [
+    {
+      "id": 1,
+      "session": "<uuid-1>",
+      "lesson": "Run the suite before approving.",
+      "evidence": "Review of PR 7 missed a failing test.",
+      "created": <epoch>
+    }
+  ]
+}
+$ [reviewer] almux mailbox catalog_history
+[
+  {
+    "revision": 2,
+    "session": "<uuid-1>",
+    "reason": "undo the checklist",
+    "evidence": "Restored revision 0",
+    "created": <epoch>
+  },
+  {
+    "revision": 1,
+    "session": "<uuid-1>",
+    "reason": "Add a review checklist",
+    "evidence": "lesson 1",
+    "created": <epoch>
+  }
+]
 
 CHECKS
 [PASS] the lesson is visible to the reviewer role
@@ -108,8 +264,18 @@ CHECKS
 [PASS] a revision against a stale base is refused
 [PASS] the owner inbox gets the approval question
 [PASS] a role session cannot approve its own proposal
-[PASS] approval without an interactive terminal is refused
+[PASS] piped approval from inside Claude (CLAUDECODE set) is refused
+[PASS] approval without the typed phrase is refused
+[PASS] approval with the wrong phrase is refused
 [PASS] nothing is active until the owner approves
 [PASS] rollback needs an earlier revision (none exists before an approval)
+[PASS] the owner approves with the phrase piped on stdin
+[PASS] revision 1 is active and carries the new skill
+[PASS] an approved proposal cannot be approved twice
+[PASS] rollback to revision 0 becomes a pending proposal
+[PASS] revision 1 stays active until the rollback is approved
+[PASS] the owner approves the rollback
+[PASS] revision 2 is active and restores revision 0 files
+[PASS] history keeps both revisions
 
 RESULT: PASS
