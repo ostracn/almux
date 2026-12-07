@@ -1,0 +1,172 @@
+Usage accounting: almux status and almux status --json
+======================================================
+
+Same almux service and sessions as 01-login-routing (route-1, route-2 with a 429 retry, route-3).
+$ almux status
+┌───────┬───────────────┬───────────────┬───────────┬───────────────┬───────────┬──────────┐
+│ LOGIN │ STATE         │ 5-HOUR        │ RESETS IN │ 7-DAY         │ RESETS IN │ SESSIONS │
+├───────┼───────────────┼───────────────┼───────────┼───────────────┼───────────┼──────────┤
+│ a     │ resting <duration> │ █░░░░░░░  10% │         - │ ░░░░░░░░   5% │         - │        1 │
+│ b     │ healthy       │ █░░░░░░░  10% │         - │ ░░░░░░░░   5% │         - │        2 │
+└───────┴───────────────┴───────────────┴───────────┴───────────────┴───────────┴──────────┘
+
+┌─────────┬─────┬───────┬──────┬───────┬────────┬────────┬─────────┬──────────┬───────────┬────────────────────────┐
+│ SESSION │ DIR │ LOGIN │ REQS │ INPUT │ OUTPUT │ CACHED │ CONTEXT │ API COST │ LAST SEEN │ LATEST REQUEST         │
+├─────────┼─────┼───────┼──────┼───────┼────────┼────────┼─────────┼──────────┼───────────┼────────────────────────┤
+│ route-3 │ -   │ b     │    1 │   160 │      5 │    62% │     160 │  $0.0003 │ just now  │ b 200                  │
+│ route-2 │ -   │ b     │    2 │   150 │      5 │    67% │     150 │        - │ just now  │ a 429 → b 200  (retry) │
+│ route-1 │ -   │ a     │    1 │   130 │      5 │    77% │     130 │  $0.0002 │ just now  │ a 200                  │
+└─────────┴─────┴───────┴──────┴───────┴────────┴────────┴─────────┴──────────┴───────────┴────────────────────────┘
+$ almux status --json
+{
+  "logins": [
+    {
+      "name": "a",
+      "state": "resting",
+      "five_hour_utilization": 0.1,
+      "seven_day_utilization": 0.05,
+      "five_hour_reset": null,
+      "seven_day_reset": null,
+      "rest_until": <epoch>,
+      "session_count": 1,
+      "forecast": null
+    },
+    {
+      "name": "b",
+      "state": "healthy",
+      "five_hour_utilization": 0.1,
+      "seven_day_utilization": 0.05,
+      "five_hour_reset": null,
+      "seven_day_reset": null,
+      "rest_until": null,
+      "session_count": 2,
+      "forecast": null
+    }
+  ],
+  "sessions": [
+    {
+      "id": "route-1",
+      "login": "a",
+      "requests": 1,
+      "input_tokens": 10,
+      "output_tokens": 5,
+      "cache_read_tokens": 100,
+      "elapsed_ms": <n>,
+      "cost_usd": 0.00021,
+      "recent_attempts": [
+        {
+          "request_id": "<request-id>",
+          "attempt": 1,
+          "login": "a",
+          "http_status": 200
+        }
+      ],
+      "latest": {
+        "tokens": {
+          "input": 10,
+          "output": 5,
+          "cache_read": 100,
+          "cache_write": 20
+        },
+        "elapsed_ms": <n>,
+        "complete": true,
+        "retry": false,
+        "keepalive": false,
+        "cost_usd": 0.00021
+      },
+      "cache_write_tokens": 20,
+      "last_seen": <epoch>,
+      "cwd": null
+    },
+    {
+      "id": "route-2",
+      "login": "b",
+      "requests": 2,
+      "input_tokens": 30,
+      "output_tokens": 5,
+      "cache_read_tokens": 100,
+      "elapsed_ms": <n>,
+      "cost_usd": null,
+      "recent_attempts": [
+        {
+          "request_id": "<request-id>",
+          "attempt": 1,
+          "login": "a",
+          "http_status": 429
+        },
+        {
+          "request_id": "<request-id>",
+          "attempt": 2,
+          "login": "b",
+          "http_status": 200
+        }
+      ],
+      "latest": {
+        "tokens": {
+          "input": 30,
+          "output": 5,
+          "cache_read": 100,
+          "cache_write": 20
+        },
+        "elapsed_ms": <n>,
+        "complete": true,
+        "retry": true,
+        "keepalive": false,
+        "cost_usd": 0.00027
+      },
+      "cache_write_tokens": 20,
+      "last_seen": <epoch>,
+      "cwd": null
+    },
+    {
+      "id": "route-3",
+      "login": "b",
+      "requests": 1,
+      "input_tokens": 40,
+      "output_tokens": 5,
+      "cache_read_tokens": 100,
+      "elapsed_ms": <n>,
+      "cost_usd": 0.0003,
+      "recent_attempts": [
+        {
+          "request_id": "<request-id>",
+          "attempt": 1,
+          "login": "b",
+          "http_status": 200
+        }
+      ],
+      "latest": {
+        "tokens": {
+          "input": 40,
+          "output": 5,
+          "cache_read": 100,
+          "cache_write": 20
+        },
+        "elapsed_ms": <n>,
+        "complete": true,
+        "retry": false,
+        "keepalive": false,
+        "cost_usd": 0.0003
+      },
+      "cache_write_tokens": 20,
+      "last_seen": <epoch>,
+      "cwd": null
+    }
+  ],
+  "compaction": {
+    "enabled": false,
+    "degraded": null,
+    "recent": []
+  }
+}
+
+CHECKS
+[PASS] status exits 0 and the table names both logins
+[PASS] --json is one line
+[PASS] route-2 lists attempt 1 on a (429) then attempt 2 on b (200)
+[PASS] route-1 tokens match the fake upstream usage (input 10, cache read 100, cache write 20, output 5)
+[PASS] route-1 cost follows ALMUX_API_RATES: (10x3 + 5x15 + 100x0.3 + 20x3.75) / 1e6 = 0.00021 USD
+[PASS] login a is reported resting, b healthy
+[PASS] the table shows the retry chain for route-2
+
+RESULT: PASS

@@ -1,0 +1,23 @@
+almux proof index
+
+Rerun: node proof/run.mjs --slow (or without --slow to skip the 270 s keepalive wait)
+
+01  login-routing      PASS  (phase 1)
+02  status             PASS  (phase 1)
+03  meter-note         PASS  (phase 4)
+04  keepalive          PASS  (phase 4)
+05  setup              PASS  (phase 2)
+06  profile-launch     PASS  (phase 2, 5)
+07  mailbox            PASS  (phase 7)
+08  panes              PASS  (phase 3, 7)
+09  compaction-hints   PASS  (phase 3)
+10  learning           PASS  (phase 8 (partial))
+11  adopt-plugin       NOT BUILT
+12  role-cli           NOT BUILT
+13  mcp-admin          NOT BUILT
+14  memory-identity    NOT BUILT
+
+11 adopt-plugin: Phase 5: no adopt command or code. There is no catalog import, quarantine, scan or pin for an outside plugin; roles get plugins only as absolute plugins paths in profiles.json.
+12 role-cli: Phase 5: no role create or edit command. almux run only reads roles from profiles.json and the setup editor says it does not edit profiles or roles.
+13 mcp-admin: Phase 5: no MCP admin commands. MCP servers come only from the launcher (almux-mailbox, and almnc when memory is on).
+14 memory-identity: Phase 6: no shared memory identity across panes. Memory only attaches almnc per launch (memory, memoryHome), and a child pane gets its own session with nothing linking it to the parent memory.

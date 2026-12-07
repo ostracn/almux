@@ -1,0 +1,152 @@
+Pane delegation and worker reconcile (stand-in psmux and claude)
+================================================================
+
+The stand-in psmux records pane markers, starts the first split pane's command and closes the second one at once.
+$ PSMUX_PANE=%1 almux mailbox run --orchestrator
+[exit 0] almux mailbox session <uuid-1>
+{
+  "open_pane": "finish-me",
+  "result": {
+    "isError": false,
+    "text": "{\"child\":\"<uuid-2>\",\"task\":\"finish-me\",\"pane\":\"%2\",\"state\":\"completed\",\"error\":null}"
+  }
+}
+{
+  "open_pane": "vanish",
+  "result": {
+    "isError": false,
+    "text": "{\"child\":\"<uuid-3>\",\"task\":\"vanish\",\"pane\":\"%3\",\"state\":\"opened\",\"error\":null}"
+  }
+}
+{
+  "open_pane": "finish-me (repeat, same prompt)",
+  "result": {
+    "isError": false,
+    "text": "{\"child\":\"<uuid-2>\",\"task\":\"finish-me\",\"pane\":\"%2\",\"state\":\"completed\",\"error\":null}"
+  }
+}
+{
+  "open_pane": "finish-me (changed prompt)",
+  "result": {
+    "isError": true,
+    "text": "Pane dispatch: almux mailbox: Task name already used with a different prompt\n"
+  }
+}
+{
+  "workers_before_grace": [
+    {
+      "task": "vanish",
+      "child": "<uuid-3>",
+      "pane": "%3",
+      "state": "opened",
+      "report": null,
+      "error": null
+    },
+    {
+      "task": "finish-me",
+      "child": "<uuid-2>",
+      "pane": "%2",
+      "state": "completed",
+      "report": {
+        "task": "finish-me",
+        "child": "<uuid-2>",
+        "state": "completed",
+        "summary": "Report written",
+        "branch": null,
+        "commit": null,
+        "checks": "node --version: exit 0"
+      },
+      "error": null
+    }
+  ]
+}
+{
+  "note": "worker_lifecycle.created moved back 60 s so the 30 s launch grace has passed"
+}
+{
+  "workers_after_grace": [
+    {
+      "task": "vanish",
+      "child": "<uuid-3>",
+      "pane": "%3",
+      "state": "disappeared",
+      "report": {
+        "task": "vanish",
+        "child": "<uuid-3>",
+        "state": "disappeared",
+        "summary": "Worker pane is absent or reassigned",
+        "branch": null,
+        "commit": null,
+        "checks": ""
+      },
+      "error": null
+    },
+    {
+      "task": "finish-me",
+      "child": "<uuid-2>",
+      "pane": "%2",
+      "state": "completed",
+      "report": {
+        "task": "finish-me",
+        "child": "<uuid-2>",
+        "state": "completed",
+        "summary": "Report written",
+        "branch": null,
+        "commit": null,
+        "checks": "node --version: exit 0"
+      },
+      "error": null
+    }
+  ]
+}
+stand-in psmux calls:
+psmux set-option -p -t %1 @almux_mailbox ["proof","<uuid-1>"]
+psmux show-options -pqv -t %1 @almux_mailbox
+psmux split-window -d -P -F #{pane_id} -t %1 -c <TMP>\pane-project -- <node> <REPO>\plugins\almux\mailbox.mjs pane-child <uuid-2> <TMP>\panes
+psmux set-option -p -t %2 @almux_mailbox ["proof","<uuid-2>"]
+psmux show-options -pqv -t %1 @almux_mailbox
+psmux split-window -d -P -F #{pane_id} -t %1 -c <TMP>\pane-project -- <node> <REPO>\plugins\almux\mailbox.mjs pane-child <uuid-3> <TMP>\panes
+psmux show-options -pqv -t %1 @almux_mailbox
+psmux show-options -pqv -t %1 @almux_mailbox
+psmux list-panes -a -F #{pane_id} #{@almux_mailbox}
+$ almux mailbox inbox (as the orchestrator)
+[
+  {
+    "kind": "update",
+    "feature": "vanish",
+    "body": {
+      "task": "vanish",
+      "child": "<uuid-3>",
+      "state": "disappeared",
+      "summary": "Worker pane is absent or reassigned",
+      "branch": null,
+      "commit": null,
+      "checks": ""
+    }
+  },
+  {
+    "kind": "update",
+    "feature": "finish-me",
+    "body": {
+      "task": "finish-me",
+      "child": "<uuid-2>",
+      "state": "completed",
+      "summary": "Report written",
+      "branch": null,
+      "commit": null,
+      "checks": "node --version: exit 0"
+    }
+  }
+]
+
+CHECKS
+[PASS] open_pane (MCP tool) splits the orchestrator pane and records the child
+[PASS] repeating a task with the same prompt returns the recorded child
+[PASS] reusing a task name with a different prompt is refused
+[PASS] the child pane ran Claude and its finish_worker report reached the parent
+[PASS] inside the 30 s launch grace the closed pane is still listed as opened
+[PASS] after the grace, reconcile marks the closed pane disappeared
+[PASS] the finished child keeps its completed report
+[PASS] the parent mailbox holds one update per finished or vanished child
+
+RESULT: PASS

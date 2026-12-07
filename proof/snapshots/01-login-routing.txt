@@ -1,0 +1,59 @@
+Login routing: fallback, headroom, 429 retry, all-fail, cooldown
+================================================================
+
+ALMUX_API_RATES prices claude-proof at 3 / 15 / 0.3 / 3.75 USD per million fresh input / output / cache read / cache write tokens.
+Fake upstream answers 429 (unified-status rejected) to login a for any body containing LIMIT_A, and to every login for LIMIT_ALL.
+
+## fallback mode (config.toml mode = "fallback", logins a then b)
+$ POST /v1/messages session=route-1 "hello"
+HTTP 200
+$ POST /v1/messages session=route-2 "LIMIT_A please"
+HTTP 200
+upstream saw:
+#2 /v1/messages login=a session=route-2 -> 429
+#3 /v1/messages login=b session=route-2 -> 200
+login states after the 429: a=resting, b=healthy
+$ POST /v1/messages session=route-3 "hello again"
+HTTP 200
+upstream saw:
+#4 /v1/messages login=b session=route-3 -> 200
+
+## every login refuses (fresh home)
+$ POST /v1/messages session=all-1 "LIMIT_ALL"
+HTTP 429
+{"type":"error","error":{"type":"rate_limit_error","message":"You hit your usage limit (answered by login a)"}}
+upstream saw:
+#1 /v1/messages login=a session=all-1 -> 429
+#2 /v1/messages login=b session=all-1 -> 429
+$ POST /v1/messages session=all-2 "LIMIT_ALL again" (both logins resting)
+HTTP 429
+upstream saw:
+#3 /v1/messages login=a session=all-2 -> 429
+
+## headroom mode (login a reports 5h utilization 0.9, b reports 0.2)
+$ POST /v1/messages session=head-1 "first"
+HTTP 200 answered by login a
+$ POST /v1/messages session=head-2 "second session"
+HTTP 200 answered by login b
+$ POST /v1/messages session=head-1 "first again"
+HTTP 200 answered by login a
+(login a now reports 5h utilization 1.0)
+$ POST /v1/messages session=full-1 "fill a"
+answered by login a
+$ POST /v1/messages session=full-1 "next turn"
+answered by login b
+
+CHECKS
+[PASS] fallback sends the first request on login a
+[PASS] 429 on login a is retried on login b and the client gets b's 200
+[PASS] login a is resting (cooldown) after its 429
+[PASS] while a rests, a new request goes straight to b (no attempt on a)
+[PASS] both logins were tried
+[PASS] the client gets the original 429 from login a, not b's
+[PASS] with every login resting almux still sends (no invented 503) and returns the real 429
+[PASS] with no usage known yet, headroom picks the first login (a)
+[PASS] a new session goes to the login with more headroom (b at 0.2 vs a at 0.9)
+[PASS] an existing session sticks to its login while it is under 100%
+[PASS] a session leaves its login once that login reports 100% utilization
+
+RESULT: PASS

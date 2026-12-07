@@ -1,0 +1,65 @@
+almux setup show / get / set / unset
+====================================
+
+$ almux setup show
+mode = fallback
+cooldown_minutes = 30
+port = 7878
+keepalive.enabled = false
+keepalive.max_idle_minutes = 240
+keepalive.max_lanes = 4
+compaction.enabled = false
+login: none
+$ almux setup get mode
+fallback
+$ almux setup set mode headroom
+
+$ almux setup set cooldown_minutes 5
+
+$ almux setup set keepalive.enabled true
+
+$ almux setup set port 9999
+
+$ almux setup set login.work <TMP>\setup\claude-work
+
+$ almux setup get mode
+headroom
+$ almux setup set mode sideways
+mode: expected fallback or headroom, got 'sideways'
+[exit 1]
+$ almux setup set port 70000
+port: expected a port from 1 to 65535, got '70000'
+[exit 1]
+$ almux setup show
+mode = headroom
+cooldown_minutes = 5.0
+port = 9999
+keepalive.enabled = true
+keepalive.max_idle_minutes = 240
+keepalive.max_lanes = 4
+compaction.enabled = false
+login.work = <TMP>\setup\claude-work
+$ almux setup unset login.work
+
+$ almux setup get login.work
+no login named 'work'
+[exit 1]
+$ cat config.toml
+# my own note
+mode = "headroom"
+custom_key = "kept"
+cooldown_minutes = 5.0
+port = 9999
+
+[keepalive]
+enabled = true
+
+CHECKS
+[PASS] get mode returns the value just set
+[PASS] an invalid mode is refused with a non-zero exit
+[PASS] an out-of-range port is refused
+[PASS] unset removes the login
+[PASS] comments and unknown keys are kept
+[PASS] the file holds the new settings
+
+RESULT: PASS

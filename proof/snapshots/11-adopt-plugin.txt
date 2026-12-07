@@ -1,0 +1,3 @@
+adopt-plugin
+
+NOT BUILT: Phase 5: no adopt command or code. There is no catalog import, quarantine, scan or pin for an outside plugin; roles get plugins only as absolute plugins paths in profiles.json.

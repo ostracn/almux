@@ -1,0 +1,3 @@
+role-cli
+
+NOT BUILT: Phase 5: no role create or edit command. almux run only reads roles from profiles.json and the setup editor says it does not edit profiles or roles.

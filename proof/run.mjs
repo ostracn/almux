@@ -1,0 +1,764 @@
+#!/usr/bin/env node
+import { spawn, spawnSync } from 'node:child_process';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { homedir, tmpdir } from 'node:os';
+import { delimiter, dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { setTimeout as sleep } from 'node:timers/promises';
+
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const SNAPSHOTS = join(ROOT, 'proof', 'snapshots');
+const SLOW = process.argv.includes('--slow');
+const ONLY = process.argv.find(a => a.startsWith('--only='))?.slice(7).split(',');
+const EXE = process.platform === 'win32' ? '.exe' : '';
+const TMP = realpathSync.native(mkdtempSync(join(tmpdir(), 'almux-proof-')));
+const BINDIR = join(TMP, 'bin');
+const SHIMS = join(TMP, 'standins');
+const STANDIN_OUT = join(TMP, 'standin-out');
+const TARGET = process.env.CARGO_TARGET_DIR || join(ROOT, 'target');
+const BIN = join(TARGET, 'debug', 'almux' + EXE);
+const children = [];
+
+function must(result, what) {
+  if (result.status !== 0) throw new Error(what + ' failed:\n' + result.stdout + result.stderr);
+}
+
+function prepare() {
+  must(spawnSync('cargo', ['build', '-p', 'almux', '--quiet'], { cwd: ROOT, encoding: 'utf8' }), 'cargo build');
+  mkdirSync(BINDIR, { recursive: true });
+  mkdirSync(STANDIN_OUT, { recursive: true });
+  must(spawnSync('rustc', ['-O', join(ROOT, 'proof', 'shim.rs'), '-o', join(BINDIR, 'shim' + EXE)], { cwd: TMP, encoding: 'utf8' }), 'rustc shim');
+  for (const name of ['claude', 'psmux', 'almnc']) copyFileSync(join(BINDIR, 'shim' + EXE), join(BINDIR, name + EXE));
+  mkdirSync(SHIMS, { recursive: true });
+  for (const name of readdirSync(join(ROOT, 'proof', 'standins'))) copyFileSync(join(ROOT, 'proof', 'standins', name), join(SHIMS, name));
+  copyFileSync(join(ROOT, 'crates', 'proxy', 'tests', 'fake_almnc.py'), join(SHIMS, 'almnc.py'));
+}
+
+function baseEnv(home, extra = {}) {
+  const env = {};
+  for (const [k, v] of Object.entries(process.env)) {
+    if (!/^(ALMUX_|ALMNC_|ANTHROPIC_|CLAUDE_|TMUX|PSMUX|NO_COLOR)/i.test(k)) env[k] = v;
+  }
+  const pathKey = Object.keys(env).find(k => k.toLowerCase() === 'path') || 'PATH';
+  env[pathKey] = BINDIR + delimiter + env[pathKey];
+  return {
+    ...env,
+    ALMUX_HOME: home,
+    ALMUX_ALT: 'off',
+    ALMUX_MUX: 'psmux',
+    ALMUX_CLAUDE: join(BINDIR, 'claude' + EXE),
+    ALMUX_ALMNC: join(TMP, 'no-almnc'),
+    ALMNC_HOME: join(TMP, 'almnc-home'),
+    ALMUX_MAILBOX_DIR: join(ROOT, 'plugins', 'almux'),
+    PROOF_SHIM_DIR: SHIMS,
+    PROOF_MUX_STATE: join(home, 'mux-state.json'),
+    STANDIN_OUT,
+    NO_COLOR: '1',
+    NODE_NO_WARNINGS: '1',
+    ...extra
+  };
+}
+
+function launch(args, env, cwd) {
+  return new Promise(done => {
+    const child = spawn(BIN, args, { env, cwd, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    let stdout = '', stderr = '';
+    child.stdout.on('data', d => { stdout += d; });
+    child.stderr.on('data', d => { stderr += d; });
+    const timer = setTimeout(() => child.kill(), 90000);
+    child.on('close', status => { clearTimeout(timer); done({ status, stdout, stderr }); });
+  });
+}
+
+function almux(env, args, input) {
+  const r = spawnSync(BIN, args, { env, encoding: 'utf8', input, timeout: 60000 });
+  return { exit: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
+}
+
+const LOGINS = ['a', 'b'];
+function makeHome(name, { mode = 'fallback', extra = '' } = {}) {
+  const home = join(TMP, name);
+  mkdirSync(home, { recursive: true });
+  let config = 'mode = "' + mode + '"\ncooldown_minutes = 30\n' + extra + '\n';
+  for (const login of LOGINS) {
+    const dir = join(home, 'login-' + login);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, '.credentials.json'), JSON.stringify({ claudeAiOauth: {
+      accessToken: 'fake-oauth-token-' + login, refreshToken: 'fake-refresh', expiresAt: Date.now() + 86400000 } }));
+    config += '\n[[login]]\nname = "' + login + '"\ndir = "' + dir.replaceAll('\\', '/') + '"\n';
+  }
+  writeFileSync(join(home, 'config.toml'), config);
+  return home;
+}
+
+function sse(usage) {
+  return 'event: message_start\ndata: ' + JSON.stringify({ type: 'message_start', message: { usage: { ...usage, output_tokens: 1 } } }) + '\n\n' +
+    'event: message_delta\ndata: ' + JSON.stringify({ type: 'message_delta', usage: { output_tokens: usage.output_tokens } }) + '\n\n' +
+    'event: message_stop\ndata: {"type":"message_stop"}\n\n';
+}
+
+async function upstream({ util = {}, cacheRead = 100 } = {}) {
+  const seen = [];
+  let count = 0;
+  const server = createServer((req, res) => {
+    const chunks = [];
+    req.on('data', c => chunks.push(c));
+    req.on('end', () => {
+      const raw = Buffer.concat(chunks).toString();
+      let body = {};
+      try { body = JSON.parse(raw); } catch {}
+      const login = (req.headers.authorization || '').replace(/^Bearer fake-oauth-token-/, '') || '?';
+      const n = ++count;
+      const limited = raw.includes('LIMIT_ALL') || (raw.includes('LIMIT_A') && login === 'a');
+      seen.push({ n, path: req.url, login, session: req.headers['x-claude-code-session-id'] ?? null,
+        keepaliveHeader: req.headers['x-almux-keepalive'] ?? null, body, status: limited ? 429 : 200 });
+      const headers = {
+        'anthropic-ratelimit-unified-status': limited ? 'rejected' : 'allowed',
+        'anthropic-ratelimit-unified-5h-utilization': String(util[login] ?? 0.1),
+        'anthropic-ratelimit-unified-7d-utilization': '0.05'
+      };
+      if (limited) {
+        headers['anthropic-ratelimit-unified-reset'] = String(Math.floor(Date.now() / 1000) + 120);
+        res.writeHead(429, { ...headers, 'content-type': 'application/json' });
+        return res.end(JSON.stringify({ type: 'error', error: { type: 'rate_limit_error', message: 'You hit your usage limit (answered by login ' + login + ')' } }));
+      }
+      const usage = { input_tokens: 10 * n, cache_read_input_tokens: cacheRead, cache_creation_input_tokens: 20, output_tokens: 5 };
+      if (body.stream) {
+        res.writeHead(200, { ...headers, 'content-type': 'text/event-stream' });
+        return res.end(sse(usage));
+      }
+      res.writeHead(200, { ...headers, 'content-type': 'application/json' });
+      res.end(JSON.stringify({ type: 'message', role: 'assistant', content: [{ type: 'text', text: 'ok' }], usage }));
+    });
+  });
+  await new Promise(done => server.listen(0, '127.0.0.1', done));
+  children.push({ kill: () => server.close() });
+  return { url: 'http://127.0.0.1:' + server.address().port, seen, server };
+}
+
+async function serve(home, up, extra = {}) {
+  rmSync(join(home, 'serve.json'), { force: true });
+  const env = baseEnv(home, { ALMUX_UPSTREAM: up.url, ...extra });
+  const child = spawn(BIN, ['serve', '--port', '0'], { env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+  let log = '';
+  child.stdout.on('data', d => { log += d; });
+  child.stderr.on('data', d => { log += d; });
+  children.push(child);
+  for (let i = 0; i < 200; i++) {
+    await sleep(50);
+    if (existsSync(join(home, 'serve.json'))) {
+      try {
+        const info = JSON.parse(readFileSync(join(home, 'serve.json'), 'utf8'));
+        if (log.includes('listening')) return { ...info, url: 'http://127.0.0.1:' + info.port, child, env, log: () => log };
+      } catch {}
+    }
+  }
+  throw new Error('almux serve did not start: ' + log);
+}
+
+async function post(svc, path, body, headers = {}) {
+  const res = await fetch(svc.url + path, { method: 'POST', headers: { 'content-type': 'application/json', 'anthropic-version': '2023-06-01', ...headers }, body: JSON.stringify(body) });
+  return { status: res.status, text: await res.text() };
+}
+
+function message(text, { session, stream = true, tools = false, cache = false } = {}) {
+  const content = cache ? [{ type: 'text', text, cache_control: { type: 'ephemeral' } }] : text;
+  const body = { model: 'claude-proof', max_tokens: 64, stream, messages: [{ role: 'user', content }] };
+  if (tools) body.tools = [{ name: 'Read', description: 'read', input_schema: { type: 'object' } }];
+  return body;
+}
+
+let current = null;
+class Snapshot {
+  constructor(nn, name, title) { Object.assign(this, { nn, name, title, lines: [], checks: [], uuids: new Map() }); current = this; }
+  say(text) { this.lines.push(text); }
+  cmd(text, out) {
+    this.lines.push('$ ' + text);
+    if (out !== undefined) this.lines.push(typeof out === 'string' ? out.replace(/\s+$/, '') : JSON.stringify(out, null, 2));
+  }
+  check(label, ok) { this.checks.push([label, Boolean(ok)]); return Boolean(ok); }
+  get passed() { return this.checks.length > 0 && this.checks.every(([, ok]) => ok); }
+  clean(text) {
+    const slashes = p => [p, p.replaceAll('\\', '/'), p.replaceAll('\\', '\\\\'), p.replaceAll('\\', '\\\\\\\\')];
+    const places = [[TMP, '<TMP>'], [ROOT, '<REPO>'], [process.execPath, '<node>'], [realpathSync.native(tmpdir()), '<SYSTEM-TEMP>'], [homedir(), '<HOME>']];
+    for (const [path, label] of places) for (const form of slashes(path)) text = text.split(form).join(label);
+    return text
+      .replace(/\r\n/g, '\n')
+      .replace(/127\.0\.0\.1:\d+/g, '127.0.0.1:<PORT>')
+      .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi, id => {
+        if (!this.uuids.has(id)) this.uuids.set(id, '<uuid-' + (this.uuids.size + 1) + '>');
+        return this.uuids.get(id);
+      })
+      .replace(/\b[0-9a-f]{32}\b/g, '<hex>')
+      .replace(/\b1[6-9]\d{8}(\.\d+)?\b/g, '<epoch>')
+      .replace(/((?:elapsed_ms|age_seconds|created|acknowledged|read_at)\\*"?\s*:\s*)\d+/g, '$1<n>')
+      .replace(/\b\d+ ?ms\b/g, '<n>ms')
+      .replace(/almux-(role|profile)-[A-Za-z0-9]{6}/g, 'almux-$1-<random>')
+      .replace(/resting (\d+[dhms] ?)+/g, 'resting <duration> ');
+  }
+  write() {
+    const result = this.passed ? 'PASS' : 'FAIL';
+    const text = [this.title, '='.repeat(this.title.length), '', ...this.lines, '', 'CHECKS',
+      ...this.checks.map(([label, ok]) => (ok ? '[PASS] ' : '[FAIL] ') + label), '', 'RESULT: ' + result, ''].join('\n');
+    writeFileSync(join(SNAPSHOTS, this.nn + '-' + this.name + '.txt'), this.clean(text));
+    return result;
+  }
+}
+
+const attemptsOf = report => report.sessions.flatMap(s => s.recent_attempts.map(a => s.id + ' attempt ' + a.attempt + ': login ' + a.login + ' -> ' + a.http_status));
+const statusJson = env => JSON.parse(almux(env, ['status', '--json']).stdout);
+const loginState = (report, name) => report.logins.find(l => l.name === name).state;
+const seenLine = s => '#' + s.n + ' ' + s.path + ' login=' + s.login + ' session=' + s.session + ' -> ' + s.status;
+
+async function routing() {
+  const snap = new Snapshot('01', 'login-routing', 'Login routing: fallback, headroom, 429 retry, all-fail, cooldown');
+  const up = await upstream();
+  const home = makeHome('routing');
+  const svc = await serve(home, up, { ALMUX_API_RATES: JSON.stringify({ 'claude-proof': [3, 15, 0.3, 3.75] }) });
+  snap.say('ALMUX_API_RATES prices claude-proof at 3 / 15 / 0.3 / 3.75 USD per million fresh input / output / cache read / cache write tokens.');
+  snap.say('Fake upstream answers 429 (unified-status rejected) to login a for any body containing LIMIT_A, and to every login for LIMIT_ALL.');
+  snap.say('');
+  snap.say('## fallback mode (config.toml mode = "fallback", logins a then b)');
+  let r = await post(svc, '/v1/messages', message('hello'), { 'x-claude-code-session-id': 'route-1' });
+  snap.cmd('POST /v1/messages session=route-1 "hello"', 'HTTP ' + r.status);
+  snap.check('fallback sends the first request on login a', r.status === 200 && up.seen.at(-1).login === 'a');
+  const before = up.seen.length;
+  r = await post(svc, '/v1/messages', message('LIMIT_A please'), { 'x-claude-code-session-id': 'route-2' });
+  snap.cmd('POST /v1/messages session=route-2 "LIMIT_A please"', 'HTTP ' + r.status);
+  const retry = up.seen.slice(before);
+  snap.say('upstream saw:\n' + retry.map(seenLine).join('\n'));
+  snap.check('429 on login a is retried on login b and the client gets b\'s 200', r.status === 200 && retry.map(s => s.login + s.status).join() === 'a429,b200');
+  let report = statusJson(svc.env);
+  snap.say('login states after the 429: ' + report.logins.map(l => l.name + '=' + l.state).join(', '));
+  snap.check('login a is resting (cooldown) after its 429', loginState(report, 'a') === 'resting');
+  const cooled = up.seen.length;
+  r = await post(svc, '/v1/messages', message('hello again'), { 'x-claude-code-session-id': 'route-3' });
+  snap.cmd('POST /v1/messages session=route-3 "hello again"', 'HTTP ' + r.status);
+  snap.say('upstream saw:\n' + up.seen.slice(cooled).map(seenLine).join('\n'));
+  snap.check('while a rests, a new request goes straight to b (no attempt on a)', up.seen.slice(cooled).map(s => s.login).join() === 'b');
+
+  snap.say('');
+  snap.say('## every login refuses (fresh home)');
+  const up2 = await upstream();
+  const svc2 = await serve(makeHome('routing-allfail'), up2);
+  r = await post(svc2, '/v1/messages', message('LIMIT_ALL'), { 'x-claude-code-session-id': 'all-1' });
+  snap.cmd('POST /v1/messages session=all-1 "LIMIT_ALL"', 'HTTP ' + r.status + '\n' + r.text);
+  snap.say('upstream saw:\n' + up2.seen.map(seenLine).join('\n'));
+  snap.check('both logins were tried', up2.seen.map(s => s.login).join() === 'a,b');
+  snap.check('the client gets the original 429 from login a, not b\'s', r.status === 429 && r.text.includes('answered by login a'));
+  const all = up2.seen.length;
+  r = await post(svc2, '/v1/messages', message('LIMIT_ALL again'), { 'x-claude-code-session-id': 'all-2' });
+  snap.cmd('POST /v1/messages session=all-2 "LIMIT_ALL again" (both logins resting)', 'HTTP ' + r.status);
+  snap.say('upstream saw:\n' + up2.seen.slice(all).map(seenLine).join('\n'));
+  snap.check('with every login resting almux still sends (no invented 503) and returns the real 429', r.status === 429 && up2.seen.length > all);
+
+  snap.say('');
+  snap.say('## headroom mode (login a reports 5h utilization 0.9, b reports 0.2)');
+  const up3 = await upstream({ util: { a: 0.9, b: 0.2 } });
+  const svc3 = await serve(makeHome('routing-headroom', { mode: 'headroom' }), up3);
+  const step = async (session, text) => {
+    const res = await post(svc3, '/v1/messages', message(text), { 'x-claude-code-session-id': session });
+    const login = up3.seen.at(-1).login;
+    snap.cmd('POST /v1/messages session=' + session + ' "' + text + '"', 'HTTP ' + res.status + ' answered by login ' + login);
+    return login;
+  };
+  const h1 = await step('head-1', 'first');
+  snap.check('with no usage known yet, headroom picks the first login (a)', h1 === 'a');
+  const h2 = await step('head-2', 'second session');
+  snap.check('a new session goes to the login with more headroom (b at 0.2 vs a at 0.9)', h2 === 'b');
+  const h3 = await step('head-1', 'first again');
+  snap.check('an existing session sticks to its login while it is under 100%', h3 === 'a');
+  const up3b = await upstream({ util: { a: 1.0, b: 0.2 } });
+  snap.say('(login a now reports 5h utilization 1.0)');
+  const svc3b = await serve(makeHome('routing-headroom-full', { mode: 'headroom' }), up3b);
+  await post(svc3b, '/v1/messages', message('fill a'), { 'x-claude-code-session-id': 'full-1' });
+  snap.cmd('POST /v1/messages session=full-1 "fill a"', 'answered by login ' + up3b.seen.at(-1).login);
+  await post(svc3b, '/v1/messages', message('next turn'), { 'x-claude-code-session-id': 'full-1' });
+  snap.cmd('POST /v1/messages session=full-1 "next turn"', 'answered by login ' + up3b.seen.at(-1).login);
+  snap.check('a session leaves its login once that login reports 100% utilization', up3b.seen.map(s => s.login).join() === 'a,b');
+  return { snap: snap.write(), svc };
+}
+
+async function status(svc) {
+  const snap = new Snapshot('02', 'status', 'Usage accounting: almux status and almux status --json');
+  snap.say('Same almux service and sessions as 01-login-routing (route-1, route-2 with a 429 retry, route-3).');
+  const table = almux(svc.env, ['status']);
+  snap.cmd('almux status', table.stdout + table.stderr);
+  const json = almux(svc.env, ['status', '--json']);
+  const report = JSON.parse(json.stdout);
+  for (const s of report.sessions) s.recent_attempts.forEach(a => { a.request_id = '<request-id>'; });
+  report.sessions.sort((x, y) => x.id.localeCompare(y.id));
+  snap.cmd('almux status --json', report);
+  snap.check('status exits 0 and the table names both logins', table.exit === 0 && /\ba\b/.test(table.stdout) && /\bb\b/.test(table.stdout));
+  snap.check('--json is one line', json.stdout.trim().split('\n').length === 1);
+  const route2 = report.sessions.find(s => s.id === 'route-2');
+  snap.check('route-2 lists attempt 1 on a (429) then attempt 2 on b (200)', route2 && route2.recent_attempts.map(a => a.login + a.http_status).join() === 'a429,b200');
+  const route1 = report.sessions.find(s => s.id === 'route-1');
+  snap.check('route-1 tokens match the fake upstream usage (input 10, cache read 100, cache write 20, output 5)',
+    route1 && route1.input_tokens === 10 && route1.cache_read_tokens === 100 && route1.cache_write_tokens === 20 && route1.output_tokens === 5);
+  snap.check('route-1 cost follows ALMUX_API_RATES: (10x3 + 5x15 + 100x0.3 + 20x3.75) / 1e6 = 0.00021 USD', Math.abs((route1?.cost_usd ?? 0) - 0.00021) < 1e-12);
+  snap.check('login a is reported resting, b healthy', loginState(report, 'a') === 'resting' && loginState(report, 'b') === 'healthy');
+  snap.check('the table shows the retry chain for route-2', table.stdout.includes('a 429 → b 200'));
+  return snap.write();
+}
+
+const noteOf = body => {
+  const last = body.messages.at(-1);
+  const blocks = Array.isArray(last.content) ? last.content : [];
+  return blocks.map(b => b.text || '').find(t => t.startsWith('[almux previous call]')) ?? null;
+};
+const notesIn = body => body.messages.flatMap((m, i) => (Array.isArray(m.content) ? m.content : [])
+  .filter(b => (b.text || '').startsWith('[almux previous call]')).map(b => 'message ' + i + ': ' + b.text));
+
+async function meter() {
+  const snap = new Snapshot('03', 'meter-note', 'Per-call meter note: added to the next user turn, frozen across retries, keepalive excluded');
+  const up = await upstream();
+  const svc = await serve(makeHome('meter'), up);
+  const headers = { 'x-claude-code-session-id': 'meter-1' };
+  const turn1 = message('first question');
+  let r = await post(svc, '/v1/messages', turn1, headers);
+  snap.cmd('POST /v1/messages session=meter-1 "first question"', 'HTTP ' + r.status);
+  snap.say('upstream body notes: ' + JSON.stringify(notesIn(up.seen.at(-1).body)));
+  snap.check('the first call of a session carries no note', notesIn(up.seen.at(-1).body).length === 0);
+
+  const turn2 = { ...turn1, messages: [...turn1.messages, { role: 'assistant', content: 'answer one' }, { role: 'user', content: 'second question LIMIT_A' }] };
+  const mark = up.seen.length;
+  r = await post(svc, '/v1/messages', turn2, headers);
+  snap.cmd('POST /v1/messages session=meter-1 "second question LIMIT_A" (a answers 429, retried on b)', 'HTTP ' + r.status);
+  const attempts = up.seen.slice(mark);
+  for (const a of attempts) snap.say('attempt on login ' + a.login + ' (' + a.status + ') notes: ' + JSON.stringify(notesIn(a.body), null, 1));
+  const n1 = noteOf(attempts[0].body), n2 = noteOf(attempts[1]?.body ?? { messages: [{}] });
+  snap.check('the next user turn gets a note with the previous call\'s usage (input 10, cache read 100)', n1 && n1.includes('"input":10') && n1.includes('"cache_read":100'));
+  snap.check('the retry on login b sends the identical note (frozen)', n1 && n1 === n2);
+
+  const ping = { ...turn2, stream: false, max_tokens: 1 };
+  const markKeep = up.seen.length;
+  r = await post(svc, '/v1/messages', ping, { ...headers, 'x-almux-keepalive': '1' });
+  snap.cmd('POST /v1/messages session=meter-1 with x-almux-keepalive: 1', 'HTTP ' + r.status);
+  const kept = up.seen[markKeep];
+  snap.say('keepalive call: usage input ' + JSON.parse(r.text).usage.input_tokens + ', x-almux-keepalive forwarded upstream: ' + kept.keepaliveHeader + ', notes in body: ' + JSON.stringify(notesIn(kept.body)));
+  snap.check('a keepalive call gets no note and its header is not forwarded', notesIn(kept.body).length === 0 && kept.keepaliveHeader === null);
+
+  const turn3 = { ...turn2, messages: [...turn2.messages, { role: 'assistant', content: 'answer two' }, { role: 'user', content: 'third question' }] };
+  const mark3 = up.seen.length;
+  r = await post(svc, '/v1/messages', turn3, headers);
+  snap.cmd('POST /v1/messages session=meter-1 "third question" (history resent as Claude Code sends it, without notes)', 'HTTP ' + r.status);
+  const third = up.seen[mark3];
+  snap.say('notes in upstream body:\n' + notesIn(third.body).join('\n'));
+  const lastNote = noteOf(third.body);
+  snap.check('the earlier user turn keeps the exact note it was first sent with (prompt prefix unchanged)', notesIn(third.body)[0] === 'message 2: ' + n1);
+  snap.check('the new note describes the last real call (b, input ' + 10 * attempts[1].n + '), not the keepalive call (input ' + 10 * kept.n + ')',
+    lastNote && lastNote.includes('"input":' + 10 * attempts[1].n + ',') && !lastNote.includes('"input":' + 10 * kept.n + ','));
+  return snap.write();
+}
+
+async function keepalive() {
+  const snap = new Snapshot('04', 'keepalive', 'Cache keepalive: one ping at 0.9 x 300 s, and the stop rules');
+  if (!SLOW) {
+    snap.say('SKIPPED: the first ping is due 270 s after the request (0.9 x the 5-minute cache life) and almux has no');
+    snap.say('setting to shorten it. Run node proof/run.mjs --slow to wait for it.');
+    writeFileSync(join(SNAPSHOTS, '04-keepalive.txt'), snap.clean([snap.title, '', ...snap.lines, '', 'RESULT: SKIPPED', ''].join('\n')));
+    return 'SKIPPED (run with --slow)';
+  }
+  const up = await upstream();
+  const home = makeHome('keepalive', { extra: '[keepalive]\nenabled = true\n' });
+  const svc = await serve(home, up);
+  const send = (session, body, extra = {}) => post(svc, '/v1/messages', body, { 'x-claude-code-session-id': session, ...extra });
+  const cases = [
+    ['keep-main', message('main thread', { tools: true, cache: true }), {}, 'main thread with a cache mark: pinged'],
+    ['keep-ended', message('ended thread', { tools: true, cache: true }), {}, 'POST /api/session/end afterwards: not pinged'],
+    ['keep-subagent', message('sub-agent', { tools: true, cache: true }), { 'x-claude-code-agent-id': 'agent-1' }, 'sub-agent: not pinged'],
+    ['keep-nocache', message('no cache mark', { tools: true }), {}, 'no cache mark: not pinged'],
+    ['keep-limited', message('LIMIT_ALL', { tools: true, cache: true }), {}, 'answered 429 by every login: not pinged']
+  ];
+  for (const [session, body, extra, why] of cases) {
+    const r = await send(session, body, extra);
+    snap.cmd('POST /v1/messages session=' + session + ' (' + why + ')', 'HTTP ' + r.status);
+  }
+  const end = await fetch(svc.url + '/api/session/end', { method: 'POST', headers: { 'content-type': 'application/json', 'x-almux-key': svc.key }, body: JSON.stringify({ session_id: 'keep-ended' }) });
+  snap.cmd('POST /api/session/end {"session_id":"keep-ended"}', 'HTTP ' + end.status + ' ' + await end.text());
+  const real = up.seen.length;
+  const started = Date.now();
+  while (Date.now() - started < 285000 && up.seen.length === real) await sleep(1000);
+  await sleep(5000);
+  const pings = up.seen.slice(real);
+  snap.say('waited for the ping; upstream saw ' + pings.length + ' more request(s):');
+  for (const p of pings) snap.say(seenLine(p) + ' stream=' + p.body.stream + ' max_tokens=' + p.body.max_tokens);
+  snap.check('exactly one ping, for keep-main', pings.length === 1 && pings[0].session === 'keep-main');
+  snap.check('the ping repeats the body with stream off and max_tokens 1', pings[0]?.body.stream === false && pings[0]?.body.max_tokens === 1);
+  snap.check('the ping came 270 s or later after the request', Date.now() - started >= 265000);
+  const report = statusJson(svc.env);
+  const main = report.sessions.find(s => s.id === 'keep-main');
+  snap.cmd('almux status --json (session keep-main)', { requests: main.requests, latest: { ...main.latest, elapsed_ms: '<n>' } });
+  snap.check('status records the ping as a keepalive call', main.latest?.keepalive === true);
+  return snap.write();
+}
+
+async function setup() {
+  const snap = new Snapshot('05', 'setup', 'almux setup show / get / set / unset');
+  const home = join(TMP, 'setup');
+  mkdirSync(home, { recursive: true });
+  writeFileSync(join(home, 'config.toml'), '# my own note\nmode = "fallback"\ncustom_key = "kept"\n');
+  const env = baseEnv(home);
+  const run = (...args) => {
+    const r = almux(env, ['setup', ...args]);
+    snap.cmd('almux setup ' + args.join(' '), (r.stdout + r.stderr).trim() + (r.exit ? '\n[exit ' + r.exit + ']' : ''));
+    return r;
+  };
+  run('show');
+  run('get', 'mode');
+  run('set', 'mode', 'headroom');
+  run('set', 'cooldown_minutes', '5');
+  run('set', 'keepalive.enabled', 'true');
+  run('set', 'port', '9999');
+  const loginDir = join(home, 'claude-work');
+  run('set', 'login.work', loginDir);
+  const mode = run('get', 'mode');
+  const bad = run('set', 'mode', 'sideways');
+  const badPort = run('set', 'port', '70000');
+  run('show');
+  const unset = run('unset', 'login.work');
+  const missing = run('get', 'login.work');
+  const text = readFileSync(join(home, 'config.toml'), 'utf8');
+  snap.cmd('cat config.toml', text);
+  snap.check('get mode returns the value just set', mode.stdout.trim() === 'headroom');
+  snap.check('an invalid mode is refused with a non-zero exit', bad.exit !== 0);
+  snap.check('an out-of-range port is refused', badPort.exit !== 0);
+  snap.check('unset removes the login', unset.exit === 0 && missing.exit !== 0);
+  snap.check('comments and unknown keys are kept', text.includes('# my own note') && text.includes('custom_key = "kept"'));
+  snap.check('the file holds the new settings', /mode = "headroom"/.test(text) && /cooldown_minutes = 5/.test(text) && /port = 9999/.test(text) && /enabled = true/.test(text));
+  return snap.write();
+}
+
+const standin = session => JSON.parse(readFileSync(join(STANDIN_OUT, session + '.json'), 'utf8'));
+const sessionOf = stderr => /almux mailbox session ([0-9a-f-]{36})/.exec(stderr)?.[1];
+const flagValue = (argv, flag) => argv[argv.indexOf(flag) + 1];
+
+async function profiles() {
+  const snap = new Snapshot('06', 'profile-launch', 'Profile and role launch: almux run with a stand-in claude (ALMUX_CLAUDE)');
+  const up = await upstream();
+  const home = makeHome('profiles');
+  const extraPlugin = join(TMP, 'shared-plugin');
+  mkdirSync(join(extraPlugin, '.claude-plugin'), { recursive: true });
+  writeFileSync(join(extraPlugin, '.claude-plugin', 'plugin.json'), JSON.stringify({ name: 'shared-plugin' }));
+  const configDir = join(TMP, 'claude-work');
+  mkdirSync(configDir, { recursive: true });
+  const profilesJson = {
+    work: {
+      configDir,
+      defaults: { settings: { env: { PROFILE_DEFAULT: '1' } } },
+      roles: {
+        reviewer: { instructions: 'Report observed failures and the checks that establish them.', plugins: [extraPlugin], settings: { model: 'opus' } },
+        builder: { instructions: 'Build the change.' },
+        inspector: { plugins: [extraPlugin] }
+      }
+    }
+  };
+  writeFileSync(join(home, 'profiles.json'), JSON.stringify(profilesJson, null, 2));
+  snap.cmd('cat ALMUX_HOME/profiles.json', JSON.stringify(profilesJson, null, 2));
+  const svc = await serve(home, up);
+  const workdir = join(TMP, 'project');
+  mkdirSync(workdir, { recursive: true });
+  const start = async (args, extra = {}) => {
+    const r = await launch(args, { ...svc.env, ...extra }, workdir);
+    const session = sessionOf(r.stderr);
+    snap.cmd('almux ' + args.join(' '), '[exit ' + r.status + '] ' + r.stderr.trim());
+    if (!session || !existsSync(join(STANDIN_OUT, session + '.json'))) return { exit: r.status, stderr: r.stderr };
+    const seen = standin(session);
+    snap.say('stand-in claude received:\n' + JSON.stringify(seen, null, 2));
+    return { exit: r.status, session, seen };
+  };
+  const reviewer = await start(['run', 'work', 'reviewer', '--', 'Review the diff'], { STANDIN_REQUEST: '1' });
+  const settings = JSON.parse(flagValue(reviewer.seen.argv, '--settings'));
+  snap.check('reviewer: Claude starts with the profile configDir and almux as its base URL',
+    reviewer.seen.env.CLAUDE_CONFIG_DIR === configDir && reviewer.seen.env.ANTHROPIC_BASE_URL === svc.url);
+  snap.check('reviewer: role instructions go to --append-system-prompt', flagValue(reviewer.seen.argv, '--append-system-prompt') === profilesJson.work.roles.reviewer.instructions);
+  snap.check('reviewer: profile defaults and role settings merge into --settings', settings.env?.PROFILE_DEFAULT === '1' && settings.model === 'opus');
+  snap.check('reviewer: the shared plugin and the mailbox plugin are loaded', reviewer.seen.pluginNames.includes('shared-plugin') && reviewer.seen.pluginNames.includes('almux'));
+  snap.check('reviewer: the prompt after -- reaches Claude', reviewer.seen.argv.at(-1) === 'Review the diff');
+  snap.check('reviewer: a request with the session startup header goes through almux to the upstream',
+    reviewer.seen.actions[0]?.status === 200 && up.seen.some(s => s.session === reviewer.session));
+  const builder = await start(['run', 'work', 'builder']);
+  snap.check('builder: excluded from the shared plugin', !builder.seen.pluginNames.includes('shared-plugin'));
+  snap.check('builder: gets its own instructions', flagValue(builder.seen.argv, '--append-system-prompt') === 'Build the change.');
+  const inspector = await start(['run', 'work', 'inspector']);
+  const inspectorSettings = JSON.parse(flagValue(inspector.seen.argv, '--settings'));
+  snap.check('inspector: the shipped role catalog adds its agent and its git push/merge denials',
+    flagValue(inspector.seen.argv, '--agent') === 'role-inspector:inspector' && JSON.stringify(inspectorSettings.permissions?.deny ?? []).includes('git push'));
+  const roleCopy = inspector.seen.argv[inspector.seen.argv.lastIndexOf('--plugin-dir') + 1];
+  snap.check('inspector: the per-launch copy of the role catalog is removed after Claude exits', roleCopy.includes('almux-role-') && !existsSync(roleCopy));
+  snap.check('inspector: role-inspector catalog plugin and the shared plugin are loaded', inspector.seen.pluginNames.includes('role-inspector') && inspector.seen.pluginNames.includes('shared-plugin'));
+
+  profilesJson.work.roles.reviewer.instructions = 'CHANGED after the first launch.';
+  writeFileSync(join(home, 'profiles.json'), JSON.stringify(profilesJson, null, 2));
+  snap.say('profiles.json edited: reviewer instructions are now "CHANGED after the first launch."');
+  const resumed = await start(['run', 'work', 'reviewer', '--resume', reviewer.session]);
+  snap.check('resume keeps the policy pinned at first launch', resumed.seen && flagValue(resumed.seen.argv, '--append-system-prompt') === 'Report observed failures and the checks that establish them.' && flagValue(resumed.seen.argv, '--resume') === reviewer.session);
+  const fresh = await start(['run', 'work', 'reviewer']);
+  snap.check('a fresh session picks up the edited profile', flagValue(fresh.seen.argv, '--append-system-prompt') === 'CHANGED after the first launch.');
+  const unknown = await start(['run', 'nosuch', 'reviewer']);
+  snap.check('an unknown profile is refused', unknown.exit !== 0);
+  const table = almux(svc.env, ['status']);
+  snap.cmd('almux status', table.stdout.replaceAll(reviewer.session.slice(0, 8), '<session>'));
+  snap.check('status shows the launch directory (project) for the launched session', table.stdout.includes('project'));
+  return snap.write();
+}
+
+function mcpClient(env) {
+  const child = spawn(BIN, ['mailbox', 'mcp'], { env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+  children.push(child);
+  const messages = [];
+  let buffer = '';
+  child.stdout.on('data', d => {
+    buffer += d;
+    let i;
+    while ((i = buffer.indexOf('\n')) >= 0) { const line = buffer.slice(0, i); buffer = buffer.slice(i + 1); if (line.trim()) messages.push(JSON.parse(line)); }
+  });
+  let id = 0;
+  const send = msg => child.stdin.write(JSON.stringify({ jsonrpc: '2.0', ...msg }) + '\n');
+  const request = async (method, params) => {
+    const want = ++id;
+    send({ id: want, method, params });
+    for (let i = 0; i < 100; i++) { const m = messages.find(x => x.id === want); if (m) return m; await sleep(50); }
+    throw new Error('no MCP reply to ' + method);
+  };
+  return {
+    messages, request,
+    async start() { await request('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'proof', version: '1' } }); send({ method: 'notifications/initialized' }); },
+    notes: () => messages.filter(m => m.method === 'notifications/claude/channel'),
+    async stop() { child.stdin.end(); await new Promise(done => { child.once('exit', done); setTimeout(() => { child.kill(); done(); }, 3000); }); }
+  };
+}
+
+async function mailboxProof() {
+  const snap = new Snapshot('07', 'mailbox', 'Mailbox: ask, inbox, reply from another pane, restart recovery, delivered once');
+  const home = join(TMP, 'mailbox');
+  const worker = '11111111-1111-4111-8111-111111111111';
+  const ownerPane = '22222222-2222-4222-8222-222222222222';
+  const env = baseEnv(home, { ALMUX_PROFILE: 'proof' });
+  const as = (session, role, live) => ({ ...env, ALMUX_SESSION_ID: session, ALMUX_ROLE: role, ...(live ? { ALMUX_MAILBOX_LIVE: '1' } : {}) });
+  const cli = (session, role, tool, input) => {
+    const r = almux(as(session, role), ['mailbox', tool, ...(input ? [JSON.stringify(input)] : [])]);
+    const who = session === worker ? 'worker' : 'owner pane';
+    snap.cmd('[' + who + '] almux mailbox ' + tool + (input ? " '" + JSON.stringify(input) + "'" : ''), (r.stdout + r.stderr).trim() + (r.exit ? '\n[exit ' + r.exit + ']' : ''));
+    return r;
+  };
+  const asked = JSON.parse(cli(worker, 'builder', 'post', { body: 'Which database should the migration target?' }).stdout);
+  cli(worker, 'builder', 'post', { body: 'Migration script drafted.', kind: 'update' });
+  const blocked = cli(ownerPane, 'owner', 'statusline');
+  snap.check('the status line counts one blocked session', blocked.stdout.trim() === 'Inbox: 1 blocked');
+  const inbox = JSON.parse(cli(ownerPane, 'owner', 'inbox').stdout);
+  snap.check('the owner pane sees the question and the update', inbox.some(i => i.id === asked.id && i.kind === 'question') && inbox.some(i => i.kind === 'update'));
+
+  snap.say('\n## worker MCP server (live channel) waiting for the answer');
+  let mcp = mcpClient(as(worker, 'builder', true));
+  await mcp.start();
+  await sleep(1500);
+  snap.say('channel notifications before the answer: ' + mcp.notes().length);
+  const noneYet = mcp.notes().length === 0;
+  cli(ownerPane, 'owner', 'reply', { id: asked.id, answer: 'Postgres 16.' });
+  for (let i = 0; i < 60 && !mcp.notes().length; i++) await sleep(100);
+  snap.say('channel notification after the reply: ' + JSON.stringify(mcp.notes()));
+  snap.check('the waiting worker is woken once with the answer id', noneYet && mcp.notes().length === 1 && mcp.notes()[0].params.meta.ids === String(asked.id));
+  await mcp.stop();
+  snap.say('worker MCP server stopped before it read the answer (restart while waiting)');
+
+  mcp = mcpClient(as(worker, 'builder', true));
+  await mcp.start();
+  for (let i = 0; i < 40 && !mcp.notes().length; i++) await sleep(100);
+  snap.say('after restart, channel notifications: ' + JSON.stringify(mcp.notes()));
+  snap.check('after a restart the unacknowledged answer is announced again', mcp.notes().length === 1);
+  const pending = await mcp.request('tools/call', { name: 'pending', arguments: {} });
+  snap.cmd('[worker MCP] tools/call pending', pending.result.content[0].text);
+  snap.check('pending returns the answer', pending.result.content[0].text.includes('Postgres 16.'));
+  const ack = await mcp.request('tools/call', { name: 'ack', arguments: { id: asked.id } });
+  snap.cmd('[worker MCP] tools/call ack {"id":' + asked.id + '}', ack.result.content[0].text);
+  await mcp.stop();
+
+  mcp = mcpClient(as(worker, 'builder', true));
+  await mcp.start();
+  await sleep(2000);
+  snap.say('after a second restart (answer acknowledged), channel notifications: ' + mcp.notes().length);
+  snap.check('an acknowledged answer is not delivered again', mcp.notes().length === 0);
+  await mcp.stop();
+  const after = cli(worker, 'builder', 'pending');
+  snap.check('pending is empty after the acknowledgement', JSON.parse(after.stdout).length === 0);
+  const same = cli(ownerPane, 'owner', 'reply', { id: asked.id, answer: 'Postgres 16.' });
+  snap.check('repeating the identical reply is accepted (idempotent)', same.exit === 0);
+  const conflict = cli(ownerPane, 'owner', 'reply', { id: asked.id, answer: 'MySQL.' });
+  snap.check('a conflicting reply is refused', conflict.exit !== 0 && conflict.stderr.includes('already answered'));
+  const final = cli(ownerPane, 'owner', 'statusline');
+  snap.check('no session is blocked any more', final.stdout.trim() === 'Inbox: 0 blocked');
+  return snap.write();
+}
+
+async function panes() {
+  const snap = new Snapshot('08', 'panes', 'Pane delegation and worker reconcile (stand-in psmux and claude)');
+  const up = await upstream();
+  const home = makeHome('panes');
+  const svc = await serve(home, up, { ALMUX_PROFILE: 'proof' });
+  const workdir = join(TMP, 'pane-project');
+  mkdirSync(workdir, { recursive: true });
+  snap.say('The stand-in psmux records pane markers, starts the first split pane\'s command and closes the second one at once.');
+  const r = await launch(['mailbox', 'run', '--orchestrator'], { ...svc.env, PSMUX_PANE: '%1', STANDIN_PLAN: 'orchestrator' }, workdir);
+  const session = sessionOf(r.stderr);
+  snap.cmd('PSMUX_PANE=%1 almux mailbox run --orchestrator', '[exit ' + r.status + '] ' + r.stderr.trim());
+  const seen = standin(session);
+  const strip = rows => rows.map(w => ({ ...w, report: w.report && { ...w.report, commit: w.report.commit && '<sha>' } }));
+  for (const action of seen.actions) {
+    if (action.workers_before_grace) action.workers_before_grace = strip(action.workers_before_grace);
+    if (action.workers_after_grace) action.workers_after_grace = strip(action.workers_after_grace);
+    snap.say(JSON.stringify(action, null, 2));
+  }
+  const muxLog = readFileSync(join(home, 'mux-state.json.log'), 'utf8').trim().split('\n').map(l => JSON.parse(l));
+  snap.say('stand-in psmux calls:\n' + muxLog.map(a => 'psmux ' + a.join(' ')).join('\n'));
+  const parse = result => { try { return JSON.parse(result.text); } catch { return {}; } };
+  const opened = parse(seen.actions[0].result);
+  const repeat = parse(seen.actions[2].result);
+  snap.check('open_pane (MCP tool) splits the orchestrator pane and records the child', !seen.actions[0].result.isError && /^%\d+$/.test(opened.pane));
+  snap.check('repeating a task with the same prompt returns the recorded child', repeat.child === opened.child);
+  snap.check('reusing a task name with a different prompt is refused', seen.actions[3].result.isError);
+  const before = seen.actions.find(a => a.workers_before_grace).workers_before_grace;
+  const after = seen.actions.find(a => a.workers_after_grace).workers_after_grace;
+  const done = before.find(w => w.task === 'finish-me');
+  snap.check('the child pane ran Claude and its finish_worker report reached the parent', done?.state === 'completed' && done.report?.summary === 'Report written');
+  snap.check('inside the 30 s launch grace the closed pane is still listed as opened', before.find(w => w.task === 'vanish')?.state === 'opened');
+  snap.check('after the grace, reconcile marks the closed pane disappeared', after.find(w => w.task === 'vanish')?.state === 'disappeared');
+  snap.check('the finished child keeps its completed report', after.find(w => w.task === 'finish-me')?.state === 'completed');
+  const inbox = almux({ ...svc.env, ALMUX_SESSION_ID: session }, ['mailbox', 'inbox']);
+  const updates = JSON.parse(inbox.stdout).filter(i => i.recipient === session).map(i => ({ ...i, body: JSON.parse(i.body) }));
+  for (const u of updates) if (u.body.commit) u.body.commit = '<sha>';
+  snap.cmd('almux mailbox inbox (as the orchestrator)', updates.map(u => ({ kind: u.kind, feature: u.feature, body: u.body })));
+  snap.check('the parent mailbox holds one update per finished or vanished child', updates.length === 2);
+  return snap.write();
+}
+
+async function compaction() {
+  const snap = new Snapshot('09', 'compaction-hints', 'Compaction hints sent to a fake almnc worker (crates/proxy/tests/fake_almnc.py)');
+  const up = await upstream();
+  const home = makeHome('compaction', { extra: '[compaction]\nenabled = true\n' });
+  const log = join(TMP, 'fake-almnc.log');
+  const svc = await serve(home, up, { ALMUX_ALMNC: join(BINDIR, 'almnc' + EXE), FAKE_ALMNC_LOG: log });
+  const headers = { 'x-claude-code-session-id': 'compact-1' };
+  const first = { ...message('hello', { tools: true }), system: [{ type: 'text', text: 'system prompt', cache_control: { type: 'ephemeral' } }] };
+  let r = await post(svc, '/v1/messages', first, headers);
+  snap.cmd('POST /v1/messages session=compact-1 "hello"', 'HTTP ' + r.status);
+  snap.say('upstream first user content: ' + JSON.stringify(up.seen.at(-1).body.messages[0].content));
+  snap.check('the fake worker rewrote the body before it went upstream', up.seen.at(-1).body.messages[0].content === '[stub]hello');
+  const second = { ...first, messages: [...first.messages, { role: 'assistant', content: 'hi' }, { role: 'user', content: 'LIMIT_A next' }] };
+  r = await post(svc, '/v1/messages', second, headers);
+  snap.cmd('POST /v1/messages session=compact-1 "LIMIT_A next" (a answers 429, retried on b)', 'HTTP ' + r.status);
+  const mark = up.seen.length;
+  r = await post(svc, '/v1/messages', message('REFUSE this', { tools: true }), headers);
+  snap.cmd('POST /v1/messages session=compact-1 "REFUSE this"', 'HTTP ' + r.status + '\n' + r.text);
+  snap.check('a refusal from the worker is returned and nothing goes upstream', r.status === 400 && up.seen.length === mark);
+  const calls = readFileSync(log, 'utf8').trim().split('\n').map(l => JSON.parse(l));
+  const shown = calls.map(c => { const { body, id, ...rest } = c; return { ...rest, ...(rest.request_id ? { request_id: '<id>' } : {}), ...(body ? { body: '<' + body.length + ' bytes>' } : {}) }; });
+  snap.say('calls the fake almnc worker received (bodies elided):\n' + shown.map(c => JSON.stringify(c)).join('\n'));
+  const rewrites = calls.filter(c => c.call === 'rewrite');
+  const observes = calls.filter(c => c.call === 'observe');
+  snap.check('hello is the first call', calls[0]?.call === 'hello');
+  snap.check('first rewrite has no context hint yet', rewrites[0] && rewrites[0].context_tokens === undefined);
+  snap.check('second request sends the context size of the first call (10 + 100 + 20 = 130) and cold=false', rewrites[1]?.context_tokens === 130 && rewrites[1]?.cold === false);
+  snap.check('the retry after the 429 asks for recompaction with cold=true', rewrites[2]?.recompact === true && rewrites[2]?.cold === true);
+  snap.check('the worker observes each upstream reply, including the 429', observes.some(o => o.status === 429) && observes.some(o => o.status === 200));
+  const report = statusJson(svc.env);
+  snap.cmd('almux status --json (compaction section)', { enabled: report.compaction.enabled, degraded: report.compaction.degraded,
+    recent: report.compaction.recent.map(c => ({ attempt: c.attempt, context_tokens: c.context_tokens, cold: c.cold, recompact: c.recompact, outcome: c.outcome })) });
+  snap.check('status lists rewritten and refused outcomes', report.compaction.recent.some(c => c.outcome === 'rewritten') && report.compaction.recent.some(c => c.outcome === 'refused'));
+  return snap.write();
+}
+
+async function learning() {
+  const snap = new Snapshot('10', 'learning', 'Role learning: scoped lesson, validated revision proposal, owner approval gate');
+  const home = join(TMP, 'learning');
+  const session = '33333333-3333-4333-8333-333333333333';
+  const env = baseEnv(home, { ALMUX_PROFILE: 'proof', ALMUX_SESSION_ID: session });
+  const cli = (role, tool, input, extra = {}) => {
+    const r = almux({ ...env, ALMUX_ROLE: role, ...extra }, ['mailbox', tool, ...(input ? [JSON.stringify(input)] : [])]);
+    snap.cmd('[' + (role || 'owner') + '] almux mailbox ' + tool + (input ? " '" + JSON.stringify(input) + "'" : ''), (r.stdout + r.stderr).trim() + (r.exit ? '\n[exit ' + r.exit + ']' : ''));
+    return r;
+  };
+  cli('reviewer', 'catalog_feedback', { lesson: 'Run the suite before approving.', evidence: 'Review of PR 7 missed a failing test.' });
+  const reviewer = JSON.parse(cli('reviewer', 'catalog_inspect').stdout);
+  const builder = JSON.parse(cli('builder', 'catalog_inspect').stdout);
+  snap.check('the lesson is visible to the reviewer role', reviewer.lessons.some(l => l.lesson === 'Run the suite before approving.'));
+  snap.check('the lesson is scoped: the builder role does not see it', builder.lessons.length === 0);
+  const proposal = cli('reviewer', 'catalog_revise', { base: 0, reason: 'Add a review checklist', evidence: 'lesson 1',
+    changes: [{ path: 'skills/checklist/SKILL.md', content: '---\nname: checklist\ndescription: Review checklist\n---\nRun the suite.\n' }] });
+  const proposed = JSON.parse(proposal.stdout || '{}');
+  snap.check('a revision is validated (stand-in claude plugin validate) and becomes a pending proposal', proposed.state === 'pending');
+  const stale = cli('reviewer', 'catalog_revise', { base: 5, reason: 'x', evidence: 'y', changes: [{ path: 'a.md', content: 'a' }] });
+  snap.check('a revision against a stale base is refused', stale.exit !== 0);
+  const ownerInbox = JSON.parse(cli('', 'inbox', undefined, { ALMUX_ROLE: '' }).stdout);
+  snap.check('the owner inbox gets the approval question', ownerInbox.some(i => i.body.includes('catalog-approve')));
+  const fromRole = cli('reviewer', 'catalog-approve', { role: 'reviewer', proposal: proposed.proposal });
+  snap.check('a role session cannot approve its own proposal', fromRole.exit !== 0);
+  const noTty = cli('', 'catalog-approve', { role: 'reviewer', proposal: proposed.proposal }, { ALMUX_ROLE: '' });
+  snap.check('approval without an interactive terminal is refused', noTty.exit !== 0 && noTty.stderr.includes('interactive terminal'));
+  const history = JSON.parse(cli('reviewer', 'catalog_history').stdout);
+  snap.check('nothing is active until the owner approves', history.length === 0);
+  const rollback = cli('reviewer', 'catalog_rollback', { base: 0, target: 0, reason: 'undo' });
+  snap.check('rollback needs an earlier revision (none exists before an approval)', rollback.exit !== 0);
+  snap.say('NOT EXERCISED: approving a proposal and rolling it back, since approval asks for typed confirmation in an interactive terminal.');
+  return snap.write();
+}
+
+const NOT_BUILT = [
+  ['11', 'adopt-plugin', 'Phase 5: no adopt command or code. There is no catalog import, quarantine, scan or pin for an outside plugin; roles get plugins only as absolute plugins paths in profiles.json.'],
+  ['12', 'role-cli', 'Phase 5: no role create or edit command. almux run only reads roles from profiles.json and the setup editor says it does not edit profiles or roles.'],
+  ['13', 'mcp-admin', 'Phase 5: no MCP admin commands. MCP servers come only from the launcher (almux-mailbox, and almnc when memory is on).'],
+  ['14', 'memory-identity', 'Phase 6: no shared memory identity across panes. Memory only attaches almnc per launch (memory, memoryHome), and a child pane gets its own session with nothing linking it to the parent memory.']
+];
+
+async function main() {
+  mkdirSync(SNAPSHOTS, { recursive: true });
+  prepare();
+  const results = [];
+  const record = async (nn, name, phase, fn) => {
+    if (ONLY && !ONLY.includes(nn)) return;
+    let result;
+    current = null;
+    try { result = await fn(); } catch (error) {
+      result = 'FAIL';
+      const snap = current?.nn === nn ? current : new Snapshot(nn, name, name);
+      snap.say('HARNESS ERROR: ' + error.stack);
+      snap.check('the feature ran to the end', false);
+      snap.write();
+    }
+    results.push([nn, name, phase, result]);
+    console.log(nn + ' ' + name + ': ' + result);
+  };
+  const slow = record('04', 'keepalive', 'phase 4', keepalive);
+  let routed;
+  await record('01', 'login-routing', 'phase 1', async () => { routed = await routing(); return routed.snap; });
+  await record('02', 'status', 'phase 1', () => status(routed.svc));
+  await record('03', 'meter-note', 'phase 4', meter);
+  await record('05', 'setup', 'phase 2', setup);
+  await record('06', 'profile-launch', 'phase 2, 5', profiles);
+  await record('07', 'mailbox', 'phase 7', mailboxProof);
+  await record('08', 'panes', 'phase 3, 7', panes);
+  await record('09', 'compaction-hints', 'phase 3', compaction);
+  await record('10', 'learning', 'phase 8 (partial)', learning);
+  await slow;
+  for (const [nn, name, why] of NOT_BUILT) {
+    writeFileSync(join(SNAPSHOTS, nn + '-' + name + '.txt'), name + '\n\nNOT BUILT: ' + why + '\n');
+    results.push([nn, name, '', 'NOT BUILT']);
+  }
+  results.sort((a, b) => a[0].localeCompare(b[0]));
+  const index = ['almux proof index', '', 'Rerun: node proof/run.mjs --slow (or without --slow to skip the 270 s keepalive wait)', '',
+    ...results.map(([nn, name, phase, result]) => nn + '  ' + name.padEnd(18) + ' ' + result + (phase ? '  (' + phase + ')' : '')), '',
+    ...NOT_BUILT.map(([nn, name, why]) => nn + ' ' + name + ': ' + why), ''];
+  if (!ONLY) writeFileSync(join(SNAPSHOTS, '00-index.txt'), index.join('\n'));
+  console.log(index.join('\n'));
+  return results.some(([, , , r]) => r === 'FAIL') ? 1 : 0;
+}
+
+let code = 1;
+try { code = await main(); } finally {
+  for (const child of children) { try { child.kill(); } catch {} }
+  await sleep(500);
+  try { rmSync(TMP, { recursive: true, force: true, maxRetries: 5 }); } catch {}
+}
+process.exit(code);

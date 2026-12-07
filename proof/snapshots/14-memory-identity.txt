@@ -1,0 +1,3 @@
+memory-identity
+
+NOT BUILT: Phase 6: no shared memory identity across panes. Memory only attaches almnc per launch (memory, memoryHome), and a child pane gets its own session with nothing linking it to the parent memory.
