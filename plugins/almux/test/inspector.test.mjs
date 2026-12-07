@@ -311,3 +311,20 @@ test('the inspector policy allows git branch --contains with its commit',t=>{
   for(const command of ['git branch --contains 7a7725d','git branch -r --contains 7a7725d'])
     assert.equal(blocked(command),false,command);
 });
+
+test('the inspector policy reads the command after a shell keyword, a brace group or !',t=>{
+  const blocked=inspectorBlocks(t);
+  for(const command of ['if true; then git -C . push origin HEAD; fi','if git diff --quiet; then echo clean; else git -C . push origin HEAD; fi',
+    'for i in 1; do git send-pack ../remote.git HEAD:refs/heads/x; done','while false; do gh pr update-branch 28; done',
+    'until true; do gh pr update-branch 28; done','{ git -C . push origin HEAD; }','! git -C . push origin HEAD','if true; then git checkout main; fi'])
+    assert.equal(blocked(command),true,command);
+  assert.equal(blocked('if git diff --quiet; then echo clean; fi'),false);
+});
+
+test('the inspector can write its regression test file with a quoted heredoc, as its prompt asks',t=>{
+  const blocked=inspectorBlocks(t);
+  const write="cat > test/sum.test.mjs <<'EOF'\nimport test from 'node:test';\nimport assert from 'node:assert/strict';\ntest('sum',()=>assert.equal(`${1+1}`,'2'));\nEOF";
+  assert.equal(blocked(write),false);
+  assert.equal(blocked(write+'\ngit -C . push origin HEAD'),true);
+  assert.equal(blocked('cat > x.sh <<EOF\n$(git -C . push origin HEAD)\nEOF'),true);
+});
