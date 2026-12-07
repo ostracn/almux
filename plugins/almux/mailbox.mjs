@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { reviewWorker } from './outcomes.mjs';
 import { finishWorker } from './workers.mjs';
+import { initInspections, inspections, recordVerdict } from './inspections.mjs';
 import { workerStatus, initPanes, registerParent, dispatchPane, claimPane } from './panes.mjs';
 import { roleCatalog, roleName, catalogTools, discard, catalogRole } from './catalog.mjs';
 import { ensureService } from './service.mjs';
@@ -23,6 +24,7 @@ let profile=env.ALMUX_PROFILE || resolve(env.CLAUDE_CONFIG_DIR || join(homedir()
 const ctx={profile,session:env.ALMUX_SESSION_ID,role:catalogRole(env.ALMUX_ROLE),feature:env.ALMUX_FEATURE || ''};
 const db=openMailbox(home);
 initPanes(db);
+initInspections(db);
 const box=mailbox(db,ctx);
 const integer={type:'integer',minimum:1};
 const string={type:'string',minLength:1};
@@ -31,6 +33,7 @@ const definitions=[
   ...catalogTools,
   ['review_worker','Record a parent acceptance, correction or rejection of a finished child with the reason.',{child:string,verdict:{enum:['accepted','corrected','rejected']},reason:string},['child','verdict','reason']],
   ['workers','List this session’s delegated tasks, states and durable results.',{},[]],
+  ['inspections','List this profile’s recorded inspection verdicts, or read one verdict by id.',{id:integer},[]],
   ['finish_worker','Return a final result to the parent. Include commands and observed check outcomes.',{state:{enum:['completed','failed']},summary:string,checks:string},['state','summary','checks']],
   ['post','Post a blocking question or informational update.',{body:string,recipient:string,kind:{enum:['question','update']}},['body']],
   ['inbox','List open questions and unread updates with recipients, originating sessions and age. Paginate with before.',{allProfiles,before:integer},[]],
@@ -46,6 +49,9 @@ const canDelegate = Boolean(ctx.session && db.prepare(
 if (canDelegate) definitions.push(['open_pane',
   'Delegate one independent task to a fresh interactive Claude pane. Supply the complete initial prompt and reuse the same task name on retries. The child can post results through the mailbox.',
   {task:string,prompt:string,role:string},['task','prompt']]);
+if (ctx.role==='inspector') definitions.push(['record_verdict',
+  'Record the one verdict for the revision named in your brief, with its findings, tests, suite, sources and the runs behind it.',
+  {request:string,verdict:{enum:['PASS','FAIL']},findings:{type:'array'},tests_commit:string,suite:{type:'array'},sources:{type:'array'},runs:{type:'array'}},['request','verdict','runs']]);
 const tools=definitions.map(([name,description,properties,required])=>({name,description,inputSchema:{type:'object',properties,required,additionalProperties:false}}));
 
 function muxCall(binary,args) {
@@ -79,6 +85,8 @@ function invoke(name,input={}) {
   if (catalogTools.some(([n])=>n===name)) return roleCatalog(db,ctx,undefined,({role,proposal,review,risky,reason})=>
     box.post({body:'Approve role '+role+' catalog proposal '+proposal+' ('+reason+'), changing '+review.join(', ')+(risky.length?' (runs code or grants tools: '+risky.join(', ')+')':'')+'? Run: almux mailbox catalog-approve '+JSON.stringify({role,proposal})+' (add "reject":true to refuse).'}))[name](input);
   if(name==='review_worker')return reviewWorker(db,ctx,input);
+  if(name==='inspections')return inspections(db,ctx,input);
+  if(name==='record_verdict')return recordVerdict(db,ctx,input,body=>box.post({body,kind:'update'}));
   if(name==='workers')return workerStatus(db,ctx.profile,ctx.session || '');
   if(name==='finish_worker')return finishWorker(db,ctx.profile,ctx.session,input.state,input.summary,input.checks,true);
   if (name==='open_pane') return requestPane(input);

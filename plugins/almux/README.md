@@ -58,6 +58,21 @@ A catalog is a native Claude plugin. The role authors skills, scripts, hooks, MC
 
 Fresh sessions receive the active revision. Resuming a session preserves its role and pinned revision; start a fresh session to adopt new hooks. Almux stores versions, pins and lessons in its local SQLite database and removes per-launch plugin copies on normal exit. Existing Claude project settings and instructions still apply.
 
+## Inspector role
+
+Inspector is the first shipped role. Its plugin lives in `roles/inspector` (name `role-inspector`, versioned in its plugin.json) and is that role's revision 0 in every profile; an owner-approved revision from `catalog_revise` builds on it as for any role. Resumed sessions load the current shipped files for revision 0.
+
+```powershell
+almux run work inspector -- "INSPECT OWNER/REPO#12 BASE_SHA HEAD_SHA
+Worktree: C:/path/to/checkout"
+```
+
+An orchestrator can instead call `open_pane` with role `inspector` and the same text as the prompt. Either way the session is fresh: it has the brief and nothing from the builders. The role's startup policy runs the `role-inspector:inspector` agent, whose tools are Read, Bash, Grep, Glob, Skill and the verdict tools, omits Edit, Write and NotebookEdit from its tools and denies the git and gh commands that push, merge, reset or comment. Bash can still write files, so the agent writes and commits its regression tests with it (the one write it is asked for). The denials are Claude permission rules for a cooperative agent, not a sandbox.
+
+The agent runs the checks itself and records one verdict with `record_verdict`, offered only to the Inspector role. The verdict uses the field names of almnc's inspector: `request` (`INSPECT OWNER/REPO#N BASE HEAD`), `verdict` (PASS or FAIL), `findings` (path, line, issue, origin new or existing, and a regression test with path, content and command), `tests_commit`, `suite`, `sources` and `runs` (command, exit, output). A PASS has no findings and at least one source; a FAIL needs findings, the suite commands and the full sha of the test commit; both need runs. Almux refuses anything else. A session records one verdict; repeating it is idempotent and a different one is refused.
+
+The verdict is stored in the `inspections` table of `almux.db` and logged as an `inspection` role outcome. In a delegated pane it is also the worker's completion report (`finish_worker`, with the verdict JSON as its checks), so the parent reads it through `workers` and its mailbox. In a top-level session the owner gets a mailbox update. `almux mailbox inspections` lists verdicts and `almux mailbox inspections '{"id":3}'` prints one as JSON in almnc's verdict shape, so almnc can ingest it later. The `record_verdict` call also sits in the session transcript that almnc memory reads. The startup policy needs a profile start (`almux run` or a delegated pane of one); `almux mailbox run --role inspector` loads the plugin but not the agent or denials.
+
 ## Worker completion and recovery
 
 Use the workers tool to inspect children, owner blockers and terminal reports. A child calls finish_worker with its summary and check outcomes. Almux captures the current checkout branch and HEAD, then saves the report and parent mailbox update atomically. Clean exits without a report are listed as exited. After a 30-second launch grace period, status and new delegations reconcile old tasks against the mux pane inventory. An unavailable mux leaves task state intact. Results survive restarts. Check outcomes in a completion report are worker-reported.
