@@ -133,6 +133,18 @@ test('run registers the pane, passes mailbox flags to claude and releases the pa
   try{ assert.deepEqual({...db.prepare('SELECT pane,mux FROM mailbox_sessions WHERE session=?').get(session)},{pane:null,mux:null}); }
   finally{db.close();}
 });
+test('run adds the alt hook when alt exists and leaves it out when disabled',{skip:!posix && 'stand-in binaries are shell scripts'},t=>{
+  const home=fixture(t); const {log,env}=fakeBin(t,home);
+  writeFileSync(join(home,'bin','alt'),'#!/bin/sh\nexit 0\n'); chmodSync(join(home,'bin','alt'),0o755);
+  const session='2e8fad5b-d9cb-469f-a165-70867728950e';
+  assert.equal(raw(home,['run','--resume',session,'--','-p','hi'],env).status,0);
+  let line=readFileSync(log,'utf8').split('\n').find(l=>l.startsWith('claude'));
+  assert.ok(line.includes('PostToolUse')&&line.includes('hook claude'),line);
+  rmSync(log);
+  assert.equal(raw(home,['run','--resume',session,'--','-p','hi'],{...env,ALMUX_ALT:'off'}).status,0);
+  line=readFileSync(log,'utf8').split('\n').find(l=>l.startsWith('claude'));
+  assert.ok(!line.includes('PostToolUse'),line);
+});
 test('focus selects the marked pane and refuses a reassigned one',{skip:!posix && 'stand-in binaries are shell scripts'},t=>{
   const home=fixture(t); const {log,env}=fakeBin(t,home);
   const session='1e8fad5b-d9cb-469f-a165-70867728950e';
