@@ -335,3 +335,35 @@ test('the inspector policy lets the agent detach the scratch BASE worktree and f
     'git worktree remove -f ../base-wt'])
     assert.equal(blocked(command),false,command);
 });
+
+const guardFile=fileURLToPath(new URL('../roles/inspector/hooks/guard.mjs',import.meta.url));
+function guardSays(command) {
+  const r=spawnSync(process.execPath,[guardFile],{encoding:'utf8',input:JSON.stringify({tool_name:'Bash',tool_input:{command}})});
+  return {status:r.status,stderr:r.stderr};
+}
+
+test('the inspector refusal names the refused part and what is allowed',()=>{
+  const flag=guardSays('git worktree add --force ../base-wt cdf5567');
+  assert.equal(flag.status,2);
+  assert.match(flag.stderr,/git worktree add flag --force is not allowed; allowed: --detach/);
+  assert.match(flag.stderr,/read-only/);
+  assert.match(guardSays('git push origin HEAD').stderr,/git push is not allowed/);
+  assert.match(guardSays('bash -c ls').stderr,/bash is not allowed/);
+  assert.equal(guardSays('git log').status,0);
+});
+
+test('the inspector policy refuses function and coproc definitions',t=>{
+  const blocked=inspectorBlocks(t);
+  for(const command of ['function f { git -C . push origin HEAD; }; f','function git { true; }','coproc git -C . push origin HEAD','coproc X { git -C . push origin HEAD; }'])
+    assert.equal(blocked(command),true,command);
+});
+
+test('the inspector can commit with the default heredoc message form but no other command substitution',t=>{
+  const blocked=inspectorBlocks(t);
+  const commit="git commit -m \"$(cat <<'EOF'\nfix: add the thing\n\nbody line with $(git push) in text\nEOF\n)\"";
+  assert.equal(blocked(commit),false);
+  assert.equal(blocked(commit.replace('fix: add','$(git push)')),false);
+  assert.equal(blocked("git commit -m \"$(git push)\""),true);
+  assert.equal(blocked("git commit -m \"$(cat <<'EOF'\nmsg\nEOF\n) $(git push)\""),true);
+  assert.equal(blocked("git commit -m \"$(cat <<'EOF' | sh\nmsg\nEOF\n)\""),true);
+});
