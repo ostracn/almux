@@ -35,6 +35,8 @@ pub struct SessionStatus {
     pub last_seen: f64,
     #[serde(default)]
     pub cwd: Option<String>,
+    #[serde(default)]
+    pub identity: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]

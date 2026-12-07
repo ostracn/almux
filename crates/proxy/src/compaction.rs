@@ -146,8 +146,11 @@ impl Compaction {
         body: &Bytes,
         login: &str,
         hints: Hints,
+        identity: Option<Value>,
     ) -> Result<Outcome, String> {
-        let result = self.ask(request_id, headers, body, login, hints).await;
+        let result = self
+            .ask(request_id, headers, body, login, hints, identity)
+            .await;
         self.note(&result);
         result.map_err(|e| e.to_string())
     }
@@ -159,6 +162,7 @@ impl Compaction {
         body: &Bytes,
         login: &str,
         hints: Hints,
+        identity: Option<Value>,
     ) -> io::Result<Outcome> {
         let text = std::str::from_utf8(body).map_err(io::Error::other)?;
         let marks: serde_json::Map<String, Value> = headers
@@ -174,6 +178,9 @@ impl Compaction {
         }
         if let Some(cold) = hints.cold {
             msg["cold"] = cold.into();
+        }
+        if let Some(identity) = identity {
+            msg["identity"] = identity;
         }
         let reply = self.call(msg, REWRITE_WAIT).await?;
         if let Some(refusal) = reply.get("reply").filter(|r| r.is_object()) {

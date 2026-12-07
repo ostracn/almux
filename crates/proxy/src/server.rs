@@ -714,6 +714,10 @@ struct Compacting<'a> {
 
 /// One compaction decision for one outbound attempt, always from the body Claude Code sent.
 /// Ok((body to send, almnc's id for observe)), or Err(the refusal to answer with instead).
+fn identity(app: &App, session: &str) -> Option<serde_json::Value> {
+    serde_json::from_str(&app.store.session_identity(session)?).ok()
+}
+
 async fn compact(
     app: &App,
     headers: &HeaderMap,
@@ -739,7 +743,14 @@ async fn compact(
     let id = format!("{}-{}", attempt.request_id, attempt.number);
     let (outcome, result) = match app
         .compaction
-        .rewrite(&id, headers, body, attempt.login, hints)
+        .rewrite(
+            &id,
+            headers,
+            body,
+            attempt.login,
+            hints,
+            identity(app, attempt.session),
+        )
         .await
     {
         Ok(crate::compaction::Outcome::Body(sent)) => {
@@ -938,6 +949,7 @@ async fn status(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
             latest: app.store.latest(&s.id, false).ok().flatten(),
             cache_write_tokens: s.tokens.cache_write,
             cwd: app.store.session_cwd(&s.id),
+            identity: identity(&app, &s.id),
             id: s.id,
             login: s.login,
             requests: s.requests,

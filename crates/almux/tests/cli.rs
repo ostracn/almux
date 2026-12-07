@@ -143,6 +143,7 @@ fn the_table_names_logins_states_utilization_and_sessions() {
             cache_write_tokens: 0,
             last_seen: 1_796_299_100.0,
             cwd: Some("C:\\work\\almux-demo\\".into()),
+            identity: None,
         }],
     };
     let mut report = report;
@@ -261,6 +262,7 @@ fn the_latest_request_column_shows_the_newest_request_the_store_returns() {
             cache_write_tokens: 0,
             last_seen: 1.,
             cwd: None,
+            identity: None,
         }],
     };
     let text = render_table(&report, 1., false);

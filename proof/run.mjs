@@ -816,9 +816,45 @@ async function learning() {
   return snap.write();
 }
 
-const NOT_BUILT = [
-  ['14', 'memory-identity', 'Phase 6: no shared memory identity across panes. Memory only attaches almnc per launch (memory, memoryHome), and a child pane gets its own session with nothing linking it to the parent memory.']
-];
+async function memoryIdentity() {
+  const snap = new Snapshot('14', 'memory-identity', 'Memory identity: lead, child pane and a separately launched pane reach almnc and almux status --json');
+  const up = await upstream();
+  const home = makeHome('identity', { extra: '[compaction]\nenabled = true\n' });
+  const log = join(TMP, 'fake-almnc-identity.log');
+  const svc = await serve(home, up, { ALMUX_PROFILE: 'proof', ALMUX_ALMNC: join(BINDIR, 'almnc' + EXE), FAKE_ALMNC_LOG: log, STANDIN_REQUEST: '1' });
+  const workdir = join(TMP, 'identity-project');
+  mkdirSync(workdir, { recursive: true });
+  const base = { ...svc.env, ANTHROPIC_BASE_URL: svc.url };
+  const a = await launch(['mailbox', 'run', '--orchestrator'], { ...base, PSMUX_PANE: '%1', STANDIN_PLAN: 'identity', ALMUX_FEATURE: 'feature-a', ALMUX_ATTEMPT: '2' }, workdir);
+  const leadA = sessionOf(a.stderr);
+  snap.cmd('PSMUX_PANE=%1 ALMUX_FEATURE=feature-a ALMUX_ATTEMPT=2 almux mailbox run --orchestrator (opens pane "build")', '[exit ' + a.status + '] ' + a.stderr.trim());
+  const b = await launch(['mailbox', 'run', '--orchestrator'], { ...base, ALMUX_FEATURE: 'feature-b' }, workdir);
+  const leadB = sessionOf(b.stderr);
+  snap.cmd('ALMUX_FEATURE=feature-b almux mailbox run --orchestrator', '[exit ' + b.status + '] ' + b.stderr.trim());
+  const i = await launch(['mailbox', 'run', '--role', 'inspector'], { ...base, ALMUX_LEAD_SESSION: leadA }, workdir);
+  const insp = sessionOf(i.stderr);
+  snap.cmd('ALMUX_LEAD_SESSION=<lead A> almux mailbox run --role inspector (separate top-level pane)', '[exit ' + i.status + '] ' + i.stderr.trim());
+  const opened = standin(leadA).actions.find(x => x.open_pane);
+  snap.say('open_pane result: ' + opened.result.text);
+  const child = JSON.parse(opened.result.text).child;
+  const calls = readFileSync(log, 'utf8').trim().split('\n').map(l => JSON.parse(l)).filter(c => c.call === 'rewrite');
+  const sent = Object.fromEntries(calls.map(c => [c.headers['x-claude-code-session-id'], c.identity]));
+  const names = { [leadA]: '<lead A>', [leadB]: '<lead B>', [insp]: '<inspector>', [child]: '<child>' };
+  const tidy = id => id && JSON.parse(JSON.stringify(id, (k, v) => typeof v === 'string' ? (names[v] || (['project', 'config_home'].includes(k) ? '<' + k + '>' : v)) : v));
+  snap.say('identity in each rewrite the fake almnc worker received:');
+  for (const s of [leadA, child, insp, leadB]) snap.say(names[s] + ' ' + JSON.stringify(tidy(sent[s])));
+  snap.check('lead A sends role, its own session as lead, feature-a and attempt 2', sent[leadA]?.role === 'orchestrator' && sent[leadA]?.lead === leadA && sent[leadA]?.feature === 'feature-a' && sent[leadA]?.attempt === 2);
+  snap.check('the child pane carries lead A, its parent, feature-a and attempt 2', sent[child]?.role === 'builder' && sent[child]?.parent === leadA && sent[child]?.lead === leadA && sent[child]?.feature === 'feature-a' && sent[child]?.attempt === 2);
+  snap.check('the separately launched inspector links to lead A and attempt 2', sent[insp]?.role === 'inspector' && sent[insp]?.lead === leadA && sent[insp]?.feature === 'feature-a' && sent[insp]?.attempt === 2);
+  snap.check('lead B scopes independently (feature-b, its own lead, attempt 1)', sent[leadB]?.lead === leadB && sent[leadB]?.feature === 'feature-b' && sent[leadB]?.attempt === 1);
+  const report = statusJson(svc.env);
+  const rows = report.sessions.filter(s => names[s.id]).map(s => ({ session: names[s.id], identity: tidy(s.identity) }));
+  snap.cmd('almux status --json (sessions[].identity)', rows);
+  snap.check('almux status --json shows each session identity', [leadA, child, insp, leadB].every(s => JSON.stringify(report.sessions.find(r => r.id === s)?.identity) === JSON.stringify(sent[s])));
+  return snap.write();
+}
+
+const NOT_BUILT = [];
 
 async function main() {
   mkdirSync(SNAPSHOTS, { recursive: true });
@@ -850,6 +886,7 @@ async function main() {
   await record('09', 'compaction-hints', 'phase 3', compaction);
   await record('11', 'adopt-plugin', 'phase 5', adoptProof);
   await record('13', 'mcp-admin', 'phase 5', adminProof);
+  await record('14', 'memory-identity', 'phase 6', memoryIdentity);
   await record('12', 'role-cli', 'phase 5', roleCliProof);
   await record('10', 'learning', 'phase 8 (partial)', learning);
   await slow;

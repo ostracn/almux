@@ -23,7 +23,7 @@ const record = {
   pluginNames,
   cwd: process.cwd(),
   env: Object.fromEntries(['CLAUDE_CONFIG_DIR', 'ANTHROPIC_BASE_URL', 'ALMUX_SESSION_ID', 'ALMUX_PROFILE', 'ALMUX_ROLE',
-    'ALMUX_PARENT_SESSION', 'ALMUX_FEATURE', 'ALMUX_MAILBOX_LIVE'].map(k => [k, env[k] ?? null])),
+    'ALMUX_PARENT_SESSION', 'ALMUX_FEATURE', 'ALMUX_MAILBOX_LIVE', 'ALMUX_LEAD_SESSION', 'ALMUX_ATTEMPT'].map(k => [k, env[k] ?? null])),
   customHeaders: headers.map(h => h.replace(/^(x-almux-startup:\s*).*/i, '$1<token>')),
   actions: []
 };
@@ -75,6 +75,11 @@ if (env.STANDIN_PLAN === 'orchestrator') {
   db.close();
   record.actions.push({ note: 'worker_lifecycle.created moved back 60 s so the 30 s launch grace has passed' });
   record.actions.push({ workers_after_grace: await workers() });
+}
+
+if (env.STANDIN_PLAN === 'identity') {
+  record.actions.push({ open_pane: 'build', result: await almux('open_pane', { task: 'build', role: 'builder', prompt: 'FINISH: build feature A' }) });
+  for (let i = 0; i < 150 && !(await workers()).find(w => w.task === 'build')?.report; i++) await sleep(100);
 }
 
 if (env.ALMUX_PARENT_SESSION && args.at(-1)?.startsWith('FINISH')) {

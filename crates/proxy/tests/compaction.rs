@@ -62,7 +62,7 @@ struct Rig {
     running: Running,
     seen: Seen,
     client: reqwest::Client,
-    _home: tempfile::TempDir,
+    home: tempfile::TempDir,
 }
 
 fn write_login(dir: &Path, token: &str) {
@@ -113,7 +113,7 @@ impl Rig {
             running,
             seen,
             client: reqwest::Client::builder().no_proxy().build().unwrap(),
-            _home: home,
+            home,
         }
     }
 
@@ -145,6 +145,20 @@ impl Rig {
             .await
             .unwrap()
     }
+}
+
+fn identify(home: &Path, session: &str, identity: &Value) {
+    let db = rusqlite::Connection::open(home.join("almux.db")).unwrap();
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS session_identities \
+         (session TEXT PRIMARY KEY, profile TEXT NOT NULL, identity TEXT NOT NULL)",
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO session_identities VALUES(?1,'p',?2)",
+        [session, &identity.to_string()],
+    )
+    .unwrap();
 }
 
 fn body(texts: &[&str]) -> Vec<u8> {
@@ -210,7 +224,7 @@ fn calls(session: &str) -> Vec<Value> {
 }
 
 async fn observed(session: &str, n: usize) -> Vec<Value> {
-    for _ in 0..100 {
+    for _ in 0..300 {
         let found = calls(session);
         if found.iter().filter(|c| c["call"] == "observe").count() >= n {
             return found;
@@ -288,4 +302,44 @@ async fn a_refusal_is_the_reply_and_nothing_goes_upstream() {
     assert!(text.contains("prompt is too long"), "{text}");
     assert!(rig.upstream_bodies().is_empty());
     assert_eq!(rig.status().await.compaction.recent[0].outcome, "refused");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn each_session_sends_its_own_identity_and_status_shows_it() {
+    fake_log();
+    let rig = Rig::new().await;
+    let lead = json!({"role": "orchestrator", "session": "id-lead", "parent": null,
+        "lead": "id-lead", "feature": "A", "attempt": 2, "project": "/r", "config_home": "/c"});
+    let other = json!({"role": "inspector", "session": "id-other", "parent": null,
+        "lead": "id-lead-b", "feature": "B", "attempt": 1, "project": "/r", "config_home": "/c"});
+    identify(rig.home.path(), "id-lead", &lead);
+    identify(rig.home.path(), "id-other", &other);
+    for session in ["id-lead", "id-other", "id-none"] {
+        assert_eq!(
+            rig.send(session, &body(&[&format!("same file {session}")]))
+                .await
+                .0,
+            200
+        );
+    }
+    for (session, want) in [("id-lead", &lead), ("id-other", &other)] {
+        let log = observed(session, 1).await;
+        let rewrite = log.iter().find(|c| c["call"] == "rewrite").unwrap();
+        assert_eq!(&rewrite["identity"], want);
+    }
+    let log = observed("id-none", 1).await;
+    assert!(log.iter().all(|c| c.get("identity").is_none()));
+    let report = rig.status().await;
+    let shown = |id: &str| {
+        report
+            .sessions
+            .iter()
+            .find(|s| s.id == id)
+            .unwrap()
+            .identity
+            .clone()
+    };
+    assert_eq!(shown("id-lead").as_ref(), Some(&lead));
+    assert_eq!(shown("id-other").as_ref(), Some(&other));
+    assert_eq!(shown("id-none"), None);
 }
