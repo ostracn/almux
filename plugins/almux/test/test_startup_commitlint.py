@@ -24,10 +24,8 @@ class CommitTemplate(unittest.TestCase):
 
 
 class InspectorCommits(unittest.TestCase):
-    def test_inspector_regression_tests_commit_is_exempt_from_commitlint(self):
-        # almnc's inspector must commit with exactly this header; it cannot be reworded
-        self.assertIn("Inspector regression tests", lint_sources())
-
+    def test_commitlint_exempts_no_commit(self):
+        self.assertNotIn("ignores", lint_sources())
 
 if __name__ == "__main__":
     unittest.main()
