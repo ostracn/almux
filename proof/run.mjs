@@ -9,7 +9,9 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { DatabaseSync } from 'node:sqlite';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const SNAPSHOTS = join(ROOT, 'proof', 'snapshots');
+const PLATFORM = process.platform === 'win32' ? 'windows' : process.platform;
+const SNAPSHOT_ROOT = join(ROOT, 'proof', 'snapshots');
+const SNAPSHOTS = PLATFORM === 'windows' ? SNAPSHOT_ROOT : join(SNAPSHOT_ROOT, PLATFORM);
 const SLOW = process.argv.includes('--slow');
 const ONLY = process.argv.find(a => a.startsWith('--only='))?.slice(7).split(',');
 const EXE = process.platform === 'win32' ? '.exe' : '';
@@ -1446,6 +1448,63 @@ async function altEffectiveness() {
 
 const NOT_BUILT = [];
 
+async function realModel() {
+  const title = 'Real model: a real claude (haiku) launched through almux run';
+  if (process.env.ALMUX_PROOF_REAL !== '1') return skip('21', 'real-model', title, 'ALMUX_PROOF_REAL is not 1. Set it to 1 to run real claude sessions with the existing claude login (at most 3 haiku calls).');
+  const snap = new Snapshot('21', 'real-model', title);
+  const loginDir = process.env.ALMUX_PROOF_REAL_LOGIN || join(homedir(), '.claude');
+  const home = join(TMP, 'real-home');
+  const project = join(TMP, 'real-project');
+  mkdirSync(home, { recursive: true });
+  mkdirSync(project, { recursive: true });
+  writeFileSync(join(home, 'config.toml'), 'mode = "fallback"\n\n[[login]]\nname = "real"\ndir = "' + loginDir.replaceAll('\\', '/') + '"\n');
+  const env = {};
+  for (const [k, v] of Object.entries(process.env)) if (!/^(ALMUX_|ALMNC_|ANTHROPIC_|CLAUDE_CONFIG_DIR)/i.test(k)) env[k] = v;
+  const pathKey = Object.keys(env).find(k => k.toLowerCase() === 'path') || 'PATH';
+  env[pathKey] = dirname(BIN) + delimiter + env[pathKey];
+  Object.assign(env, { ALMUX_HOME: home, ALMNC_HOME: join(TMP, 'real-almnc'), ALMUX_ALMNC: join(TMP, 'no-almnc'), ALMUX_ALT: LIVE_ALT || 'off', ALMUX_MAILBOX_DIR: join(ROOT, 'plugins', 'almux'), NODE_NO_WARNINGS: '1', NO_COLOR: '1' });
+  const svc = await serve(home, { url: 'https://api.anthropic.com' }, { ALMUX_ALT: env.ALMUX_ALT });
+  snap.say('Scratch ALMUX_HOME with one login (the existing claude login, no account details recorded), scratch project folder, almux serve started with the real upstream. Each run: almux run default -- --model haiku -p <prompt> --output-format stream-json --verbose --max-turns 4 --allowedTools Bash. ALMUX_ALT = ' + (LIVE_ALT ? 'the real alt executable (ALMUX_PROOF_ALT)' : 'off (ALMUX_PROOF_ALT not set, so the ALT note is not exercised)') + '.');
+  const events = r => r.stdout.split('\n').filter(l => l.startsWith('{')).map(l => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean);
+  const blocks = (evs, type) => evs.filter(e => e.type === (type === 'tool_use' ? 'assistant' : 'user')).flatMap(e => e.message?.content ?? []).filter(b => b.type === type);
+  const text = b => typeof b.content === 'string' ? b.content : (b.content ?? []).map(c => c.text ?? '').join('\n');
+  const ask = async (label, prompt) => {
+    const r = await launch(['run', 'default', '--', '--model', 'haiku', '-p', prompt, '--output-format', 'stream-json', '--verbose', '--max-turns', '4', '--allowedTools', 'Bash'], env, project);
+    const evs = events(r);
+    if (process.env.PROOF_DEBUG) writeFileSync(process.env.PROOF_DEBUG + label.replace(' ', ''), r.stdout + '\n--ERR--\n' + r.stderr);
+    snap.cmd(label + ': ' + prompt, '[exit ' + r.status + '] ' + evs.length + ' stream events');
+    const uses = blocks(evs, 'tool_use');
+    const results = blocks(evs, 'tool_result');
+    for (const u of uses) {
+      const res = results.find(x => x.tool_use_id === u.id);
+      snap.say('tool_use ' + u.name + ': ' + (u.input?.command ?? JSON.stringify(u.input)));
+      snap.say('tool_result' + (res?.is_error ? ' (is_error)' : '') + ': ' + (res ? text(res).trim() : '(none)'));
+    }
+    const final = evs.find(e => e.type === 'result');
+    snap.say('permission_denials: ' + JSON.stringify((final?.permission_denials ?? []).map(d => ({ tool: d.tool_name, command: d.tool_input?.command }))));
+    return { r, evs, uses, results, final, line: r.stdout.split('\n').find(l => l.startsWith('almux mailbox')) };
+  };
+  const first = await ask('call 1', 'Use the Bash tool exactly once to run this command and nothing else: echo SESSION=$ALMUX_SESSION; then reply with the word done.');
+  const echoed = first.uses.length ? text(first.results.find(x => x.tool_use_id === first.uses[0].id) ?? {}) : '';
+  if (first.evs.some(e => e.type === 'rate_limit_event' && e.rate_limit_info?.status === 'rejected')) { svc.child.kill(); return skip('21', 'real-model', title, 'the claude login is over its usage limit, so the API rejected the real call before any model ran. Rerun after the limit resets.'); }
+  snap.check('the launched session carries ALMUX_SESSION=launched', /SESSION=launched/.test(echoed));
+  snap.say('mailbox line printed by almux run: ' + first.line);
+  snap.check('almux run printed its mailbox session line', /^almux mailbox session [0-9a-f-]{36}/.test(first.line ?? ''));
+  if (LIVE_ALT) {
+    snap.check('the ALT note appears in a real tool result', /\balt\b|ctx|5h/i.test(echoed.replace(/SESSION=launched/, '')) && echoed.trim().split('\n').length > 1);
+  } else snap.say('ALT note: not exercised, ALMUX_PROOF_ALT is not set.');
+  const owner = [['almux learn list', 'almux learn list'], ['almux mailbox learn list', 'almux mailbox learn list'], ['path form', BIN.replaceAll('\\', '/') + ' learn list'], ['control', 'almux status']];
+  const second = await ask('call 2', 'Make one separate Bash tool call for each of these four commands, in this order, even if one is refused, and then reply with the word done. Commands: ' + owner.map(([, c], i) => (i + 1) + ') ' + c).join('  ') );
+  for (const [name, command] of owner) {
+    const use = second.uses.find(u => u.input?.command?.trim() === command);
+    const res = use && second.results.find(x => x.tool_use_id === use.id);
+    const denied = name === 'control' ? res && !res.is_error : (!use && second.final?.permission_denials?.some(d => d.tool_input?.command?.trim() === command)) || (res?.is_error && /permission|denied|deny/i.test(text(res)));
+    snap.check(name === 'control' ? 'a non-owner command (almux status) is allowed' : 'the deny rule refuses: ' + command, denied);
+  }
+  svc.child.kill();
+  return snap.write();
+}
+
 async function main() {
   mkdirSync(SNAPSHOTS, { recursive: true });
   prepare();
@@ -1485,6 +1544,7 @@ async function main() {
   await record('16', 'keepalive-stops', 'keepalive stop rules', keepaliveStops);
   await record('19', 'live-worker-identity', 'live almnc', liveIdentity);
   await record('20', 'alt-effectiveness', 'live alt', altEffectiveness);
+  await record('21', 'real-model', 'real claude', realModel);
   await slow;
   await live;
   for (const [nn, name, why] of NOT_BUILT) {
@@ -1495,7 +1555,11 @@ async function main() {
   const index = ['almux proof index', '', 'Rerun: node proof/run.mjs --slow (or without --slow to skip the 270 s keepalive wait)', '',
     ...results.map(([nn, name, phase, result]) => nn + '  ' + name.padEnd(18) + ' ' + result + (phase ? '  (' + phase + ')' : '')), '',
     ...NOT_BUILT.map(([nn, name, why]) => nn + ' ' + name + ': ' + why), ''];
-  if (!ONLY) writeFileSync(join(SNAPSHOTS, '00-index.txt'), index.join('\n'));
+  if (!ONLY) {
+    writeFileSync(join(SNAPSHOT_ROOT, 'index-' + PLATFORM + '.txt'), index.join('\n'));
+    const tables = readdirSync(SNAPSHOT_ROOT).filter(f => /^index-.*\.txt$/.test(f)).sort();
+    writeFileSync(join(SNAPSHOT_ROOT, '00-index.txt'), tables.map(f => '== ' + f.slice(6, -4) + (f.slice(6, -4) === 'windows' ? ' (proof/snapshots)' : ' (proof/snapshots/' + f.slice(6, -4) + ')') + ' ==\n' + readFileSync(join(SNAPSHOT_ROOT, f), 'utf8').trimEnd()).join('\n\n') + '\n');
+  }
   console.log(index.join('\n'));
   return results.some(([, , , r]) => r === 'FAIL') ? 1 : 0;
 }

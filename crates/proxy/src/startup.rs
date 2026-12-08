@@ -19,6 +19,11 @@ struct Worker {
     output: BufReader<ChildStdout>,
 }
 
+fn python() -> std::ffi::OsString {
+    std::env::var_os("ALMUX_PYTHON")
+        .unwrap_or_else(|| if cfg!(windows) { "python" } else { "python3" }.into())
+}
+
 impl Worker {
     fn start(home: &Path) -> io::Result<Self> {
         let plugin = std::env::var_os("ALMUX_MAILBOX_DIR")
@@ -26,15 +31,14 @@ impl Worker {
             .unwrap_or_else(|| {
                 PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../plugins/almux")
             });
-        let mut child =
-            Command::new(std::env::var_os("ALMUX_PYTHON").unwrap_or_else(|| "python".into()))
-                .args(["-B", "-m", "startup.worker"])
-                .arg(home.canonicalize()?)
-                .current_dir(plugin)
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .kill_on_drop(true)
-                .spawn()?;
+        let mut child = Command::new(python())
+            .args(["-B", "-m", "startup.worker"])
+            .arg(home.canonicalize()?)
+            .current_dir(plugin)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()?;
         Ok(Self {
             input: child.stdin.take().unwrap(),
             output: BufReader::new(child.stdout.take().unwrap()),
@@ -95,11 +99,16 @@ impl Startup {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn python_defaults_to_the_name_the_platform_installs() {
+        std::env::remove_var("ALMUX_PYTHON");
+        assert_eq!(python(), if cfg!(windows) { "python" } else { "python3" });
+    }
     #[tokio::test]
     async fn pinned_worker_rewrites_first_and_later_requests_and_replays_identically() {
         let home = tempfile::tempdir().unwrap();
         std::env::set_var("ALMUX_ALMNC", home.path().join("no-almnc")); // never the installed almnc
-        let setup = Command::new("python")
+        let setup = Command::new(python())
             .args([
                 "-c",
                 r#"import sys,sqlite3

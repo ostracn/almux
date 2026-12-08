@@ -1,0 +1,52 @@
+almux admin-mcp: owner-only MCP server
+======================================
+
+$ tools/list
+role_list
+role_show
+role_new
+plugin_list
+plugin_adopt
+plugin_verify
+plugin_unadopt
+plugin_assign
+$ tools/call role_new reviewer
+{
+  "content": [
+    {
+      "type": "text",
+      "text": "Created <home>/roles/reviewer"
+    }
+  ]
+}
+$ tools/call role_list
+{
+  "content": [
+    {
+      "type": "text",
+      "text": "reviewer"
+    }
+  ]
+}
+$ tools/call role_new Bad_Name
+{
+  "isError": true,
+  "content": [
+    {
+      "type": "text",
+      "text": "Use a lowercase role name of 1 to 48 letters, digits or hyphens"
+    }
+  ]
+}
+$ ALMUX_ROLE=reviewer almux admin-mcp
+almux mailbox: Only the owner can run the admin server, not a role session
+
+CHECKS
+[PASS] lists the admin tools
+[PASS] role_new creates the role
+[PASS] role_list shows it
+[PASS] a bad name is an error result
+[PASS] a role session cannot start it
+[PASS] the launcher never registers it (no admin-mcp in a launch)
+
+RESULT: PASS

@@ -1,0 +1,43 @@
+ALT budgets: profiles.json alt.budget5h / alt.budget7d reach the launch environment
+===================================================================================
+
+$ cat ALMUX_HOME/profiles.json
+{
+  "work": {
+    "configDir": "<TMP>/alt-work",
+    "alt": {
+      "budget5h": 1000000,
+      "budget7d": 7000000
+    }
+  },
+  "plain": {
+    "configDir": "<TMP>/alt-plain"
+  }
+}
+ALMUX_ALT points at a stand-in alt (proof/standins/alt.mjs): it answers --version and, for hook claude, prints a note with fixed usage (5h 620000, 7d 2100000 tokens) and a percentage only when ALT_BUDGET_5H / ALT_BUDGET_7D are set, as the real ALT does. The real ostracn/alt binary is not used here.
+$ almux run work reviewer
+[exit 0]
+stand-in claude saw env ALT_BUDGET_5H=1000000 ALT_BUDGET_7D=7000000
+PostToolUse hook output: {"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":"[alt] 5h 0.6M (62%) | 7d 2.1M (30%)"}}
+$ almux run plain reviewer
+[exit 0]
+stand-in claude saw env ALT_BUDGET_5H=null ALT_BUDGET_7D=null
+PostToolUse hook output: {"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":"[alt] 5h 0.6M | 7d 2.1M"}}
+$ almux run work reviewer   (env ALT_BUDGET_5H=2000000)
+[exit 0]
+stand-in claude saw env ALT_BUDGET_5H=2000000 ALT_BUDGET_7D=7000000
+PostToolUse hook output: {"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":"[alt] 5h 0.6M (31%) | 7d 2.1M (30%)"}}
+$ almux run work reviewer   (alt.budget5h = "lots")
+[exit 1] almux mailbox session <uuid-1>
+almux mailbox: Invalid alt.budget5h in profiles.json: expected a token count
+mailbox exited with exit status: 1
+Not proven: that Claude reads the note and changes how it works, or that the real ALT prints the same text. Only the environment and a stand-in hook run with it are shown.
+
+CHECKS
+[PASS] the profile budgets arrive in the Claude launch environment
+[PASS] the ALT note run with that environment carries percentages (62% of 5h, 30% of 7d)
+[PASS] a profile without alt budgets sets none and the note has no percentages
+[PASS] a budget already in the environment wins over the profile
+[PASS] a budget that is not a token count stops the launch with a message
+
+RESULT: PASS

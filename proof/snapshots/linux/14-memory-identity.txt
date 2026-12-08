@@ -1,0 +1,83 @@
+Memory identity: lead, child pane and a separately launched pane reach almnc and almux status --json
+====================================================================================================
+
+$ PSMUX_PANE=%1 ALMUX_FEATURE=feature-a ALMUX_ATTEMPT=2 almux mailbox run --orchestrator (opens pane "build")
+[exit 0] almux mailbox session <uuid-1>
+$ ALMUX_FEATURE=feature-b almux mailbox run --orchestrator
+[exit 0] almux mailbox session <uuid-2>
+$ ALMUX_LEAD_SESSION=<lead A> almux mailbox run --role inspector (separate top-level pane)
+[exit 0] almux mailbox session <uuid-3>
+open_pane result: {"child":"<uuid-4>","task":"build","pane":"%2","state":"opened","error":null}
+identity in each rewrite the fake almnc worker received:
+<lead A> {"role":"orchestrator","session":"<lead A>","parent":null,"lead":"<lead A>","feature":"feature-a","attempt":2,"profile":"proof","project":"<project>","config_home":"<config_home>"}
+<child> {"role":"builder","session":"<child>","parent":"<lead A>","lead":"<lead A>","feature":"feature-a","attempt":2,"profile":"proof","project":"<project>","config_home":"<config_home>"}
+<inspector> {"role":"inspector","session":"<inspector>","parent":null,"lead":"<lead A>","feature":"feature-a","attempt":2,"profile":"proof","project":"<project>","config_home":"<config_home>"}
+<lead B> {"role":"orchestrator","session":"<lead B>","parent":null,"lead":"<lead B>","feature":"feature-b","attempt":1,"profile":"proof","project":"<project>","config_home":"<config_home>"}
+$ almux status --json (sessions[].identity)
+[
+  {
+    "session": "<inspector>",
+    "identity": {
+      "role": "inspector",
+      "session": "<inspector>",
+      "parent": null,
+      "lead": "<lead A>",
+      "feature": "feature-a",
+      "attempt": 2,
+      "profile": "proof",
+      "project": "<project>",
+      "config_home": "<config_home>"
+    }
+  },
+  {
+    "session": "<lead B>",
+    "identity": {
+      "role": "orchestrator",
+      "session": "<lead B>",
+      "parent": null,
+      "lead": "<lead B>",
+      "feature": "feature-b",
+      "attempt": 1,
+      "profile": "proof",
+      "project": "<project>",
+      "config_home": "<config_home>"
+    }
+  },
+  {
+    "session": "<child>",
+    "identity": {
+      "role": "builder",
+      "session": "<child>",
+      "parent": "<lead A>",
+      "lead": "<lead A>",
+      "feature": "feature-a",
+      "attempt": 2,
+      "profile": "proof",
+      "project": "<project>",
+      "config_home": "<config_home>"
+    }
+  },
+  {
+    "session": "<lead A>",
+    "identity": {
+      "role": "orchestrator",
+      "session": "<lead A>",
+      "parent": null,
+      "lead": "<lead A>",
+      "feature": "feature-a",
+      "attempt": 2,
+      "profile": "proof",
+      "project": "<project>",
+      "config_home": "<config_home>"
+    }
+  }
+]
+
+CHECKS
+[PASS] lead A sends role, its own session as lead, feature-a and attempt 2
+[PASS] the child pane carries lead A, its parent, feature-a and attempt 2
+[PASS] the separately launched inspector links to lead A and attempt 2
+[PASS] lead B scopes independently (feature-b, its own lead, attempt 1)
+[PASS] almux status --json shows each session identity
+
+RESULT: PASS

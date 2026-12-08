@@ -1,0 +1,6 @@
+Live compaction: almux with the real almnc worker (ALMUX_PROOF_ALMNC), sizes measured at the fake upstream
+==========================================================================================================
+
+SKIPPED: ALMUX_PROOF_ALMNC is not set. Set it to a real almnc executable (with worker capabilities rewrite, observe, hints) to run this proof.
+
+RESULT: SKIP

@@ -1,0 +1,67 @@
+Compaction hints sent to a fake almnc worker (crates/proxy/tests/fake_almnc.py)
+===============================================================================
+
+$ POST /v1/messages session=compact-1 "hello"
+HTTP 200
+upstream first user content: "[stub]hello"
+$ POST /v1/messages session=compact-1 "LIMIT_A next" (a answers 429, retried on b)
+HTTP 200
+$ POST /v1/messages session=compact-1 "REFUSE this"
+HTTP 400
+{"type": "error", "error": {"type": "invalid_request_error", "message": "prompt is too long: 9 tokens > 1 maximum"}}
+calls the fake almnc worker received (bodies elided):
+{"call":"hello","host_version":"almux 0.1.0"}
+{"call":"rewrite","request_id":"<id>","kind":"messages","layers":"compaction","headers":{"x-claude-code-session-id":"compact-1"},"login":"a","recompact":false,"body":"<268 bytes>"}
+{"call":"observe","request_id":"<id>","status":200,"login":"a","reply_body":"event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_proof_10\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-proof\",\"content\":[],\"usage\":{\"input_tokens\":10,\"cache_read_input_tokens\":100,\"cache_creation_input_tokens\":20,\"output_tokens\":1}}}\n\nevent: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":5}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"}
+{"call":"rewrite","request_id":"<id>","kind":"messages","layers":"compaction","headers":{"x-claude-code-session-id":"compact-1"},"login":"a","recompact":false,"context_tokens":130,"cold":false,"body":"<345 bytes>"}
+{"call":"observe","request_id":"<id>","status":429,"login":"a","reply_body":"{\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\",\"message\":\"You hit your usage limit (answered by login a)\"}}"}
+{"call":"rewrite","request_id":"<id>","kind":"messages","layers":"compaction","headers":{"x-claude-code-session-id":"compact-1"},"login":"b","recompact":true,"context_tokens":130,"cold":true,"body":"<345 bytes>"}
+{"call":"observe","request_id":"<id>","status":200,"login":"b","reply_body":"event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_proof_30\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-proof\",\"content\":[],\"usage\":{\"input_tokens\":30,\"cache_read_input_tokens\":100,\"cache_creation_input_tokens\":20,\"output_tokens\":1}}}\n\nevent: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":5}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"}
+{"call":"rewrite","request_id":"<id>","kind":"messages","layers":"compaction","headers":{"x-claude-code-session-id":"compact-1"},"login":"b","recompact":false,"body":"<187 bytes>"}
+$ almux status --json (compaction section)
+{
+  "enabled": true,
+  "degraded": null,
+  "recent": [
+    {
+      "attempt": 1,
+      "context_tokens": null,
+      "cold": null,
+      "recompact": false,
+      "outcome": "refused"
+    },
+    {
+      "attempt": 2,
+      "context_tokens": 130,
+      "cold": true,
+      "recompact": true,
+      "outcome": "rewritten"
+    },
+    {
+      "attempt": 1,
+      "context_tokens": 130,
+      "cold": false,
+      "recompact": false,
+      "outcome": "rewritten"
+    },
+    {
+      "attempt": 1,
+      "context_tokens": null,
+      "cold": null,
+      "recompact": false,
+      "outcome": "rewritten"
+    }
+  ]
+}
+
+CHECKS
+[PASS] the fake worker rewrote the body before it went upstream
+[PASS] a refusal from the worker is returned and nothing goes upstream
+[PASS] hello is the first call
+[PASS] first rewrite has no context hint yet
+[PASS] second request sends the context size of the first call (10 + 100 + 20 = 130) and cold=false
+[PASS] the retry after the 429 asks for recompaction with cold=true
+[PASS] the worker observes each upstream reply, including the 429
+[PASS] status lists rewritten and refused outcomes
+
+RESULT: PASS

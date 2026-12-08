@@ -1,0 +1,6 @@
+Real model: a real claude (haiku) launched through almux run
+============================================================
+
+SKIPPED: ALMUX_PROOF_REAL is not 1. Set it to 1 to run real claude sessions with the existing claude login (at most 3 haiku calls).
+
+RESULT: SKIP

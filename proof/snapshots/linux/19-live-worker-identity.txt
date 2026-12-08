@@ -1,0 +1,6 @@
+Live worker identity: a lead and its builder pane reach the real almnc worker, and the child edit links to the lead
+===================================================================================================================
+
+SKIPPED: ALMUX_PROOF_ALMNC is not set. Set it to a real almnc executable whose worker accepts the identity field to run this proof.
+
+RESULT: SKIP

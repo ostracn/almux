@@ -5,7 +5,7 @@ import { initInspections, inspections, recordVerdict } from './inspections.mjs';
 import { workerStatus, initPanes, registerParent, dispatchPane, claimPane, paneLimits, staggerLaunch } from './panes.mjs';
 import { roleCatalog, roleName, catalogTools, discard, catalogRole } from './catalog.mjs';
 import { ensureService } from './service.mjs';
-import { configureStartup, pinStartup, prepareSettings } from './startup.mjs';
+import { configureStartup, pinStartup, prepareSettings, pythonCommand } from './startup.mjs';
 import { ownerDeny } from './learn.mjs';
 import { randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
@@ -211,7 +211,7 @@ async function run(job) {
       launchEnv.ALMUX_NATIVE_PORT=String(port);
       launchEnv.ALMUX_NATIVE_TOKEN=policy.token;
       launchEnv.ALMUX_NATIVE_CODE_MODE=policy.codeMode?'1':'0';
-      exe=env.ALMUX_PYTHON || 'python';
+      exe=pythonCommand(env);
       argv=['-B',join(dirname(script),'startup','native_https.py'),...argv];
     }
     const child=spawnSync(exe,argv,{stdio:'inherit',env:launchEnv});

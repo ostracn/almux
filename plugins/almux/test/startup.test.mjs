@@ -6,7 +6,7 @@ import {join} from 'node:path';
 import {pathToFileURL,fileURLToPath} from 'node:url';
 import {spawnSync} from 'node:child_process';
 import {openMailbox} from '../store.mjs';
-import {prepareSettings} from '../startup.mjs';
+import {prepareSettings,pythonCommand} from '../startup.mjs';
 import {roleCatalog} from '../catalog.mjs';
 import {initPanes,registerParent,dispatchPane} from '../panes.mjs';
 
@@ -97,4 +97,9 @@ test('profile filters retain unrelated settings and hooks and leave the source p
   assert.ok(existsSync(join(root,'.claude','skills','enabled')));
   assert.ok(!existsSync(join(root,'.claude','skills','disabled')));
   assert.equal(readFileSync(join(source,'settings.json'),'utf8'),original);
+});
+
+test('the Python command defaults to the name the platform installs and ALMUX_PYTHON overrides it',()=>{
+  assert.equal(pythonCommand({}),process.platform==='win32'?'python':'python3');
+  assert.equal(pythonCommand({ALMUX_PYTHON:'/opt/py'}),'/opt/py');
 });
