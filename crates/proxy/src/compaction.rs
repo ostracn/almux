@@ -91,27 +91,45 @@ pub(crate) struct Compaction {
     worker: Mutex<Option<Worker>>,
     degraded: std::sync::Mutex<Option<String>>,
     failed_start: std::sync::Mutex<Option<std::time::Instant>>,
+    lost: std::sync::Mutex<(u64, Option<String>)>,
 }
 
 impl Compaction {
+    async fn start(&self) -> io::Result<Worker> {
+        if let Some(at) = *self.failed_start.lock().unwrap() {
+            if at.elapsed() < RESTART_AFTER {
+                return Err(io::Error::other("almnc worker unavailable"));
+            }
+        }
+        let started = Worker::start().await;
+        *self.failed_start.lock().unwrap() = started.is_err().then(std::time::Instant::now);
+        started
+    }
+
     async fn call(&self, msg: Value, wait: Duration) -> io::Result<Value> {
         let mut slot = self.worker.lock().await;
-        let mut worker = match slot.take() {
-            Some(worker) => worker,
-            None => {
-                if let Some(at) = *self.failed_start.lock().unwrap() {
-                    if at.elapsed() < RESTART_AFTER {
-                        return Err(io::Error::other("almnc worker unavailable"));
-                    }
+        let (mut worker, fresh) = match slot.take() {
+            Some(worker) => (worker, false),
+            None => (self.start().await?, true),
+        };
+        let reply = match tokio::time::timeout(wait, worker.call(msg.clone())).await {
+            Err(_) => return Err(io::Error::other("almnc worker timed out")),
+            Ok(Ok(reply)) => reply,
+            Ok(Err(error)) if fresh => return Err(error),
+            Ok(Err(error)) => {
+                drop(worker);
+                {
+                    let mut lost = self.lost.lock().unwrap();
+                    lost.0 += 1;
+                    lost.1 = Some(error.to_string());
                 }
-                let started = Worker::start().await;
-                *self.failed_start.lock().unwrap() = started.is_err().then(std::time::Instant::now);
-                started?
+                eprintln!("almux compaction: almnc worker lost ({error}), restarting");
+                worker = self.start().await?;
+                tokio::time::timeout(wait, worker.call(msg))
+                    .await
+                    .map_err(|_| io::Error::other("almnc worker timed out"))??
             }
         };
-        let reply = tokio::time::timeout(wait, worker.call(msg))
-            .await
-            .map_err(|_| io::Error::other("almnc worker timed out"))??;
         *slot = Some(worker);
         if reply["ok"] != true {
             return Err(io::Error::other(
@@ -137,6 +155,10 @@ impl Compaction {
 
     pub fn degraded(&self) -> Option<String> {
         self.degraded.lock().unwrap().clone()
+    }
+
+    pub fn worker_lost(&self) -> (u64, Option<String>) {
+        self.lost.lock().unwrap().clone()
     }
 
     pub async fn rewrite(

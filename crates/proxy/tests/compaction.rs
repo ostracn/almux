@@ -277,6 +277,26 @@ async fn hints_reach_almnc_and_a_warm_prefix_stays_byte_identical() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_dead_worker_is_restarted_and_the_same_request_is_rewritten() {
+    let log = fake_log();
+    let rig = Rig::new().await;
+    assert_eq!(rig.send("alive", &body(&["hello"])).await.0, 200);
+    observed("alive", 1).await;
+    std::fs::write(log.with_extension("jsonl.die"), "").unwrap();
+    assert_eq!(rig.send("dies", &body(&["DIE hello"])).await.0, 200);
+    let sent: Value = serde_json::from_slice(&rig.upstream_bodies()[1].1).unwrap();
+    assert_eq!(sent["messages"][0]["content"], "[stub]DIE hello");
+    let report = rig.status().await;
+    assert_eq!(report.compaction.worker_restarts, 1);
+    assert_eq!(
+        report.compaction.worker_lost.as_deref(),
+        Some("almnc worker exited")
+    );
+    assert_eq!(report.compaction.degraded, None);
+    assert_eq!(report.compaction.recent[0].outcome, "rewritten");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_login_switch_resend_sends_recompact_and_compacts_the_original_once() {
     fake_log();
     let rig = Rig::new().await;
