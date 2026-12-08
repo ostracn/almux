@@ -23,6 +23,7 @@ const [command,...args]=process.argv.slice(2);
 const managed=command==='profile-run';
 if(managed){env.ALMUX_PROFILE=args.shift();env.ALMUX_ROLE=roleName(args.shift());}
 let profile=env.ALMUX_PROFILE || resolve(env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude'));
+const ownerOnly=what=>{if(env.ALMUX_ROLE || env.ALMUX_SESSION || env.ALMUX_SESSION_ID)throw new Error('Only the owner can '+what+', not a role session');};
 const ctx={profile,session:env.ALMUX_SESSION_ID,role:catalogRole(env.ALMUX_ROLE),feature:env.ALMUX_FEATURE || ''};
 const db=openMailbox(home);
 initPanes(db);
@@ -313,7 +314,7 @@ try {
   } else if(command==='run' || managed)await run();
   else if(command==='mcp')await mcp();
   else if(command==='adopt'||command==='unadopt'||command==='verify'||command==='plugins'||command==='assign'){
-    if(env.ALMUX_ROLE || env.ALMUX_SESSION)throw new Error('Only the owner can manage plugins, not a role session');
+    ownerOnly('manage plugins');
     const m=await import('./adopt.mjs');
     const out=command==='adopt'?m.adopt(home,args[0],args[1]):command==='unadopt'?m.unadopt(home,args[0]):command==='verify'?m.verify(home,args[0]):command==='plugins'?m.listAdopted(home):m.assign(home,args[0],args[1],args[2],args[3]==='--remove');
     console.log(typeof out==='string'?out:JSON.stringify(out,null,2));
@@ -323,12 +324,12 @@ try {
     await adminMcp(home,env);
   }
   else if(command==='role'){
-    if(env.ALMUX_ROLE || env.ALMUX_SESSION)throw new Error('Only the owner can manage roles, not a role session');
+    ownerOnly('manage roles');
     const {roleCli}=await import('./rolecli.mjs');
     console.log(roleCli(home,args));
   }
   else if(command==='learn'){
-    if(env.ALMUX_ROLE || env.ALMUX_SESSION)throw new Error('Only the owner can approve or roll back role revisions, not a role session');
+    ownerOnly('approve or roll back role revisions');
     const {learnCli}=await import('./learn.mjs');
     console.log(JSON.stringify(learnCli(db,ctx,args),null,2));
   }
