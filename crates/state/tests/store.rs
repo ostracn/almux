@@ -194,3 +194,33 @@ fn trace_upgrade_preserves_old_calls_and_groups_interleaved_attempts_after_resta
     );
     assert_eq!(store.session("s").unwrap().unwrap().requests, 3);
 }
+
+#[test]
+fn active_panes_count_under_the_root_of_each_parent_chain() {
+    let (_dir, path) = db();
+    let store = Store::open(&path).unwrap();
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute_batch(
+        "CREATE TABLE pane_tasks(child TEXT, profile TEXT, parent TEXT, state TEXT);
+        CREATE TABLE session_identities(session TEXT PRIMARY KEY, profile TEXT, identity TEXT);
+        INSERT INTO session_identities VALUES ('top','w','{\"parent\":null}'), ('mid','w','{\"parent\":\"top\"}'),
+            ('loop','w','{\"parent\":\"loop2\"}'), ('loop2','w','{\"parent\":\"loop\"}');
+        INSERT INTO pane_tasks VALUES ('c1','w','top','opened'), ('c2','w','mid','starting'),
+            ('c3','w','mid','exited'), ('c4','w','other','opening'), ('c5','v','top','opened'),
+            ('c6','w','loop','opened');",
+    )
+    .unwrap();
+    let mut counts = store.active_panes();
+    counts.sort();
+    let at = |p: &str, r: &str| counts.iter().find(|c| c.0 == p && c.1 == r).map(|c| c.2);
+    assert_eq!(at("w", "top"), Some(2));
+    assert_eq!(at("w", "other"), Some(1));
+    assert_eq!(at("v", "top"), Some(1));
+    assert_eq!(counts.len(), 4);
+}
+
+#[test]
+fn active_panes_is_empty_before_the_mailbox_creates_its_tables() {
+    let (_dir, path) = db();
+    assert!(Store::open(&path).unwrap().active_panes().is_empty());
+}

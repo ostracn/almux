@@ -1488,3 +1488,37 @@ async fn a_string_message_keeps_its_note_after_its_cached_block_form_turns_back_
         "a user message sent as one cached text block, then as a plain string, must reach upstream with the same text blocks and note"
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn status_reports_effective_pane_limits_and_active_counts() {
+    let rig = Rig::custom(ok_reply, Arc::new(NoRunner), |home, _| {
+        std::fs::write(
+            home.join("profiles.json"),
+            r#"{"work":{"panes":{"max_concurrent":3}},"bad":{"panes":{"max_depth":0}}}"#,
+        )
+        .unwrap();
+        state::Store::open(&home.join("almux.db")).unwrap();
+        rusqlite::Connection::open(home.join("almux.db"))
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE pane_tasks(child TEXT, profile TEXT, parent TEXT, state TEXT);
+                INSERT INTO pane_tasks VALUES ('c','work','lead','opened'), ('d','work','lead','exited');",
+            )
+            .unwrap();
+    })
+    .await;
+    let panes = rig.status().await.panes;
+    let work = panes.iter().find(|p| p.profile == "work").unwrap();
+    let limits = work.limits.as_ref().unwrap();
+    assert_eq!(
+        (
+            limits.max_concurrent,
+            limits.max_depth,
+            limits.stagger_seconds
+        ),
+        (3, 2, 60)
+    );
+    assert_eq!((work.active, work.trees.len()), (1, 1));
+    let bad = panes.iter().find(|p| p.profile == "bad").unwrap();
+    assert!(bad.limits.is_none() && bad.error.as_deref().unwrap().contains("max_depth"));
+}

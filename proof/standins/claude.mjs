@@ -91,6 +91,15 @@ if (env.STANDIN_PLAN === 'limits') {
   for (let i = 0; i < 300 && (await workers()).filter(w => w.report).length < 2; i++) await sleep(100);
 }
 
+if (env.STANDIN_PLAN === 'tree-lead') {
+  record.actions.push({ open_pane: 'a (builder)', result: await almux('open_pane', { task: 'a', role: 'builder', prompt: 'CACHE a' }) });
+}
+
+if (env.STANDIN_PLAN === 'tree-child') {
+  for (const task of ['b', 'c'])
+    record.actions.push({ open_pane: task + ' (builder)', result: await almux('open_pane', { task, role: 'builder', prompt: 'CACHE ' + task }) });
+}
+
 if (env.STANDIN_PLAN === 'limits-depth') {
   record.actions.push({ open_pane: 'grandchild (builder)', result: await almux('open_pane', { task: 'grandchild', role: 'builder', prompt: 'CACHE grandchild' }) });
 }

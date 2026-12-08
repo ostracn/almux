@@ -50,12 +50,26 @@ test('max_concurrent, child roles and depth refuse and record, spawning nothing'
   assert.equal(open('top','a','builder').state,'opened');
   assert.throws(()=>open('top','b','builder'),/Limit panes.max_concurrent=1 reached/);
   assert.throws(()=>open('top','c','reviewer'),/Limit roles.orchestrator.children: role reviewer is not a permitted child role/);
+  db.prepare("UPDATE pane_tasks SET state='exited' WHERE task='a'").run();
   parent('mid','orchestrator','top');
   assert.equal(open('mid','d','builder').state,'opened');
   parent('low','orchestrator','mid');
   assert.throws(()=>open('low','e','builder'),/Limit panes.max_depth=2 reached: a child here would be at depth 3/);
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM pane_tasks').get().n,2);
   assert.deepEqual(events().map(e=>[e.parent,e.task,e.kind]),[['top','b','refused'],['top','c','refused'],['low','e','refused']]);
+});
+
+test('max_concurrent counts every pane under the root session, not per orchestrator',t=>{
+  const {parent,open,events}=setup(t,{work:{panes:{max_concurrent:2,max_depth:2},roles:{orchestrator:{children:['builder']}}}});
+  parent('top','orchestrator');
+  parent('mid','orchestrator','top');
+  parent('other','orchestrator');
+  assert.equal(open('top','a','builder').state,'opened');
+  assert.equal(open('mid','b','builder').state,'opened');
+  assert.throws(()=>open('top','c','builder'),/Limit panes.max_concurrent=2 reached: 2 delegated panes are already active in this session tree/);
+  assert.throws(()=>open('mid','d','builder'),/Limit panes.max_concurrent=2 reached/);
+  assert.equal(open('other','e','builder').state,'opened');
+  assert.deepEqual(events().map(e=>[e.parent,e.task,e.kind]),[['top','c','refused'],['mid','d','refused']]);
 });
 
 test('a delegated non-orchestrator role without children may open nothing',t=>{

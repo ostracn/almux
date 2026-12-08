@@ -112,8 +112,10 @@ async function upstream({ util = {}, cacheRead = 100 } = {}) {
       const login = (req.headers.authorization || '').replace(/^Bearer fake-oauth-token-/, '') || '?';
       const n = ++count;
       const limited = raw.includes('LIMIT_ALL') || (raw.includes('LIMIT_A') && login === 'a');
+      const ping = body.stream === false;
+      const failing = ping && raw.includes('FAIL_PING');
       seen.push({ n, path: req.url, login, session: req.headers['x-claude-code-session-id'] ?? null,
-        keepaliveHeader: req.headers['x-almux-keepalive'] ?? null, body, status: limited ? 429 : 200 });
+        keepaliveHeader: req.headers['x-almux-keepalive'] ?? null, body, status: limited ? 429 : failing ? 500 : 200 });
       const headers = {
         'anthropic-ratelimit-unified-status': limited ? 'rejected' : 'allowed',
         'anthropic-ratelimit-unified-5h-utilization': String(util[login] ?? 0.1),
@@ -124,7 +126,11 @@ async function upstream({ util = {}, cacheRead = 100 } = {}) {
         res.writeHead(429, { ...headers, 'content-type': 'application/json' });
         return res.end(JSON.stringify({ type: 'error', error: { type: 'rate_limit_error', message: 'You hit your usage limit (answered by login ' + login + ')' } }));
       }
-      const usage = { input_tokens: 10 * n, cache_read_input_tokens: cacheRead, cache_creation_input_tokens: 20, output_tokens: 5 };
+      if (failing) {
+        res.writeHead(500, { ...headers, 'content-type': 'application/json' });
+        return res.end(JSON.stringify({ type: 'error', error: { type: 'api_error', message: 'overloaded' } }));
+      }
+      const usage = { input_tokens: 10 * n, cache_read_input_tokens: ping && raw.includes('DEAD_CACHE') ? 0 : cacheRead, cache_creation_input_tokens: 20, output_tokens: 5 };
       if (body.stream) {
         res.writeHead(200, { ...headers, 'content-type': 'text/event-stream' });
         return res.end(sse(usage));
@@ -393,6 +399,45 @@ async function keepalive() {
   const main = report.sessions.find(s => s.id === 'keep-main');
   snap.cmd('almux status --json (session keep-main)', { requests: main.requests, latest: { ...main.latest, elapsed_ms: '<n>' } });
   snap.check('status records the ping as a keepalive call', main.latest?.keepalive === true);
+  return snap.write();
+}
+
+async function keepaliveStops() {
+  const snap = new Snapshot('16', 'keepalive-stops', 'Keepalive stop rules at test-only timings (ALMUX_KEEPALIVE_PING_SECONDS=0.5)');
+  snap.say('A ping normally comes 270 s after a request. almux serve reads ALMUX_KEEPALIVE_PING_SECONDS (tests only) to use that many seconds instead.');
+  const rules = [
+    ['cache-read-zero', 'DEAD_CACHE', '', 'the first ping reads nothing from the cache (the entry is gone): the lane stops after 1 ping'],
+    ['three-failures', 'FAIL_PING', '', 'every ping is answered 500: the lane stops after 3 pings in a row'],
+    ['idle-limit', 'idle', 'max_idle_minutes = 0.05\n', 'healthy pings, max_idle_minutes = 0.05 (3 s) since the last real request: pings stop without a final one']
+  ];
+  const counts = {};
+  for (const [name, marker, extra, why] of rules) {
+    const up = await upstream();
+    const home = makeHome('keepalive-' + name, { extra: '[keepalive]\nenabled = true\n' + extra });
+    const svc = await serve(home, up, { ALMUX_KEEPALIVE_PING_SECONDS: '0.5' });
+    const session = 'stop-' + name;
+    const r = await post(svc, '/v1/messages', message(marker, { tools: true, cache: true }), { 'x-claude-code-session-id': session });
+    snap.cmd('POST /v1/messages session=' + session + ' (' + why + ')', 'HTTP ' + r.status);
+    const pings = () => up.seen.slice(1);
+    let last = -1;
+    let quietSince = Date.now();
+    const started = Date.now();
+    while (Date.now() - started < 20000 && Date.now() - quietSince < 4000) {
+      await sleep(250);
+      if (pings().length !== last) { last = pings().length; quietSince = Date.now(); }
+    }
+    counts[name] = pings();
+      if (name === 'idle-limit') snap.say('upstream saw 2 or more healthy pings, then nothing for 4 s (the exact count varies with timing)');
+    else {
+      snap.say('upstream saw ' + counts[name].length + ' ping(s), then nothing for 4 s:');
+      for (const p of counts[name]) snap.say(seenLine(p) + ' stream=' + p.body.stream + ' max_tokens=' + p.body.max_tokens);
+    }
+    svc.child.kill();
+  }
+  snap.check('cache read of zero: exactly one ping, then the lane stops', counts['cache-read-zero'].length === 1);
+  snap.check('three failures in a row: exactly three pings (each answered 500), then the lane stops', counts['three-failures'].length === 3 && counts['three-failures'].every(p => p.status === 500));
+  snap.check('idle limit: at least two healthy pings, no more than the 3 s limit allows, then the lane stops', counts['idle-limit'].length >= 2 && counts['idle-limit'].length <= 6);
+  snap.check('every ping repeats the body with stream off and max_tokens 1', Object.values(counts).flat().every(p => p.body.stream === false && p.body.max_tokens === 1));
   return snap.write();
 }
 
@@ -785,7 +830,45 @@ async function paneLimitsProof() {
   const stagger = events.find(e => e.kind === 'staggered');
   const waited = stagger && JSON.parse(stagger.detail);
   snap.check('the second launch waited for the first pane\'s cache usage (at least 1 s)', waited?.reason === 'cache' && waited.after === tasks[0].task && stagger.task === tasks[1].task && waited.waited_ms >= 1000);
+  await paneTreeProof(snap);
   return snap.write();
+}
+
+async function paneTreeProof(snap) {
+  const up = await upstream();
+  const home = makeHome('pane-tree');
+  const profilesJson = { proof: { panes: { max_concurrent: 2, max_depth: 2, stagger_seconds: 0 }, roles: { orchestrator: { children: ['builder'] } } } };
+  writeFileSync(join(home, 'profiles.json'), JSON.stringify(profilesJson, null, 2));
+  snap.say('\nPane tree: max_concurrent counts every pane under the root session, not per orchestrator');
+  snap.cmd('cat profiles.json (second home)', profilesJson);
+  const svc = await serve(home, up, { ALMUX_PROFILE: 'proof', PROOF_MUX_LAUNCH_ALL: '1' });
+  const workdir = join(TMP, 'pane-tree-project');
+  mkdirSync(workdir, { recursive: true });
+  rmSync(join(STANDIN_OUT, 'go'), { force: true });
+  const r = await launch(['mailbox', 'run', '--orchestrator'], { ...svc.env, PSMUX_PANE: '%1', STANDIN_PLAN: 'tree-lead' }, workdir);
+  const lead = sessionOf(r.stderr);
+  const a = standin(lead).actions.find(x => x.open_pane);
+  snap.say('root orchestrator open_pane ' + a.open_pane + ': state ' + JSON.parse(a.result.text).state);
+  const m = await launch(['mailbox', 'run', '--orchestrator'], { ...svc.env, PSMUX_PANE: '%40', STANDIN_PLAN: 'tree-child', ALMUX_PARENT_SESSION: lead }, workdir);
+  const mid = sessionOf(m.stderr);
+  const acts = standin(mid).actions.filter(x => x.open_pane);
+  for (const x of acts) snap.say('child orchestrator open_pane ' + x.open_pane + ': ' + (x.result.isError ? 'ERROR ' + x.result.text : 'state ' + JSON.parse(x.result.text).state));
+  const status = statusJson(svc.env);
+  const human = almux(svc.env, ['status']);
+  snap.cmd('almux status --json (panes section, both panes still active)', status.panes.map(p => ({ ...p, trees: p.trees.map(t => ({ ...t, root: t.root === lead ? '<lead>' : t.root })) })));
+  snap.cmd('almux status (pane lines)', human.stdout.split('\n').filter(l => l.startsWith('panes')).join('\n').replace(lead.slice(0, 8), '<lead>'));
+  writeFileSync(join(STANDIN_OUT, 'go'), '');
+  const db = new DatabaseSync(join(home, 'almux.db'));
+  for (let i = 0; i < 300 && db.prepare("SELECT COUNT(*) n FROM pane_tasks WHERE state NOT IN ('completed','exited','failed')").get().n > 0; i++) await sleep(100);
+  db.close();
+  svc.child.kill();
+  const refused = acts[1];
+  snap.check('the root pane and the child orchestrator\'s first pane are both allowed', !a.result.isError && !acts[0].result.isError);
+  snap.check('the child orchestrator is refused its second pane: the whole tree already has 2 (it has opened only 1)', refused.result.isError && refused.result.text.includes('panes.max_concurrent=2') && refused.result.text.includes('session tree'));
+  const p = status.panes.find(x => x.profile === 'proof');
+  snap.check('status shows the effective limits', p.limits.max_concurrent === 2 && p.limits.max_depth === 2 && p.limits.stagger_seconds === 0);
+  snap.check('status shows 2 active panes in one tree rooted at the lead', p.active === 2 && p.trees.length === 1 && p.trees[0].root === lead && p.trees[0].active === 2);
+  snap.check('the human status prints the limits and the count', /panes \(proof\): 2 active.*max_concurrent 2, max_depth 2, stagger 0s/.test(human.stdout));
 }
 
 async function compaction() {
@@ -933,6 +1016,7 @@ async function main() {
   await record('12', 'role-cli', 'phase 5', roleCliProof);
   await record('10', 'learning', 'phase 8 (partial)', learning);
   await record('15', 'pane-limits', 'session launching', paneLimitsProof);
+  await record('16', 'keepalive-stops', 'keepalive stop rules', keepaliveStops);
   await slow;
   for (const [nn, name, why] of NOT_BUILT) {
     writeFileSync(join(SNAPSHOTS, nn + '-' + name + '.txt'), name + '\n\nNOT BUILT: ' + why + '\n');

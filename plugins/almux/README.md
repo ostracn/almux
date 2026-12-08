@@ -65,7 +65,7 @@ Limits come from the session's profile entry in `ALMUX_HOME/profiles.json` (the 
           "roles": {"orchestrator": {"children": ["builder", "reviewer"]}}}}
 ```
 
-- `panes.max_concurrent` (default 4): active children per orchestrator.
+- `panes.max_concurrent` (default 4): active delegated panes across the whole tree under the root session, all descendants counted. `almux status` and `almux status --json` show the effective limits and the active counts per tree.
 - `panes.max_depth` (default 2): how deep the pane tree may go. A top-level session's children are depth 1; an `orchestrator` child may open grandchildren at depth 2.
 - `roles.<role>.children`: the child roles that role may open. Without the key, `orchestrator` and top-level sessions may open any role and delegated children of other roles may open none.
 - `panes.stagger_seconds` (default 60, 0 turns it off): a new child waits before starting Claude until the previously opened child has produced cache usage (a recorded call with cache read or write tokens), has ended, or this many seconds pass, so the children share a warm prompt cache.

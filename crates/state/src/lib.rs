@@ -511,6 +511,43 @@ impl Store {
             .ok()
     }
 
+    /// Active delegated panes as (profile, root session, count): each pane counts under the top of its parent chain.
+    pub fn active_panes(&self) -> Vec<(String, String, u64)> {
+        let conn = self.conn.lock().unwrap();
+        let Ok(mut stmt) = conn.prepare(
+            "SELECT profile, parent FROM pane_tasks WHERE state IN ('starting','opening','opened')",
+        ) else {
+            return vec![];
+        };
+        let tasks: Vec<(String, String)> = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .map(|rows| rows.flatten().collect())
+            .unwrap_or_default();
+        let mut counts: Vec<(String, String, u64)> = vec![];
+        for (profile, parent) in tasks {
+            let mut root = parent;
+            let mut seen = vec![root.clone()];
+            while let Some(up) = conn
+                .query_row(
+                    "SELECT json_extract(identity,'$.parent') FROM session_identities WHERE session=?1",
+                    [&root],
+                    |r| r.get::<_, Option<String>>(0),
+                )
+                .ok()
+                .flatten()
+                .filter(|up| !seen.contains(up))
+            {
+                seen.push(up.clone());
+                root = up;
+            }
+            match counts.iter_mut().find(|c| c.0 == profile && c.1 == root) {
+                Some(c) => c.2 += 1,
+                None => counts.push((profile, root, 1)),
+            }
+        }
+        counts
+    }
+
     pub fn sessions(&self) -> Result<Vec<SessionRow>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(

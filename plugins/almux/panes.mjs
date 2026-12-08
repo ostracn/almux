@@ -91,6 +91,13 @@ export function paneLimits(home, profile, role, topLevel=false) {
   return {...limits,children:children ?? (role==='orchestrator' || topLevel ? null : [])};
 }
 
+export function paneRoot(db, session) {
+  let root=session;
+  const seen=new Set();
+  for (let id=session; id && !seen.has(id); id=identityOf(db,id)?.parent) { seen.add(id); root=id; }
+  return root;
+}
+
 export function paneDepth(db, session) {
   let depth=0;
   const seen=new Set();
@@ -136,8 +143,11 @@ export function dispatchPane(db, request, {home, script, muxCall=runMux, git}) {
       db.exec('COMMIT');
       return result;
     }
-    const {active}=db.prepare("SELECT COUNT(*) AS active FROM pane_tasks WHERE profile=? AND parent=? AND state IN ('starting','opening','opened')").get(profile,parent);
-    if(active>=limits.max_concurrent) throw Object.assign(new Error('Limit panes.max_concurrent='+limits.max_concurrent+' reached: '+active+' delegated panes are already active'),{limit:true});
+    const {active}=db.prepare(`WITH RECURSIVE tree(session) AS (
+      SELECT ? UNION SELECT s.session FROM session_identities s JOIN tree ON json_extract(s.identity,'$.parent')=tree.session)
+      SELECT COUNT(*) AS active FROM pane_tasks WHERE profile=? AND state IN ('starting','opening','opened')
+      AND parent IN (SELECT session FROM tree)`).get(paneRoot(db,parent),profile);
+    if(active>=limits.max_concurrent) throw Object.assign(new Error('Limit panes.max_concurrent='+limits.max_concurrent+' reached: '+active+' delegated panes are already active in this session tree'),{limit:true});
     db.prepare("INSERT INTO pane_tasks(child,profile,parent,task,prompt,prompt_hash,context,state) VALUES(?,?,?,?,?,?,?,'opening')")
       .run(child,profile,parent,task,prompt,hash,context);
     db.exec('COMMIT');

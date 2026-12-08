@@ -42,7 +42,11 @@ fn serve(mut port: u16, explicit_port: bool) -> Result<(), String> {
     let path = home.join("config.toml");
     let text = std::fs::read_to_string(&path)
         .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-    let config = pool::config::parse(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut config = pool::config::parse(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+    config.keepalive.ping_seconds = std::env::var("ALMUX_KEEPALIVE_PING_SECONDS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .filter(|s: &f64| *s > 0.0);
     if !explicit_port {
         let configured = almux::setup::get(&almux::setup::load(&path)?, "port")?;
         port = configured.parse().map_err(|_| {
