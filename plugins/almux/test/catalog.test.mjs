@@ -231,3 +231,32 @@ test('the owner terminal lists and approves a proposal from an almux run session
   assert.equal(r.status,0,r.stderr);
   assert.equal(JSON.parse(r.stdout).revision,1);
 });
+
+test('launch deny rules match a quoted launcher path and the PowerShell call operator',()=>{
+  const rules=ownerDeny();
+  const B=String.fromCharCode(92);
+  const powershell=rules.filter(r=>r.startsWith('PowerShell(')).map(r=>'Bash'+r.slice('PowerShell'.length));
+  for(const command of ['"C:/Users/me/.cargo/bin/almux.exe" learn approve 3',"'/c/Program Files/almux/almux' learn approve 3",
+    'node "C:/src/almux/plugins/almux/mailbox.mjs" learn approve 3'])
+    assert.ok(deniedBy(rules,command),'not denied: '+command);
+  for(const command of ['& "C:'+B+'Users'+B+'me'+B+'.cargo'+B+'bin'+B+'almux.exe" learn approve 3',"& 'C:"+B+'Program Files'+B+'almux'+B+"almux.exe' learn approve 3"])
+    assert.ok(deniedBy(powershell,command),'not denied in PowerShell: '+command);
+});
+
+test('launch deny rules match an owner command run through cargo run in the almux repository',()=>{
+  const rules=ownerDeny();
+  for(const command of ['cargo run -p almux -- learn approve 3','cargo run -q -p almux -- learn approve 3','cargo run --bin almux -- learn approve 3',
+    'cargo run -p almux -- mailbox learn approve 3'])
+    assert.ok(deniedBy(rules,command),'not denied: '+command);
+  assert.equal(deniedBy(rules,'cargo test -p almux learn'),false);
+});
+
+test('the owner-path tests pass when the suite runs inside a launched almux session',()=>{
+  const dir=fileURLToPath(new URL('.',import.meta.url));
+  const env={...process.env,ALMUX_SESSION:'launched'};
+  delete env.NODE_TEST_CONTEXT;
+  const r=spawnSync(process.execPath,['--test','--test-reporter=tap','--test-name-pattern','the admin server|only the owner CLI can approve it|the owner terminal lists and approves',
+    join(dir,'adminmcp.test.mjs'),join(dir,'catalog.test.mjs')],{encoding:'utf8',env});
+  assert.equal(r.status,0,r.stdout.slice(-3000));
+  assert.ok(Number(/# pass (\d+)/.exec(r.stdout)?.[1])>=4,r.stdout.slice(-3000));
+});
