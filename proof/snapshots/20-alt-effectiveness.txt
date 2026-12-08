@@ -1,0 +1,35 @@
+ALT effectiveness: the real alt binary as the PostToolUse hook of an almux-launched session
+===========================================================================================
+
+Synthetic Claude session logs under the profile configDir/projects: 25 files, 5941 lines, 1574376 bytes, spread over 8.5 days (entries older than 7 days must not count). Each assistant message is logged twice, first with output_tokens 1 and then with the final count, as streaming does; the larger count must win. The live session ends with a request 2 minutes ago.
+profiles.json: work = { configDir, alt: { budget5h: 800000, budget7d: 40000000 } }; ALMUX_ALT = ALMUX_PROOF_ALT; XDG_CACHE_HOME points at a fresh folder so alt never touches the real cache.
+$ almux run work reviewer   (stand-in claude runs the PostToolUse hook from --settings with a Read result of 4000 characters)
+[exit 0]
+stand-in claude saw CLAUDE_CONFIG_DIR=<TMP>\alt-live-config ALT_BUDGET_5H=800000 ALT_BUDGET_7D=40000000
+hook command in --settings: "<HOME>/github/alt/target/release/alt.exe" hook claude
+real alt output: {"hookSpecificOutput":{"additionalContext":"[alt] ctx 104320 tok | cache warm | turn 61 | total in 4,840,584 (cached 4,349,136) out 78,618 | 190.1 min elapsed | this output ~1004 tok | 5h 570k (71%) | 7d 22.0M (55%) | limit ~03:53Z | reset 04:27Z","hookEventName":"PostToolUse"}}
+expected from the logs (computed by this script from the entries it wrote):
+  ctx 104320 tok | cache warm | turn 61 | total in 4,840,584 (cached 4,349,136) out 78,618 | this output ~1004 tok | 5h 570k (71%) | 7d 22.0M (55%) | limit ~03:53Z | reset 04:27Z
+MEASUREMENTS
+note size: 202 characters, about 51 tokens at 4 characters per token (no tokenizer was run)
+the same note goes after every tool call: 51 tokens per call is 0.6% of the median tokens one request of this session spends (8851, input + output + cache writes) and 0.06% of its median context (78936)
+if each of the 61 requests of the live session had one tool call, the notes add about 3111 tokens of input, 0.55% of the 570066 tokens the 5h window reports (each note is also re-read from cache on later requests; that is not counted here)
+hook latency, alt hook claude run directly, 1574376 bytes of logs: cold (fresh cache, full 7-day scan) median of 20 = 0.0900 s, min 0.0872 s, max 0.0962 s
+hook latency, warm (cache filled, within ALT_SCAN_SECS) median of 20 = 0.0263 s, min 0.0247 s, max 0.0340 s
+NOT PROVEN: whether a real model reads the note and changes what it does (spawns fewer panes, compacts earlier, stops before the limit). No paired run with the real Claude CLI was made here; a scripted reader would only show what the script was told to do. The numbers above show the note is accurate against the logs and what it costs, not that it helps.
+
+CHECKS
+[PASS] the hook in the almux launch is the real alt and it printed a note
+[PASS] the launch carries the profile budgets
+[PASS] ctx is exact: input + cache read + cache creation of the last usage entry (ctx 104320 tok)
+[PASS] the cache is reported warm (last request 2 minutes ago, 5 minute cache)
+[PASS] the session meter matches the transcript (turns, input, cached, output)
+[PASS] the output size is the string text of tool_response / 4 (this output ~1004 tok)
+[PASS] 5h total and percentage match the logs (5h 570k (71%))
+[PASS] 7d total and percentage match the logs, the 8-day-old entries excluded and streamed duplicates counted once (7d 22.0M (55%))
+[PASS] reset time matches the start of the 5h window + 5 h (reset 04:27Z)
+[PASS] the limit forecast matches the 5h rate (limit ~03:53Z)
+[PASS] every timed hook run exited 0
+[PASS] a warm hook call is faster than a cold one
+
+RESULT: PASS
