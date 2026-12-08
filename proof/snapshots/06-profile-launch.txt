@@ -65,7 +65,9 @@ stand-in claude received:
     "ALMUX_ROLE": "reviewer",
     "ALMUX_PARENT_SESSION": null,
     "ALMUX_FEATURE": null,
-    "ALMUX_MAILBOX_LIVE": "0"
+    "ALMUX_MAILBOX_LIVE": "0",
+    "ALMUX_LEAD_SESSION": "<uuid-1>",
+    "ALMUX_ATTEMPT": "1"
   },
   "customHeaders": [
     "x-almux-startup: <token>"
@@ -105,7 +107,9 @@ stand-in claude received:
     "ALMUX_ROLE": "builder",
     "ALMUX_PARENT_SESSION": null,
     "ALMUX_FEATURE": null,
-    "ALMUX_MAILBOX_LIVE": "0"
+    "ALMUX_MAILBOX_LIVE": "0",
+    "ALMUX_LEAD_SESSION": "<uuid-2>",
+    "ALMUX_ATTEMPT": "1"
   },
   "customHeaders": [
     "x-almux-startup: <token>"
@@ -146,7 +150,9 @@ stand-in claude received:
     "ALMUX_ROLE": "inspector",
     "ALMUX_PARENT_SESSION": null,
     "ALMUX_FEATURE": null,
-    "ALMUX_MAILBOX_LIVE": "0"
+    "ALMUX_MAILBOX_LIVE": "0",
+    "ALMUX_LEAD_SESSION": "<uuid-3>",
+    "ALMUX_ATTEMPT": "1"
   },
   "customHeaders": [
     "x-almux-startup: <token>"
@@ -185,7 +191,9 @@ stand-in claude received:
     "ALMUX_ROLE": "reviewer",
     "ALMUX_PARENT_SESSION": null,
     "ALMUX_FEATURE": null,
-    "ALMUX_MAILBOX_LIVE": "0"
+    "ALMUX_MAILBOX_LIVE": "0",
+    "ALMUX_LEAD_SESSION": "<uuid-1>",
+    "ALMUX_ATTEMPT": "1"
   },
   "customHeaders": [
     "x-almux-startup: <token>"
@@ -223,7 +231,9 @@ stand-in claude received:
     "ALMUX_ROLE": "reviewer",
     "ALMUX_PARENT_SESSION": null,
     "ALMUX_FEATURE": null,
-    "ALMUX_MAILBOX_LIVE": "0"
+    "ALMUX_MAILBOX_LIVE": "0",
+    "ALMUX_LEAD_SESSION": "<uuid-4>",
+    "ALMUX_ATTEMPT": "1"
   },
   "customHeaders": [
     "x-almux-startup: <token>"
