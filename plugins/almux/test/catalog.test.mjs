@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { roleCatalog, discard, needsReview, catalogRole } from '../catalog.mjs';
 import { openMailbox } from '../store.mjs';
+import { ownerDeny } from '../learn.mjs';
 
 const hook = `import {readFileSync} from 'node:fs';
 const event=JSON.parse(readFileSync(0,'utf8'));
@@ -173,4 +174,46 @@ test('free-form role labels keep the mailbox working and map to a catalog name',
     assert.equal(r.status,0,r.stderr);
     assert.ok(JSON.parse(r.stdout.trim().split('\n')[1]).result.content[0].text.includes('id'));
   } finally { rmSync(home,{recursive:true,force:true}); }
+});
+
+function deniedBy(rules,command) {
+  return rules.some(rule=>{
+    const m=/^Bash\((.*)\)$/s.exec(rule);
+    if(!m)return false;
+    const legacy=m[1].endsWith(':*');
+    const body=legacy?m[1].slice(0,-2):m[1];
+    let pattern=body.split('*').map(s=>[...s].map(c=>/[A-Za-z0-9 ]/.test(c)?c:String.fromCharCode(92)+'u'+c.charCodeAt(0).toString(16).padStart(4,'0')).join('')).join('.*');
+    if(legacy)pattern+='(?: .*)?';
+    else if(pattern.endsWith(' .*'))pattern=pattern.slice(0,-3)+'(?: .*)?';
+    return new RegExp('^'+pattern+'$','s').test(command);
+  });
+}
+test('launch deny rules match every way a session invokes an owner command, and only those',()=>{
+  const rules=ownerDeny();
+  const owner=['learn approve 3','learn rollback reviewer 0','adopt ./plugin','unadopt x','assign work reviewer x','role new helper','admin-mcp'];
+  const launchers=['almux','almux.exe','C:/Users/me/.cargo/bin/almux.exe','/c/Users/me/.cargo/bin/almux','almux mailbox','almux.exe mailbox',
+    'node C:/src/almux/plugins/almux/mailbox.mjs','node ./plugins/almux/mailbox.mjs'];
+  for(const launcher of launchers)for(const words of owner)
+    assert.ok(deniedBy(rules,launcher+' '+words),'not denied: '+launcher+' '+words);
+  for(const command of ['almux status','almux mailbox inbox','almux role list','almux.exe learn-notes','node ./plugins/almux/mailbox.mjs inbox'])
+    assert.equal(deniedBy(rules,command),false,'denied: '+command);
+});
+
+test('the owner terminal lists and approves a proposal from an almux run session without setting ALMUX_PROFILE',t=>{
+  const home=mkdtempSync(join(tmpdir(),'learn-profile-'));
+  t.after(()=>rmSync(home,{recursive:true,force:true}));
+  const script=fileURLToPath(new URL('../mailbox.mjs',import.meta.url));
+  const env={...process.env,ALMUX_HOME:home,CLAUDE_CONFIG_DIR:join(home,'claude-config')};
+  for(const key of ['ALMUX_PROFILE','ALMUX_ROLE','ALMUX_SESSION_ID'])delete env[key];
+  const run=words=>spawnSync(process.execPath,[script,'learn',...words],{encoding:'utf8',env});
+  const db=openMailbox(home);
+  const {proposal}=roleCatalog(db,{profile:'default',role:'reviewer',session:'s1'},()=>{}).catalog_revise({base:0,reason:'Checklist',evidence:'e',
+    changes:[{path:'skills/checklist/SKILL.md',content:'---\nname: checklist\ndescription: Review checklist\n---\nRun the suite.\n'}]});
+  db.close();
+  let r=run(['list']);
+  assert.equal(r.status,0,r.stderr);
+  assert.deepEqual(JSON.parse(r.stdout).map(p=>p.id),[proposal]);
+  r=run(['approve',String(proposal)]);
+  assert.equal(r.status,0,r.stderr);
+  assert.equal(JSON.parse(r.stdout).revision,1);
 });
