@@ -205,6 +205,14 @@ test('launch deny rules match every way a session invokes an owner command, and 
     assert.equal(deniedBy(rules,command),false,'denied: '+command);
 });
 
+test('launch deny rules leave ordinary commands that mention almux and an owner word alone',()=>{
+  const rules=ownerDeny();
+  for(const command of ['cargo test -p almux learn','git commit -m "feat(learn): add owner-only almux learn commands for role revisions"',
+    'node --test plugins/almux/test/catalog.test.mjs --test-name-pattern learn','gh pr create --title "almux: assign roles to panes"',
+    'almux mailbox post \'{"body":"Should I learn the suite first?"}\''])
+    assert.equal(deniedBy(rules,command),false,'denied: '+command);
+});
+
 test('the owner terminal lists and approves a proposal from an almux run session without setting ALMUX_PROFILE',t=>{
   const home=mkdtempSync(join(tmpdir(),'learn-profile-'));
   t.after(()=>rmSync(home,{recursive:true,force:true}));
