@@ -993,37 +993,84 @@ async function compaction() {
 }
 
 async function learning() {
-  const snap = new Snapshot('10', 'learning', 'Role learning: scoped lesson, validated revision proposal, owner approval gate');
+  const snap = new Snapshot('10', 'learning', 'Role learning: scoped lesson, proposal from a role session, owner learn commands, guards');
   const home = join(TMP, 'learning');
   const session = '33333333-3333-4333-8333-333333333333';
   const env = baseEnv(home, { ALMUX_PROFILE: 'proof', ALMUX_SESSION_ID: session });
+  const show = (label, r) => snap.cmd(label, (r.stdout + r.stderr).trim() + (r.exit ? '\n[exit ' + r.exit + ']' : ''));
   const cli = (role, tool, input, extra = {}) => {
     const r = almux({ ...env, ALMUX_ROLE: role, ...extra }, ['mailbox', tool, ...(input ? [JSON.stringify(input)] : [])]);
-    snap.cmd('[' + (role || 'owner') + '] almux mailbox ' + tool + (input ? " '" + JSON.stringify(input) + "'" : ''), (r.stdout + r.stderr).trim() + (r.exit ? '\n[exit ' + r.exit + ']' : ''));
+    show('[' + (role || 'owner') + '] almux mailbox ' + tool + (input ? " '" + JSON.stringify(input) + "'" : ''), r);
     return r;
+  };
+  const learn = (words, role = '') => {
+    const r = almux({ ...env, ALMUX_ROLE: role }, ['learn', ...words]);
+    show('[' + (role || 'owner') + '] almux learn ' + words.join(' '), r);
+    return r;
+  };
+  const workdir = join(TMP, 'learning-project');
+  mkdirSync(workdir, { recursive: true });
+  const roleSession = async (plan, extra = {}) => {
+    const r = await launch(['mailbox', 'run', '--role', 'reviewer'], { ...baseEnv(home, { ALMUX_PROFILE: 'proof' }), STANDIN_PLAN: plan, ...extra }, workdir);
+    const id = sessionOf(r.stderr);
+    snap.cmd('[owner terminal] STANDIN_PLAN=' + plan + ' almux mailbox run --role reviewer', '[exit ' + r.status + '] ' + r.stderr.trim());
+    const seen = standin(id);
+    snap.say('stand-in claude received argv --settings and plugins, and its tool calls:\n' + JSON.stringify({ settings: JSON.parse(flagValue(seen.argv, '--settings')), pluginNames: seen.pluginNames, actions: seen.actions }, null, 2));
+    return seen;
   };
   cli('reviewer', 'catalog_feedback', { lesson: 'Run the suite before approving.', evidence: 'Review of PR 7 missed a failing test.' });
   const reviewer = JSON.parse(cli('reviewer', 'catalog_inspect').stdout);
   const builder = JSON.parse(cli('builder', 'catalog_inspect').stdout);
   snap.check('the lesson is visible to the reviewer role', reviewer.lessons.some(l => l.lesson === 'Run the suite before approving.'));
   snap.check('the lesson is scoped: the builder role does not see it', builder.lessons.length === 0);
-  const proposal = cli('reviewer', 'catalog_revise', { base: 0, reason: 'Add a review checklist', evidence: 'lesson 1',
-    changes: [{ path: 'skills/checklist/SKILL.md', content: '---\nname: checklist\ndescription: Review checklist\n---\nRun the suite.\n' }] });
-  const proposed = JSON.parse(proposal.stdout || '{}');
-  snap.check('a revision is validated (stand-in claude plugin validate) and becomes a pending proposal', proposed.state === 'pending');
+  const skill = '---\nname: checklist\ndescription: Review checklist\n---\nRun the suite.\n';
+  const revise = { base: 0, reason: 'Add a review checklist', evidence: 'lesson 1', changes: [{ path: 'skills/checklist/SKILL.md', content: skill }] };
+  const proposing = await roleSession('learn', { STANDIN_REVISE: JSON.stringify(revise) });
+  const tools = proposing.actions[0].tools;
+  const proposed = JSON.parse(proposing.actions[1].catalog_revise.text);
+  snap.check('the role proposes through its catalog_revise MCP tool; the revision is validated and pending', proposed.state === 'pending');
+  snap.check('the role session has no approve, reject or learn tool', !tools.some(n => /approve|reject|learn/.test(n)) && tools.includes('catalog_revise'));
+  const deny = JSON.parse(flagValue(proposing.argv, '--settings')).permissions?.deny ?? [];
+  const owner = ['learn', 'adopt', 'unadopt', 'assign', 'role new', 'admin-mcp'];
+  snap.check('the launched role session is given deny rules for every owner command, through any almux path or mailbox.mjs',
+    owner.every(c => ['Bash', 'PowerShell'].every(t =>
+      ['*mailbox.mjs ', '*mailbox.mjs" ', "*mailbox.mjs' ", 'cargo run *almux* -- ', 'cargo run *almux* -- mailbox ']
+        .every(p => deny.includes(t + '(' + p + c + ':*)')) &&
+      ['almux', 'almux.exe', '*/almux', '*/almux.exe', '*\\almux', '*\\almux.exe', '*almux"', '*almux.exe"', "*almux'", "*almux.exe'"]
+        .every(l =>
+        deny.includes(t + '(' + l + ' ' + c + ':*)') && deny.includes(t + '(' + l + ' mailbox ' + c + ':*)')))));
+  snap.check('the launched session carries ALMUX_SESSION=launched', proposing.env?.ALMUX_SESSION === 'launched');
   const stale = cli('reviewer', 'catalog_revise', { base: 5, reason: 'x', evidence: 'y', changes: [{ path: 'a.md', content: 'a' }] });
   snap.check('a revision against a stale base is refused', stale.exit !== 0);
   const ownerInbox = JSON.parse(cli('', 'inbox', undefined, { ALMUX_ROLE: '' }).stdout);
-  snap.check('the owner inbox gets the approval question', ownerInbox.some(i => i.body.includes('catalog-approve')));
-  const fromRole = cli('reviewer', 'catalog-approve', { role: 'reviewer', proposal: proposed.proposal });
-  snap.check('a role session cannot approve its own proposal', fromRole.exit !== 0);
-  const noTty = cli('', 'catalog-approve', { role: 'reviewer', proposal: proposed.proposal }, { ALMUX_ROLE: '' });
-  snap.check('approval without an interactive terminal is refused', noTty.exit !== 0 && noTty.stderr.includes('interactive terminal'));
-  const history = JSON.parse(cli('reviewer', 'catalog_history').stdout);
-  snap.check('nothing is active until the owner approves', history.length === 0);
-  const rollback = cli('reviewer', 'catalog_rollback', { base: 0, target: 0, reason: 'undo' });
-  snap.check('rollback needs an earlier revision (none exists before an approval)', rollback.exit !== 0);
-  snap.say('NOT EXERCISED: approving a proposal and rolling it back, since approval asks for typed confirmation in an interactive terminal.');
+  snap.check('the owner inbox gets the approval question naming almux learn approve', ownerInbox.some(i => i.body.includes('almux learn approve ' + proposed.proposal)));
+  const id = String(proposed.proposal);
+  const refusals = [['list'], ['show', id], ['approve', id], ['reject', id], ['rollback', 'reviewer', '0']].map(w => learn(w, 'reviewer'));
+  snap.check('with ALMUX_ROLE set, every almux learn command is refused', refusals.every(r => r.exit !== 0 && r.stderr.includes('Only the owner')));
+  snap.check('nothing is active until the owner approves', JSON.parse(cli('reviewer', 'catalog_history').stdout).length === 0);
+  const listed = JSON.parse(learn(['list']).stdout);
+  snap.check('almux learn list shows the pending proposal', listed.length === 1 && listed[0].id === proposed.proposal && listed[0].role === 'reviewer');
+  const shown = JSON.parse(learn(['show', id]).stdout);
+  snap.check('almux learn show prints the proposed files', shown.files['skills/checklist/SKILL.md'] === skill);
+  const approved = JSON.parse(learn(['approve', id]).stdout || '{}');
+  snap.check('almux learn approve makes revision 1 active', approved.state === 'approved' && approved.revision === 1);
+  snap.check('approving the same proposal again is refused', learn(['approve', id]).exit !== 0);
+  const after = await roleSession('inspect');
+  const pinned = JSON.parse(after.actions[0].catalog_inspect.text);
+  snap.check('a new role session launch pins revision 1 and loads the role plugin with the new skill',
+    pinned.pinned === 1 && after.pluginNames.includes('role-reviewer') && JSON.parse(after.actions[1].checklist.text).content === skill);
+  const rolled = JSON.parse(learn(['rollback', 'reviewer', '0']).stdout || '{}');
+  snap.check('almux learn rollback restores revision 0 as a new revision 2', rolled.state === 'approved' && rolled.revision === 2);
+  const notEarlier = learn(['rollback', 'reviewer', '2']);
+  snap.check('a rollback to the active or a later revision is refused', notEarlier.exit !== 0 && notEarlier.stderr.includes('Choose an earlier revision'));
+  const marked = almux({ ...env, ALMUX_ROLE: '', ALMUX_SESSION: 'launched' }, ['learn', 'list']);
+  snap.check('a launched session without a role is refused too', marked.exit !== 0 && marked.stderr.includes('Only the owner'));
+  const back = await roleSession('inspect');
+  const backInspect = JSON.parse(back.actions[0].catalog_inspect.text);
+  snap.check('a new role session pins revision 2, where the skill is gone again',
+    backInspect.pinned === 2 && !backInspect.files.includes('skills/checklist/SKILL.md') && back.actions[1].checklist.isError);
+  snap.check('the rollback is recorded in history, preserving revision 1', JSON.parse(cli('reviewer', 'catalog_history').stdout).map(h => h.revision).join() === '2,1');
+  snap.say('NOT A SECURITY BOUNDARY: the refusal and the deny rules stop a role calling these commands through its tools; a model that deliberately works around permissions as the same account is not stopped.');
   return snap.write();
 }
 
@@ -1100,7 +1147,7 @@ async function main() {
   await record('13', 'mcp-admin', 'phase 5', adminProof);
   await record('14', 'memory-identity', 'phase 6', memoryIdentity);
   await record('12', 'role-cli', 'phase 5', roleCliProof);
-  await record('10', 'learning', 'phase 8 (partial)', learning);
+  await record('10', 'learning', 'phase 8', learning);
   await record('15', 'pane-limits', 'session launching', paneLimitsProof);
   await record('16', 'keepalive-stops', 'keepalive stop rules', keepaliveStops);
   await slow;

@@ -23,7 +23,7 @@ const record = {
   pluginNames,
   cwd: process.cwd(),
   env: Object.fromEntries(['CLAUDE_CONFIG_DIR', 'ANTHROPIC_BASE_URL', 'ALMUX_SESSION_ID', 'ALMUX_PROFILE', 'ALMUX_ROLE',
-    'ALMUX_PARENT_SESSION', 'ALT_BUDGET_5H', 'ALT_BUDGET_7D', 'ALMUX_FEATURE', 'ALMUX_MAILBOX_LIVE', 'ALMUX_LEAD_SESSION', 'ALMUX_ATTEMPT'].map(k => [k, env[k] ?? null])),
+    'ALMUX_PARENT_SESSION', 'ALT_BUDGET_5H', 'ALT_BUDGET_7D', 'ALMUX_FEATURE', 'ALMUX_MAILBOX_LIVE', 'ALMUX_LEAD_SESSION', 'ALMUX_ATTEMPT', 'ALMUX_SESSION'].map(k => [k, env[k] ?? null])),
   customHeaders: headers.map(h => h.replace(/^(x-almux-startup:\s*).*/i, '$1<token>')),
   actions: []
 };
@@ -82,6 +82,17 @@ if (env.STANDIN_PLAN === 'orchestrator') {
   db.close();
   record.actions.push({ note: 'worker_lifecycle.created moved back 60 s so the 30 s launch grace has passed' });
   record.actions.push({ workers_after_grace: await workers() });
+}
+
+if (env.STANDIN_PLAN === 'learn') {
+  mcp ??= await connect();
+  record.actions.push({ tools: (await mcp.request('tools/list', {})).result.tools.map(t => t.name) });
+  record.actions.push({ catalog_revise: await almux('catalog_revise', JSON.parse(env.STANDIN_REVISE)) });
+}
+
+if (env.STANDIN_PLAN === 'inspect') {
+  record.actions.push({ catalog_inspect: await almux('catalog_inspect', {}) });
+  record.actions.push({ checklist: await almux('catalog_inspect', { path: 'skills/checklist/SKILL.md' }) });
 }
 
 if (env.STANDIN_PLAN === 'identity') {

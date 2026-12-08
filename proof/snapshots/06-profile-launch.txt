@@ -49,7 +49,7 @@ stand-in claude received:
     "--mcp-config",
     "{\"mcpServers\":{\"almux-mailbox\":{\"command\":\"<node>\",\"args\":[\"<REPO>\\\\plugins\\\\almux\\\\mailbox.mjs\",\"mcp\"]}}}",
     "--settings",
-    "{\"env\":{\"PROFILE_DEFAULT\":\"1\"},\"model\":\"opus\"}",
+    "{\"env\":{\"PROFILE_DEFAULT\":\"1\"},\"model\":\"opus\",\"permissions\":{\"deny\":[\"Bash(almux learn:*)\",\"Bash(almux mailbox learn:*)\",\"Bash(almux adopt:*)\",\"Bash(almux mailbox adopt:*)\",\"Bash(almux unadopt:*)\",\"Bash(almux mailbox unadopt:*)\",\"Bash(almux assign:*)\",\"Bash(almux mailbox assign:*)\",\"Bash(almux role new:*)\",\"Bash(almux mailbox role new:*)\",\"Bash(almux admin-mcp:*)\",\"Bash(almux mailbox admin-mcp:*)\"]}}",
     "Review the diff"
   ],
   "pluginNames": [
@@ -93,7 +93,7 @@ stand-in claude received:
     "--mcp-config",
     "{\"mcpServers\":{\"almux-mailbox\":{\"command\":\"<node>\",\"args\":[\"<REPO>\\\\plugins\\\\almux\\\\mailbox.mjs\",\"mcp\"]}}}",
     "--settings",
-    "{\"env\":{\"PROFILE_DEFAULT\":\"1\"}}"
+    "{\"env\":{\"PROFILE_DEFAULT\":\"1\"},\"permissions\":{\"deny\":[\"Bash(almux learn:*)\",\"Bash(almux mailbox learn:*)\",\"Bash(almux adopt:*)\",\"Bash(almux mailbox adopt:*)\",\"Bash(almux unadopt:*)\",\"Bash(almux mailbox unadopt:*)\",\"Bash(almux assign:*)\",\"Bash(almux mailbox assign:*)\",\"Bash(almux role new:*)\",\"Bash(almux mailbox role new:*)\",\"Bash(almux admin-mcp:*)\",\"Bash(almux mailbox admin-mcp:*)\"]}}"
   ],
   "pluginNames": [
     "almux"
@@ -134,7 +134,7 @@ stand-in claude received:
     "--plugin-dir",
     "<SYSTEM-TEMP>\\almux-role-<random>",
     "--settings",
-    "{\"env\":{\"PROFILE_DEFAULT\":\"1\"},\"permissions\":{\"deny\":[\"Bash(git push:*)\",\"Bash(git merge:*)\"]}}"
+    "{\"env\":{\"PROFILE_DEFAULT\":\"1\"},\"permissions\":{\"deny\":[\"Bash(git push:*)\",\"Bash(git merge:*)\",\"Bash(almux learn:*)\",\"Bash(almux mailbox learn:*)\",\"Bash(almux adopt:*)\",\"Bash(almux mailbox adopt:*)\",\"Bash(almux unadopt:*)\",\"Bash(almux mailbox unadopt:*)\",\"Bash(almux assign:*)\",\"Bash(almux mailbox assign:*)\",\"Bash(almux role new:*)\",\"Bash(almux mailbox role new:*)\",\"Bash(almux admin-mcp:*)\",\"Bash(almux mailbox admin-mcp:*)\"]}}"
   ],
   "pluginNames": [
     "shared-plugin",
@@ -176,7 +176,7 @@ stand-in claude received:
     "--mcp-config",
     "{\"mcpServers\":{\"almux-mailbox\":{\"command\":\"<node>\",\"args\":[\"<REPO>\\\\plugins\\\\almux\\\\mailbox.mjs\",\"mcp\"]}}}",
     "--settings",
-    "{\"env\":{\"PROFILE_DEFAULT\":\"1\"},\"model\":\"opus\"}"
+    "{\"env\":{\"PROFILE_DEFAULT\":\"1\"},\"model\":\"opus\",\"permissions\":{\"deny\":[\"Bash(almux learn:*)\",\"Bash(almux mailbox learn:*)\",\"Bash(almux adopt:*)\",\"Bash(almux mailbox adopt:*)\",\"Bash(almux unadopt:*)\",\"Bash(almux mailbox unadopt:*)\",\"Bash(almux assign:*)\",\"Bash(almux mailbox assign:*)\",\"Bash(almux role new:*)\",\"Bash(almux mailbox role new:*)\",\"Bash(almux admin-mcp:*)\",\"Bash(almux mailbox admin-mcp:*)\"]}}"
   ],
   "pluginNames": [
     "shared-plugin",
@@ -216,7 +216,7 @@ stand-in claude received:
     "--mcp-config",
     "{\"mcpServers\":{\"almux-mailbox\":{\"command\":\"<node>\",\"args\":[\"<REPO>\\\\plugins\\\\almux\\\\mailbox.mjs\",\"mcp\"]}}}",
     "--settings",
-    "{\"env\":{\"PROFILE_DEFAULT\":\"1\"},\"model\":\"opus\"}"
+    "{\"env\":{\"PROFILE_DEFAULT\":\"1\"},\"model\":\"opus\",\"permissions\":{\"deny\":[\"Bash(almux learn:*)\",\"Bash(almux mailbox learn:*)\",\"Bash(almux adopt:*)\",\"Bash(almux mailbox adopt:*)\",\"Bash(almux unadopt:*)\",\"Bash(almux mailbox unadopt:*)\",\"Bash(almux assign:*)\",\"Bash(almux mailbox assign:*)\",\"Bash(almux role new:*)\",\"Bash(almux mailbox role new:*)\",\"Bash(almux admin-mcp:*)\",\"Bash(almux mailbox admin-mcp:*)\"]}}"
   ],
   "pluginNames": [
     "shared-plugin",
@@ -250,6 +250,7 @@ $ almux status
 │ a     │ healthy │ █░░░░░░░  10% │         - │ ░░░░░░░░   5% │         - │        1 │
 │ b     │ healthy │ -             │         - │ -             │         - │        0 │
 └───────┴─────────┴───────────────┴───────────┴───────────────┴───────────┴──────────┘
+panes (work): 0 active; max_concurrent 4, max_depth 2, stagger 60s
 
 ┌──────────┬─────────┬───────┬──────┬───────┬────────┬────────┬─────────┬───────────┬────────────────┐
 │ SESSION  │ DIR     │ LOGIN │ REQS │ INPUT │ OUTPUT │ CACHED │ CONTEXT │ LAST SEEN │ LATEST REQUEST │

@@ -6,6 +6,7 @@ import { workerStatus, initPanes, registerParent, dispatchPane, claimPane, paneL
 import { roleCatalog, roleName, catalogTools, discard, catalogRole } from './catalog.mjs';
 import { ensureService } from './service.mjs';
 import { configureStartup, pinStartup, prepareSettings } from './startup.mjs';
+import { ownerDeny } from './learn.mjs';
 import { randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { recordIdentity } from './identity.mjs';
@@ -84,7 +85,7 @@ function invoke(name,input={}) {
         (rule.type==='string' && (typeof value!=='string'||!value.trim()))) throw new Error('Invalid '+key);
   }
   if (catalogTools.some(([n])=>n===name)) return roleCatalog(db,ctx,undefined,({role,proposal,review,risky,reason})=>
-    box.post({body:'Approve role '+role+' catalog proposal '+proposal+' ('+reason+'), changing '+review.join(', ')+(risky.length?' (runs code or grants tools: '+risky.join(', ')+')':'')+'? Run: almux mailbox catalog-approve '+JSON.stringify({role,proposal})+' (add "reject":true to refuse).'}))[name](input);
+    box.post({body:'Approve role '+role+' catalog proposal '+proposal+' ('+reason+'), changing '+review.join(', ')+(risky.length?' (runs code or grants tools: '+risky.join(', ')+')':'')+'? Run: almux learn show '+proposal+', then almux learn approve '+proposal+' or almux learn reject '+proposal+'.'}))[name](input);
   if(name==='review_worker')return reviewWorker(db,ctx,input);
   if(name==='inspections')return inspections(db,ctx,input);
   if(name==='record_verdict')return recordVerdict(db,ctx,input,body=>box.post({body,kind:'update'}));
@@ -196,11 +197,12 @@ async function run(job) {
       const hooks=settings.hooks={...settings.hooks};
       hooks.PostToolUse=[...(hooks.PostToolUse||[]),{hooks:[{type:'command',command:alt}]}];
     }
+    settings.permissions={...settings.permissions,deny:[...new Set([...(settings.permissions?.deny||[]),...ownerDeny()])]};
     if(status)settings.statusLine={type:'command',command:'almux mailbox statusline',refreshInterval:5};
     if(Object.keys(settings).length)flags.push('--settings',JSON.stringify(settings));
     if(job) words.push('--',job.prompt);
     console.error('almux mailbox session '+session);
-    const launchEnv={...env,...altBudgets(),ALMUX_SESSION_ID:session,ALMUX_MAILBOX_LIVE:live?'1':'0',
+    const launchEnv={...env,...altBudgets(),ALMUX_SESSION:'launched',ALMUX_SESSION_ID:session,ALMUX_MAILBOX_LIVE:live?'1':'0',
       ALMUX_LEAD_SESSION:identity.lead,ALMUX_ATTEMPT:String(identity.attempt),...(identity.feature?{ALMUX_FEATURE:identity.feature}:{})};
     let exe=env.ALMUX_CLAUDE || 'claude';
     let argv=[...flags,...words];
@@ -311,7 +313,7 @@ try {
   } else if(command==='run' || managed)await run();
   else if(command==='mcp')await mcp();
   else if(command==='adopt'||command==='unadopt'||command==='verify'||command==='plugins'||command==='assign'){
-    if(env.ALMUX_ROLE)throw new Error('Only the owner can manage plugins, not a role session');
+    if(env.ALMUX_ROLE || env.ALMUX_SESSION)throw new Error('Only the owner can manage plugins, not a role session');
     const m=await import('./adopt.mjs');
     const out=command==='adopt'?m.adopt(home,args[0],args[1]):command==='unadopt'?m.unadopt(home,args[0]):command==='verify'?m.verify(home,args[0]):command==='plugins'?m.listAdopted(home):m.assign(home,args[0],args[1],args[2],args[3]==='--remove');
     console.log(typeof out==='string'?out:JSON.stringify(out,null,2));
@@ -321,21 +323,14 @@ try {
     await adminMcp(home,env);
   }
   else if(command==='role'){
-    if(env.ALMUX_ROLE)throw new Error('Only the owner can manage roles, not a role session');
+    if(env.ALMUX_ROLE || env.ALMUX_SESSION)throw new Error('Only the owner can manage roles, not a role session');
     const {roleCli}=await import('./rolecli.mjs');
     console.log(roleCli(home,args));
   }
-  else if(command==='catalog-approve'){
-    if(env.ALMUX_ROLE)throw new Error('Only the owner can approve catalog proposals, not a role session');
-    const input=JSON.parse(args[0]||'{}');
-    // Claude's Bash tool has no terminal, so a role cannot answer this prompt from a tool call.
-    if(!process.stdin.isTTY)throw new Error('Approve catalog proposals from an interactive terminal');
-    const rl=createInterface({input:process.stdin,output:process.stderr});
-    const word=input.reject?'reject':'approve';
-    const typed=await new Promise(done=>rl.question('Type "'+word+' '+input.proposal+'" to '+word+' proposal '+input.proposal+' for role '+input.role+': ',done));
-    rl.close();
-    if(typed.trim()!==word+' '+input.proposal)throw new Error('Not confirmed');
-    console.log(JSON.stringify(roleCatalog(db,{...ctx,role:input.role}).approve(input),null,2));
+  else if(command==='learn'){
+    if(env.ALMUX_ROLE || env.ALMUX_SESSION)throw new Error('Only the owner can approve or roll back role revisions, not a role session');
+    const {learnCli}=await import('./learn.mjs');
+    console.log(JSON.stringify(learnCli(db,ctx,args),null,2));
   }
   else if(command==='statusline')console.log('Inbox: '+box.count()+' blocked');
   else console.log(JSON.stringify(await invoke(command,args.length?JSON.parse(args[0]):{}),null,2));

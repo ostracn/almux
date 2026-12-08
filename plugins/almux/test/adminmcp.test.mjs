@@ -10,7 +10,7 @@ const script = join(dirname(fileURLToPath(import.meta.url)), '..', 'mailbox.mjs'
 
 function session(env) {
   const home = mkdtempSync(join(tmpdir(), 'almux-admin-'));
-  const child = spawn(process.execPath, [script, 'admin-mcp'], { env: { ...process.env, ALMUX_HOME: home, ALMUX_ROLE: '', ...env }, stdio: ['pipe', 'pipe', 'pipe'] });
+  const child = spawn(process.execPath, [script, 'admin-mcp'], { env: { ...process.env, ALMUX_HOME: home, ALMUX_ROLE: '', ALMUX_SESSION: '', ...env }, stdio: ['pipe', 'pipe', 'pipe'] });
   const waiting = new Map();
   let buf = '';
   child.stdout.on('data', d => { buf += d; let i; while ((i = buf.indexOf('\n')) >= 0) { const m = JSON.parse(buf.slice(0, i)); buf = buf.slice(i + 1); waiting.get(m.id)?.(m); } });
