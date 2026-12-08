@@ -5,7 +5,9 @@ const usage='usage: almux learn list | show <id> | approve <id> | reject <id> | 
 export const OWNER_COMMANDS=['learn','adopt','unadopt','assign','role new','admin-mcp'];
 
 export function ownerDeny() {
-  return ['Bash','PowerShell'].flatMap(tool=>OWNER_COMMANDS.flatMap(c=>[tool+'(*almux* '+c+':*)',tool+'(*mailbox.mjs '+c+':*)']));
+  const launchers=['almux','almux.exe','*/almux','*/almux.exe','*\\almux','*\\almux.exe'];
+  return ['Bash','PowerShell'].flatMap(tool=>OWNER_COMMANDS.flatMap(c=>[
+    ...launchers.flatMap(l=>[tool+'('+l+' '+c+':*)',tool+'('+l+' mailbox '+c+':*)']),tool+'(*mailbox.mjs '+c+':*)']));
 }
 
 export function learnCli(db,ctx,args) {
@@ -39,6 +41,7 @@ export function learnCli(db,ctx,args) {
     const target=number(second,0);
     const profiles=db.prepare('SELECT DISTINCT profile FROM role_revisions WHERE role=? ORDER BY profile').all(first).map(r=>r.profile);
     if(!chosen && profiles.length!==1)throw new Error('Name the profile with --profile; role '+first+' has revisions in: '+(profiles.join(', ')||'none'));
+    if(chosen && !profiles.includes(chosen))throw new Error('Unknown profile '+chosen+' for role '+first+'; it has revisions in: '+(profiles.join(', ')||'none'));
     const catalog=roleCatalog(db,{...ctx,profile:chosen||profiles[0],role:first});
     const base=catalog.catalog_inspect().active;
     const {proposal}=catalog.catalog_rollback({base,target,reason:'Owner rollback to revision '+target});

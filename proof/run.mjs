@@ -948,7 +948,9 @@ async function learning() {
   const deny = JSON.parse(flagValue(proposing.argv, '--settings')).permissions?.deny ?? [];
   const owner = ['learn', 'adopt', 'unadopt', 'assign', 'role new', 'admin-mcp'];
   snap.check('the launched role session is given deny rules for every owner command, through any almux path or mailbox.mjs',
-    owner.every(c => ['Bash', 'PowerShell'].every(t => deny.includes(t + '(*almux* ' + c + ':*)') && deny.includes(t + '(*mailbox.mjs ' + c + ':*)'))));
+    owner.every(c => ['Bash', 'PowerShell'].every(t => deny.includes(t + '(*mailbox.mjs ' + c + ':*)') &&
+      ['almux', 'almux.exe', '*/almux', '*/almux.exe', '*\\almux', '*\\almux.exe'].every(l =>
+        deny.includes(t + '(' + l + ' ' + c + ':*)') && deny.includes(t + '(' + l + ' mailbox ' + c + ':*)')))));
   snap.check('the launched session carries ALMUX_SESSION=launched', proposing.env?.ALMUX_SESSION === 'launched');
   const stale = cli('reviewer', 'catalog_revise', { base: 5, reason: 'x', evidence: 'y', changes: [{ path: 'a.md', content: 'a' }] });
   snap.check('a revision against a stale base is refused', stale.exit !== 0);
