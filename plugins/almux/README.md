@@ -14,6 +14,14 @@ Owner commands, refused inside a role session: `almux role list`, `almux role sh
 
 Install [ALT](https://github.com/ostracn/alt) with `cargo install --git https://github.com/ostracn/alt --locked`. When an `alt` binary is on PATH, `almux mailbox run` adds ALT's PostToolUse hook to the launch settings, so each tool result carries a note with context size, cache state, session meter and 5-hour and 7-day usage. The note is appended to the result and never rewrites earlier text, so it does not change the prompt prefix. Set `ALMUX_ALT=off` to leave it out, or `ALMUX_ALT=/path/to/alt` to use another binary. Without `alt` installed nothing changes.
 
+ALT shows percentages and a limit forecast only when it has a budget. Set one per profile in `profiles.json` (token counts), and almux puts `ALT_BUDGET_5H` and `ALT_BUDGET_7D` in the launch environment of Claude sessions for that profile:
+
+```json
+{ "work": { "alt": { "budget5h": 1000000, "budget7d": 7000000 } } }
+```
+
+A budget already set in your environment wins, and a value that is not a positive integer stops the launch. Only profiles launched by name or by `ALMUX_PROFILE` match; there is no `config.toml` setting. The proof (feature 17) shows the variables arrive and the note carries percentages, using a stand-in `alt`; it cannot show that Claude acts on the note.
+
 ## Start or resume a mailbox session
 
 ```powershell

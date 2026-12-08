@@ -105,12 +105,15 @@ Owner commands (refused when `ALMUX_ROLE` is set, and denied to every launched s
 
 ```sh
 almux role list | show <role> | new <role> [--description text] [--prompt text]
-almux adopt <plugin-dir> [name]     # quarantine, scan, pin; origin and digest in the provenance file
+almux adopt <plugin-dir | git-url | owner/repo>[#ref] [name]
+                                    # quarantine, scan, pin; origin, commit and digest in the provenance file
 almux plugins | verify <name> | unadopt <name>
 almux assign <profile> <role> <name> [--remove]
 almux admin-mcp                     # owner-only MCP server for the same actions; never added to a launch
 almux learn list | show <id> | approve <id> | reject <id> | rollback <role> <revision>
 ```
+
+A git source (`https://`, `ssh://`, `git@`, `file://` or GitHub `owner/repo`) is fetched shallowly with the `git` CLI into quarantine, at its default branch or at the `#ref` (branch, tag or commit), then scanned and pinned like a local directory. The provenance file records the URL, the ref and the resolved commit. A local directory of the same name wins over the `owner/repo` shorthand.
 
 Each session also carries an identity (role, lead, feature, attempt, project) that the proxy passes to the almnc worker and shows in `almux status --json`.
 

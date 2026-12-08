@@ -1,5 +1,6 @@
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
 import { join, resolve } from 'node:path';
 import { needsReview } from './catalog.mjs';
 
@@ -37,9 +38,50 @@ export function scan(files) {
   return [...new Set(notes)].sort();
 }
 
-// Copy a local plugin into quarantine, scan it, then pin it into the shared catalog with its provenance.
+const gitUrl = /^(https?:\/\/|ssh:\/\/|file:\/\/|git@)[^\s#]+$/i;
+const shorthand = /^[\w.-]+\/[\w.-]+$/;
+const gitRef = /^[\w][\w./@^~+-]*$/;
+
+function remoteSpec(source) {
+  const hash = source.indexOf('#');
+  const url = hash < 0 ? source : source.slice(0, hash);
+  const ref = hash < 0 ? '' : source.slice(hash + 1);
+  if (!gitUrl.test(url) && !shorthand.test(url)) return null;
+  if (hash >= 0 && !gitRef.test(ref)) throw new Error('Invalid git ref after #: ' + ref);
+  return { url: shorthand.test(url) ? 'https://github.com/' + url + '.git' : url, ref };
+}
+
+function git(cwd, args) {
+  const r = spawnSync('git', args, { cwd, encoding: 'utf8', env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } });
+  if (r.error) throw new Error('git is required to adopt a remote plugin: ' + r.error.message);
+  if (r.status !== 0) throw new Error('git ' + args[0] + ' failed: ' + (r.stderr || r.stdout).trim());
+  return r.stdout.trim();
+}
+
+// Shallow-fetch one commit of a remote repository into dir and return the commit it resolved to.
+function fetchRemote(dir, { url, ref }) {
+  git(dir, ['init', '--quiet']);
+  git(dir, ['fetch', '--quiet', '--depth', '1', '--no-tags', url, ref || 'HEAD']);
+  git(dir, ['checkout', '--quiet', '--detach', 'FETCH_HEAD']);
+  return git(dir, ['rev-parse', 'HEAD']);
+}
+
+// Adopt a local plugin directory, or a git source (https, ssh, file URL or owner/repo) with an optional #ref.
 export function adopt(home, source, name) {
-  const src = resolve(source);
+  const remote = existsSync(resolve(source)) ? null : remoteSpec(source);
+  if (!remote) return adoptDir(home, resolve(source), name, {});
+  mkdirSync(join(home, 'quarantine'), { recursive: true });
+  const tmp = mkdtempSync(join(home, 'quarantine', '.fetch-'));
+  try {
+    const commit = fetchRemote(tmp, remote);
+    return adoptDir(home, tmp, name, { origin: remote.url, ...(remote.ref ? { ref: remote.ref } : {}), commit });
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
+// Copy a plugin into quarantine, scan it, then pin it into the shared catalog with its provenance.
+function adoptDir(home, src, name, provenance) {
   if (!existsSync(join(src, manifest))) throw new Error('Not a Claude plugin: ' + join(src, manifest) + ' is missing');
   const meta = JSON.parse(readFileSync(join(src, manifest), 'utf8'));
   const id = name || meta.name;
@@ -51,7 +93,7 @@ export function adopt(home, source, name) {
   mkdirSync(join(home, 'quarantine'), { recursive: true });
   cpSync(src, quarantine, { recursive: true, filter: s => !skip.has(s.split(/[\\/]/).pop()) });
   const files = readTree(quarantine);
-  const record = { name: id, origin: src, pinned: pinOf(files), files: Object.keys(files).length, findings: scan(files), adoptedAt: new Date().toISOString() };
+  const record = { name: id, origin: src, ...provenance, pinned: pinOf(files), files: Object.keys(files).length, findings: scan(files), adoptedAt: new Date().toISOString() };
   mkdirSync(join(home, 'catalog'), { recursive: true });
   renameSync(quarantine, dest);
   writeFileSync(join(home, 'catalog', id + '.provenance.json'), JSON.stringify(record, null, 2) + '\n');

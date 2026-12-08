@@ -2,7 +2,8 @@ import json
 import os
 import sys
 
-log = open(os.environ["FAKE_ALMNC_LOG"], "a", encoding="utf-8")
+# One file per worker process: concurrent appends to a shared file can lose lines on Windows.
+log = open(os.environ["FAKE_ALMNC_LOG"] + "." + str(os.getpid()), "a", encoding="utf-8")
 for line in sys.stdin:
     msg = json.loads(line)
     log.write(json.dumps(msg) + "\n")

@@ -208,7 +208,14 @@ fn fake_log() -> &'static Path {
 }
 
 fn calls(session: &str) -> Vec<Value> {
-    let text = std::fs::read_to_string(fake_log()).unwrap_or_default();
+    let log = fake_log();
+    let prefix = format!("{}.", log.file_name().unwrap().to_string_lossy());
+    let mut text = String::new();
+    for entry in std::fs::read_dir(log.parent().unwrap()).unwrap().flatten() {
+        if entry.file_name().to_string_lossy().starts_with(&prefix) {
+            text.push_str(&std::fs::read_to_string(entry.path()).unwrap_or_default());
+        }
+    }
     let all: Vec<Value> = text
         .lines()
         .filter_map(|l| serde_json::from_str(l).ok())
