@@ -189,7 +189,7 @@ async function run(job) {
     if(Object.keys(settings).length)flags.push('--settings',JSON.stringify(settings));
     if(job) words.push('--',job.prompt);
     console.error('almux mailbox session '+session);
-    const launchEnv={...env,ALMUX_SESSION_ID:session,ALMUX_MAILBOX_LIVE:live?'1':'0',
+    const launchEnv={...env,ALMUX_SESSION:'launched',ALMUX_SESSION_ID:session,ALMUX_MAILBOX_LIVE:live?'1':'0',
       ALMUX_LEAD_SESSION:identity.lead,ALMUX_ATTEMPT:String(identity.attempt),...(identity.feature?{ALMUX_FEATURE:identity.feature}:{})};
     let exe=env.ALMUX_CLAUDE || 'claude';
     let argv=[...flags,...words];
@@ -300,7 +300,7 @@ try {
   } else if(command==='run' || managed)await run();
   else if(command==='mcp')await mcp();
   else if(command==='adopt'||command==='unadopt'||command==='verify'||command==='plugins'||command==='assign'){
-    if(env.ALMUX_ROLE)throw new Error('Only the owner can manage plugins, not a role session');
+    if(env.ALMUX_ROLE || env.ALMUX_SESSION)throw new Error('Only the owner can manage plugins, not a role session');
     const m=await import('./adopt.mjs');
     const out=command==='adopt'?m.adopt(home,args[0],args[1]):command==='unadopt'?m.unadopt(home,args[0]):command==='verify'?m.verify(home,args[0]):command==='plugins'?m.listAdopted(home):m.assign(home,args[0],args[1],args[2],args[3]==='--remove');
     console.log(typeof out==='string'?out:JSON.stringify(out,null,2));
@@ -310,12 +310,12 @@ try {
     await adminMcp(home,env);
   }
   else if(command==='role'){
-    if(env.ALMUX_ROLE)throw new Error('Only the owner can manage roles, not a role session');
+    if(env.ALMUX_ROLE || env.ALMUX_SESSION)throw new Error('Only the owner can manage roles, not a role session');
     const {roleCli}=await import('./rolecli.mjs');
     console.log(roleCli(home,args));
   }
   else if(command==='learn'){
-    if(env.ALMUX_ROLE)throw new Error('Only the owner can approve or roll back role revisions, not a role session');
+    if(env.ALMUX_ROLE || env.ALMUX_SESSION)throw new Error('Only the owner can approve or roll back role revisions, not a role session');
     const {learnCli}=await import('./learn.mjs');
     console.log(JSON.stringify(learnCli(db,ctx,args),null,2));
   }

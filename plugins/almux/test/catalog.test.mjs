@@ -126,8 +126,10 @@ test('a role proposal reaches the owner inbox and only the owner CLI can approve
   const input=JSON.stringify({role:'reviewer',proposal:proposal.proposal});
   const id=String(proposal.proposal);
   for(const words of [['list'],['show',id],['approve',id],['reject',id],['rollback','reviewer','0']]) {
-    const r=run(['learn',...words],{ALMUX_ROLE:'reviewer'});
-    assert.equal(r.status,1); assert.match(r.stderr,/Only the owner/);
+    for(const env of [{ALMUX_ROLE:'reviewer'},{ALMUX_SESSION:'launched'}]) {
+      const r=run(['learn',...words],env);
+      assert.equal(r.status,1); assert.match(r.stderr,/Only the owner/);
+    }
   }
   let r=run(['learn','list']);
   assert.equal(r.status,0,r.stderr); assert.deepEqual(JSON.parse(r.stdout).map(p=>p.id),[proposal.proposal]);
@@ -138,6 +140,10 @@ test('a role proposal reaches the owner inbox and only the owner CLI can approve
   assert.equal(run(['learn','approve',id]).status,1);
   r=run(['learn','rollback','reviewer','0']);
   assert.equal(r.status,0,r.stderr); assert.equal(JSON.parse(r.stdout).revision,2);
+  for(const target of ['2','3']) {
+    r=run(['learn','rollback','reviewer',target]);
+    assert.equal(r.status,1); assert.match(r.stderr,/Choose an earlier revision/);
+  }
   const owner=openMailbox(home);
   try{assert.equal(roleCatalog(owner,{profile:'work',role:'reviewer'}).catalog_inspect({revision:2}).files.includes('hooks/hooks.json'),false);}finally{owner.close();}
   // Through the MCP tool path the proposal is posted to the owner's inbox.

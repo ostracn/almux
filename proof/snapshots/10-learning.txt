@@ -57,18 +57,30 @@ stand-in claude received argv --settings and plugins, and its tool calls:
   "settings": {
     "permissions": {
       "deny": [
-        "Bash(almux learn:*)",
-        "Bash(almux mailbox learn:*)",
-        "Bash(almux adopt:*)",
-        "Bash(almux mailbox adopt:*)",
-        "Bash(almux unadopt:*)",
-        "Bash(almux mailbox unadopt:*)",
-        "Bash(almux assign:*)",
-        "Bash(almux mailbox assign:*)",
-        "Bash(almux role new:*)",
-        "Bash(almux mailbox role new:*)",
-        "Bash(almux admin-mcp:*)",
-        "Bash(almux mailbox admin-mcp:*)"
+        "Bash(*almux* learn:*)",
+        "Bash(*mailbox.mjs learn:*)",
+        "Bash(*almux* adopt:*)",
+        "Bash(*mailbox.mjs adopt:*)",
+        "Bash(*almux* unadopt:*)",
+        "Bash(*mailbox.mjs unadopt:*)",
+        "Bash(*almux* assign:*)",
+        "Bash(*mailbox.mjs assign:*)",
+        "Bash(*almux* role new:*)",
+        "Bash(*mailbox.mjs role new:*)",
+        "Bash(*almux* admin-mcp:*)",
+        "Bash(*mailbox.mjs admin-mcp:*)",
+        "PowerShell(*almux* learn:*)",
+        "PowerShell(*mailbox.mjs learn:*)",
+        "PowerShell(*almux* adopt:*)",
+        "PowerShell(*mailbox.mjs adopt:*)",
+        "PowerShell(*almux* unadopt:*)",
+        "PowerShell(*mailbox.mjs unadopt:*)",
+        "PowerShell(*almux* assign:*)",
+        "PowerShell(*mailbox.mjs assign:*)",
+        "PowerShell(*almux* role new:*)",
+        "PowerShell(*mailbox.mjs role new:*)",
+        "PowerShell(*almux* admin-mcp:*)",
+        "PowerShell(*mailbox.mjs admin-mcp:*)"
       ]
     }
   },
@@ -153,6 +165,7 @@ $ [owner] almux learn list
 [
   {
     "id": 1,
+    "profile": "proof",
     "role": "reviewer",
     "base": 0,
     "reason": "Add a review checklist",
@@ -200,18 +213,30 @@ stand-in claude received argv --settings and plugins, and its tool calls:
   "settings": {
     "permissions": {
       "deny": [
-        "Bash(almux learn:*)",
-        "Bash(almux mailbox learn:*)",
-        "Bash(almux adopt:*)",
-        "Bash(almux mailbox adopt:*)",
-        "Bash(almux unadopt:*)",
-        "Bash(almux mailbox unadopt:*)",
-        "Bash(almux assign:*)",
-        "Bash(almux mailbox assign:*)",
-        "Bash(almux role new:*)",
-        "Bash(almux mailbox role new:*)",
-        "Bash(almux admin-mcp:*)",
-        "Bash(almux mailbox admin-mcp:*)"
+        "Bash(*almux* learn:*)",
+        "Bash(*mailbox.mjs learn:*)",
+        "Bash(*almux* adopt:*)",
+        "Bash(*mailbox.mjs adopt:*)",
+        "Bash(*almux* unadopt:*)",
+        "Bash(*mailbox.mjs unadopt:*)",
+        "Bash(*almux* assign:*)",
+        "Bash(*mailbox.mjs assign:*)",
+        "Bash(*almux* role new:*)",
+        "Bash(*mailbox.mjs role new:*)",
+        "Bash(*almux* admin-mcp:*)",
+        "Bash(*mailbox.mjs admin-mcp:*)",
+        "PowerShell(*almux* learn:*)",
+        "PowerShell(*mailbox.mjs learn:*)",
+        "PowerShell(*almux* adopt:*)",
+        "PowerShell(*mailbox.mjs adopt:*)",
+        "PowerShell(*almux* unadopt:*)",
+        "PowerShell(*mailbox.mjs unadopt:*)",
+        "PowerShell(*almux* assign:*)",
+        "PowerShell(*mailbox.mjs assign:*)",
+        "PowerShell(*almux* role new:*)",
+        "PowerShell(*mailbox.mjs role new:*)",
+        "PowerShell(*almux* admin-mcp:*)",
+        "PowerShell(*mailbox.mjs admin-mcp:*)"
       ]
     }
   },
@@ -241,6 +266,10 @@ $ [owner] almux learn rollback reviewer 0
   "proposal": 2,
   "state": "approved"
 }
+$ [owner] almux learn rollback reviewer 2
+almux mailbox: Choose an earlier revision
+mailbox exited with exit code: 1
+[exit 1]
 $ [owner terminal] STANDIN_PLAN=inspect almux mailbox run --role reviewer
 [exit 0] almux mailbox session <uuid-4>
 stand-in claude received argv --settings and plugins, and its tool calls:
@@ -248,18 +277,30 @@ stand-in claude received argv --settings and plugins, and its tool calls:
   "settings": {
     "permissions": {
       "deny": [
-        "Bash(almux learn:*)",
-        "Bash(almux mailbox learn:*)",
-        "Bash(almux adopt:*)",
-        "Bash(almux mailbox adopt:*)",
-        "Bash(almux unadopt:*)",
-        "Bash(almux mailbox unadopt:*)",
-        "Bash(almux assign:*)",
-        "Bash(almux mailbox assign:*)",
-        "Bash(almux role new:*)",
-        "Bash(almux mailbox role new:*)",
-        "Bash(almux admin-mcp:*)",
-        "Bash(almux mailbox admin-mcp:*)"
+        "Bash(*almux* learn:*)",
+        "Bash(*mailbox.mjs learn:*)",
+        "Bash(*almux* adopt:*)",
+        "Bash(*mailbox.mjs adopt:*)",
+        "Bash(*almux* unadopt:*)",
+        "Bash(*mailbox.mjs unadopt:*)",
+        "Bash(*almux* assign:*)",
+        "Bash(*mailbox.mjs assign:*)",
+        "Bash(*almux* role new:*)",
+        "Bash(*mailbox.mjs role new:*)",
+        "Bash(*almux* admin-mcp:*)",
+        "Bash(*mailbox.mjs admin-mcp:*)",
+        "PowerShell(*almux* learn:*)",
+        "PowerShell(*mailbox.mjs learn:*)",
+        "PowerShell(*almux* adopt:*)",
+        "PowerShell(*mailbox.mjs adopt:*)",
+        "PowerShell(*almux* unadopt:*)",
+        "PowerShell(*mailbox.mjs unadopt:*)",
+        "PowerShell(*almux* assign:*)",
+        "PowerShell(*mailbox.mjs assign:*)",
+        "PowerShell(*almux* role new:*)",
+        "PowerShell(*mailbox.mjs role new:*)",
+        "PowerShell(*almux* admin-mcp:*)",
+        "PowerShell(*mailbox.mjs admin-mcp:*)"
       ]
     }
   },
@@ -306,7 +347,8 @@ CHECKS
 [PASS] the lesson is scoped: the builder role does not see it
 [PASS] the role proposes through its catalog_revise MCP tool; the revision is validated and pending
 [PASS] the role session has no approve, reject or learn tool
-[PASS] the launched role session is given deny rules for every owner command, also through almux mailbox
+[PASS] the launched role session is given deny rules for every owner command, through any almux path or mailbox.mjs
+[PASS] the launched session carries ALMUX_SESSION=launched
 [PASS] a revision against a stale base is refused
 [PASS] the owner inbox gets the approval question naming almux learn approve
 [PASS] with ALMUX_ROLE set, every almux learn command is refused
@@ -317,6 +359,8 @@ CHECKS
 [PASS] approving the same proposal again is refused
 [PASS] a new role session launch pins revision 1 and loads the role plugin with the new skill
 [PASS] almux learn rollback restores revision 0 as a new revision 2
+[PASS] a rollback to the active or a later revision is refused
+[PASS] a launched session without a role is refused too
 [PASS] a new role session pins revision 2, where the skill is gone again
 [PASS] the rollback is recorded in history, preserving revision 1
 

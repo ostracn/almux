@@ -23,7 +23,7 @@ const record = {
   pluginNames,
   cwd: process.cwd(),
   env: Object.fromEntries(['CLAUDE_CONFIG_DIR', 'ANTHROPIC_BASE_URL', 'ALMUX_SESSION_ID', 'ALMUX_PROFILE', 'ALMUX_ROLE',
-    'ALMUX_PARENT_SESSION', 'ALMUX_FEATURE', 'ALMUX_MAILBOX_LIVE', 'ALMUX_LEAD_SESSION', 'ALMUX_ATTEMPT'].map(k => [k, env[k] ?? null])),
+    'ALMUX_PARENT_SESSION', 'ALMUX_FEATURE', 'ALMUX_MAILBOX_LIVE', 'ALMUX_LEAD_SESSION', 'ALMUX_ATTEMPT', 'ALMUX_SESSION'].map(k => [k, env[k] ?? null])),
   customHeaders: headers.map(h => h.replace(/^(x-almux-startup:\s*).*/i, '$1<token>')),
   actions: []
 };

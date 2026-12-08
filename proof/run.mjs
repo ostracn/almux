@@ -947,8 +947,9 @@ async function learning() {
   snap.check('the role session has no approve, reject or learn tool', !tools.some(n => /approve|reject|learn/.test(n)) && tools.includes('catalog_revise'));
   const deny = JSON.parse(flagValue(proposing.argv, '--settings')).permissions?.deny ?? [];
   const owner = ['learn', 'adopt', 'unadopt', 'assign', 'role new', 'admin-mcp'];
-  snap.check('the launched role session is given deny rules for every owner command, also through almux mailbox',
-    owner.every(c => deny.includes('Bash(almux ' + c + ':*)') && deny.includes('Bash(almux mailbox ' + c + ':*)')));
+  snap.check('the launched role session is given deny rules for every owner command, through any almux path or mailbox.mjs',
+    owner.every(c => ['Bash', 'PowerShell'].every(t => deny.includes(t + '(*almux* ' + c + ':*)') && deny.includes(t + '(*mailbox.mjs ' + c + ':*)'))));
+  snap.check('the launched session carries ALMUX_SESSION=launched', proposing.env?.ALMUX_SESSION === 'launched');
   const stale = cli('reviewer', 'catalog_revise', { base: 5, reason: 'x', evidence: 'y', changes: [{ path: 'a.md', content: 'a' }] });
   snap.check('a revision against a stale base is refused', stale.exit !== 0);
   const ownerInbox = JSON.parse(cli('', 'inbox', undefined, { ALMUX_ROLE: '' }).stdout);
@@ -970,6 +971,10 @@ async function learning() {
     pinned.pinned === 1 && after.pluginNames.includes('role-reviewer') && JSON.parse(after.actions[1].checklist.text).content === skill);
   const rolled = JSON.parse(learn(['rollback', 'reviewer', '0']).stdout || '{}');
   snap.check('almux learn rollback restores revision 0 as a new revision 2', rolled.state === 'approved' && rolled.revision === 2);
+  const notEarlier = learn(['rollback', 'reviewer', '2']);
+  snap.check('a rollback to the active or a later revision is refused', notEarlier.exit !== 0 && notEarlier.stderr.includes('Choose an earlier revision'));
+  const marked = almux({ ...env, ALMUX_ROLE: '', ALMUX_SESSION: 'launched' }, ['learn', 'list']);
+  snap.check('a launched session without a role is refused too', marked.exit !== 0 && marked.stderr.includes('Only the owner'));
   const back = await roleSession('inspect');
   const backInspect = JSON.parse(back.actions[0].catalog_inspect.text);
   snap.check('a new role session pins revision 2, where the skill is gone again',
