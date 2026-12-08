@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { DatabaseSync } from 'node:sqlite';
 
@@ -23,7 +23,7 @@ const record = {
   pluginNames,
   cwd: process.cwd(),
   env: Object.fromEntries(['CLAUDE_CONFIG_DIR', 'ANTHROPIC_BASE_URL', 'ALMUX_SESSION_ID', 'ALMUX_PROFILE', 'ALMUX_ROLE',
-    'ALMUX_PARENT_SESSION', 'ALMUX_FEATURE', 'ALMUX_MAILBOX_LIVE', 'ALMUX_LEAD_SESSION', 'ALMUX_ATTEMPT', 'ALMUX_SESSION'].map(k => [k, env[k] ?? null])),
+    'ALMUX_PARENT_SESSION', 'ALT_BUDGET_5H', 'ALT_BUDGET_7D', 'ALMUX_FEATURE', 'ALMUX_MAILBOX_LIVE', 'ALMUX_LEAD_SESSION', 'ALMUX_ATTEMPT', 'ALMUX_SESSION'].map(k => [k, env[k] ?? null])),
   customHeaders: headers.map(h => h.replace(/^(x-almux-startup:\s*).*/i, '$1<token>')),
   actions: []
 };
@@ -61,6 +61,12 @@ async function request() {
   const res = await fetch(env.ANTHROPIC_BASE_URL + '/v1/messages', { method: 'POST', headers: sent, body: JSON.stringify(body) });
   record.actions.push({ request: 'POST /v1/messages via ANTHROPIC_BASE_URL', status: res.status });
   await res.text();
+}
+if (env.STANDIN_ALT_HOOK === '1') {
+  const settings = JSON.parse(args[args.indexOf('--settings') + 1] || '{}');
+  const command = (settings.hooks?.PostToolUse ?? []).flatMap(h => h.hooks).map(h => h.command).find(c => / hook claude$/.test(c));
+  const ran = command && spawnSync(command, { shell: true, env, input: '{}', encoding: 'utf8' });
+  record.actions.push({ alt_hook: command ? { command, output: ran.stdout.trim() } : 'no ALT hook in --settings' });
 }
 if (env.STANDIN_REQUEST === '1') await request();
 

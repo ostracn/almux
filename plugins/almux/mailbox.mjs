@@ -119,6 +119,19 @@ function altHook(env){
   return JSON.stringify(exe)+' hook claude';
 }
 
+function altBudgets(){
+  let profiles={};
+  try{profiles=JSON.parse(readFileSync(join(home,'profiles.json'),'utf8'));}catch(err){if(err.code!=='ENOENT')throw err;}
+  const alt=Object.hasOwn(profiles,profile)?profiles[profile]?.alt:undefined;
+  const budgets={};
+  for(const [key,name] of [['budget5h','ALT_BUDGET_5H'],['budget7d','ALT_BUDGET_7D']]){
+    if(alt?.[key]===undefined || env[name])continue;
+    if(!Number.isSafeInteger(alt[key]) || alt[key]<1)throw new Error('Invalid alt.'+key+' in profiles.json: expected a token count');
+    budgets[name]=String(alt[key]);
+  }
+  return budgets;
+}
+
 async function run(job) {
   let session=randomUUID(), resume=false,live=false,status=false;
   const words=job?[]:[...args];
@@ -189,7 +202,7 @@ async function run(job) {
     if(Object.keys(settings).length)flags.push('--settings',JSON.stringify(settings));
     if(job) words.push('--',job.prompt);
     console.error('almux mailbox session '+session);
-    const launchEnv={...env,ALMUX_SESSION:'launched',ALMUX_SESSION_ID:session,ALMUX_MAILBOX_LIVE:live?'1':'0',
+    const launchEnv={...env,...altBudgets(),ALMUX_SESSION:'launched',ALMUX_SESSION_ID:session,ALMUX_MAILBOX_LIVE:live?'1':'0',
       ALMUX_LEAD_SESSION:identity.lead,ALMUX_ATTEMPT:String(identity.attempt),...(identity.feature?{ALMUX_FEATURE:identity.feature}:{})};
     let exe=env.ALMUX_CLAUDE || 'claude';
     let argv=[...flags,...words];
