@@ -5,22 +5,20 @@ $ echo {"call":"hello"} | almnc worker
 {"id":1,"ok":true,"name":"almnc","version":"0.3.1","protocol":2,"capabilities":["rewrite","observe","startup_only","hints"]}
 almux serve runs with [compaction] enabled = true, ALMUX_ALMNC = the real almnc, ALMNC_HOME = a fresh folder and ALMNC_UPSTREAM = a sink that records anything almnc sends on its own.
 Each request is a Claude Code style conversation: a Read tool, N rounds of tool_use + a 12000 character tool_result, system prompt with cache_control (5 minute cache).
-$ POST expiry-1: 6 rounds session=live-cold
-HTTP 200  client sent 52397 bytes; upstream received 27521 bytes (login a -> 200, stubbed #1,#2,#3)
 $ POST r1: 6 rounds session=live-1
 HTTP 200  client sent 52397 bytes; upstream received 27521 bytes (login a -> 200, stubbed #1,#2,#3)
 $ POST r2: 8 rounds (warm) session=live-1
 HTTP 200  client sent 69753 bytes; upstream received 45093 bytes (login a -> 200, stubbed #1,#2,#3)
 $ POST r3: 8 rounds + LIMIT_A (a answers 429, retried on b) session=live-1
-HTTP 200  client sent 69786 bytes; upstream received 45126 bytes (login a -> 429, stubbed #1,#2,#3) then 28542 bytes (login b -> 200, stubbed #1,#2,#3,#4,#5)
+HTTP 200  client sent 69786 bytes; upstream received 45125 bytes (login a -> 429, stubbed #1,#2,#3) then 28541 bytes (login b -> 200, stubbed #1,#2,#3,#4,#5)
 $ POST r4: 9 rounds + BIG_CONTEXT (upstream reports 200000 cached tokens) session=live-1
-HTTP 200  client sent 78468 bytes; upstream received 37439 bytes (login b -> 200, stubbed #1,#2,#3,#4,#5)
+HTTP 200  client sent 78468 bytes; upstream received 37438 bytes (login b -> 200, stubbed #1,#2,#3,#4,#5)
 $ POST r5: 10 rounds session=live-1
 HTTP 400  client sent 87355 bytes; upstream received nothing
-{"type": "error", "error": {"type": "invalid_request_error", "message": "prompt is too long: 200080 tokens > 120140 maximum"}}
+{"type": "error", "error": {"type": "invalid_request_error", "message": "prompt is too long: 200070 tokens > 120130 maximum"}}
 $ POST r6: Claude Code compacts (summary request) session=live-1
-HTTP 200  client sent 87450 bytes; upstream received 46559 bytes (login b -> 200, stubbed #1,#2,#3,#4,#5)
-r6 last user content upstream: t":"[almux previous call] {\"tokens\":{\"input\":60,\"output\":5,\"cache_read\":200000,\"cache_write\":20},\"elapsed_ms\":<n>,\"complete\":true,\"retry\":false,\"keepalive\":false,\"cost_usd\":null}"}]
+HTTP 200  client sent 87450 bytes; upstream received 46558 bytes (login b -> 200, stubbed #1,#2,#3,#4,#5)
+r6 last user content upstream: xt":"[almux previous call] {\"tokens\":{\"input\":50,\"output\":5,\"cache_read\":200000,\"cache_write\":20},\"elapsed_ms\":<n>,\"complete\":true,\"retry\":false,\"keepalive\":false,\"cost_usd\":null}"}]
 $ almux status --json (compaction, session live-1)
 {
   "enabled": true,
@@ -28,42 +26,42 @@ $ almux status --json (compaction, session live-1)
   "recent": [
     {
       "attempt": 1,
-      "context_tokens": 200080,
+      "context_tokens": 200070,
       "cold": false,
       "recompact": false,
       "outcome": "rewritten"
     },
     {
       "attempt": 1,
-      "context_tokens": 200080,
+      "context_tokens": 200070,
       "cold": false,
       "recompact": false,
       "outcome": "refused"
     },
     {
       "attempt": 1,
-      "context_tokens": 170,
+      "context_tokens": 160,
       "cold": false,
       "recompact": false,
       "outcome": "rewritten"
     },
     {
       "attempt": 2,
-      "context_tokens": 150,
+      "context_tokens": 140,
       "cold": true,
       "recompact": true,
       "outcome": "rewritten"
     },
     {
       "attempt": 1,
-      "context_tokens": 150,
+      "context_tokens": 140,
       "cold": false,
       "recompact": false,
       "outcome": "rewritten"
     },
     {
       "attempt": 1,
-      "context_tokens": 140,
+      "context_tokens": 130,
       "cold": false,
       "recompact": false,
       "outcome": "rewritten"
@@ -77,16 +75,22 @@ $ almux status --json (compaction, session live-1)
     }
   ]
 }
-Worker exit: a second almux serve runs the real almnc behind proof/standins/almnc-relay.mjs, which passes every line through and, on a request holding WORKER_EXIT, kills the real worker and exits without answering.
+Worker kill: a second almux serve runs the real almnc worker; between requests the almnc worker process tree is killed from outside with taskkill /T /F.
 $ POST k0: 6 rounds session=live-k0
 HTTP 200  client sent 52397 bytes; upstream received 27521 bytes (login a -> 200, stubbed #1,#2,#3)
-$ POST k1: 6 rounds + WORKER_EXIT (the worker dies mid-request) session=live-k1
-HTTP 200  client sent 52434 bytes; upstream received 52434 bytes (login a -> 200, stubbed none)
+$ taskkill /PID <worker> /T /F (worker pids 20252)
+SUCCESS: The process with PID 4828 (child process of PID 23788) has been terminated.
+SUCCESS: The process with PID 23788 (child process of PID 20252) has been terminated.
+SUCCESS: The process with PID 20252 (child process of PID 29976) has been terminated.
+$ POST k1: 6 rounds, first request after the kill session=live-k1
+HTTP 200  client sent 52397 bytes; upstream received 27521 bytes (login a -> 200, stubbed #1,#2,#3)
 $ POST k2: 6 rounds, next request session=live-k2
 HTTP 200  client sent 52397 bytes; upstream received 27521 bytes (login a -> 200, stubbed #1,#2,#3)
-$ almux status --json (compaction, relay serve)
+$ almux status --json (compaction, kill serve)
 {
   "degraded": null,
+  "worker_restarts": 1,
+  "worker_lost": "The pipe is being closed. (os error 232)",
   "recent": [
     {
       "session": "live-k2",
@@ -94,7 +98,7 @@ $ almux status --json (compaction, relay serve)
     },
     {
       "session": "live-k1",
-      "outcome": "degraded"
+      "outcome": "rewritten"
     },
     {
       "session": "live-k0",
@@ -102,26 +106,7 @@ $ almux status --json (compaction, relay serve)
     }
   ]
 }
-waiting 300 s more, so the 5 minute cache of session live-cold expires
-$ POST expiry-2: 8 rounds, more than 5 minutes later session=live-cold
-HTTP 200  client sent 69753 bytes; upstream received 28509 bytes (login a -> 200, stubbed #1,#2,#3,#4,#5)
-$ almux status --json (compaction, session live-cold)
-[
-  {
-    "attempt": 1,
-    "context_tokens": 130,
-    "cold": true,
-    "recompact": false,
-    "outcome": "rewritten"
-  },
-  {
-    "attempt": 1,
-    "context_tokens": null,
-    "cold": null,
-    "recompact": false,
-    "outcome": "rewritten"
-  }
-]
+Cache expiry (cold=true without a 429) needs a 5 minute wait: run with --slow to include it.
 $ almux serve with ALMUX_ALMNC pointing at a missing file; POST 6 rounds
 HTTP 200  client 52397 bytes, upstream 52397 bytes
 status degraded: The system cannot find the file specified. (os error 2)
@@ -136,10 +121,11 @@ CHECKS
 [PASS] r5: the context measured from r4 is past the baseline + 120000, so almnc refuses with "prompt is too long" and nothing goes upstream
 [PASS] r6: the summary request goes through and almnc adds its memory hint to it
 [PASS] status shows the real outcomes: rewritten, a cold recompact, and refused
-[PASS] k0: through the relay the real worker rewrites as before
-[PASS] k1: when the worker dies the request is still answered, forwarded byte for byte
-[PASS] k2: almux starts a new worker and the next request is rewritten again
-[PASS] after the cache expired almux sends cold=true without a 429, and almnc stubs #1-#5 at once
+[PASS] k0: the real worker rewrites before the kill
+[PASS] the worker was found and killed from outside
+[PASS] k1: almux detects the dead worker and the same request is rewritten by a fresh one
+[PASS] k2: the next request is rewritten too
+[PASS] status shows the lost worker and the restart
 [PASS] without a worker almux forwards the body byte for byte and status says degraded
 
 RESULT: PASS

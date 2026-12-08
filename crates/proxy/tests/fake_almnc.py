@@ -9,6 +9,10 @@ for line in sys.stdin:
     log.write(json.dumps(msg) + "\n")
     log.flush()
     call = msg.get("call")
+    die = os.environ["FAKE_ALMNC_LOG"] + ".die"
+    if call == "rewrite" and "DIE" in msg["body"] and os.path.exists(die):
+        os.remove(die)
+        sys.exit(0)
     if call == "hello":
         reply = {"ok": True, "protocol": 2, "capabilities": ["rewrite", "observe", "startup_only", "hints"]}
     elif call == "rewrite" and "REFUSE" in msg["body"]:

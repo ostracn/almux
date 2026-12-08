@@ -1238,19 +1238,41 @@ async function liveCompaction() {
   snap.cmd('almux status --json (compaction, session live-1)', { enabled: report.compaction.enabled, degraded: report.compaction.degraded, recent });
   const outcomes = recent.map(c => c.outcome);
   snap.check('status shows the real outcomes: rewritten, a cold recompact, and refused', outcomes.includes('rewritten') && outcomes.includes('refused') && recent.some(c => c.recompact && c.cold === true && c.outcome === 'rewritten'));
-  const relayHome = makeHome('live-relay', { extra: '[compaction]\nenabled = true\n' });
-  const svc3 = await serve(relayHome, up, { ALMUX_ALMNC: join(BINDIR, 'almnc-relay' + EXE), PROOF_REAL_ALMNC: LIVE_ALMNC, ALMNC_HOME: join(TMP, 'live-relay-almnc'), ALMNC_UPSTREAM: almncUp.url });
-  snap.say('Worker exit: a second almux serve runs the real almnc behind proof/standins/almnc-relay.mjs, which passes every line through and, on a request holding WORKER_EXIT, kills the real worker and exits without answering.');
-  const sendTo = (label, session, body) => send(label, session, body, svc3);
-  const k0 = await sendTo('k0: 6 rounds', 'live-k0', liveConvo(6));
-  const k1 = await sendTo('k1: 6 rounds + WORKER_EXIT (the worker dies mid-request)', 'live-k1', liveConvo(6, { last: 'WORKER_EXIT' }));
-  const k2 = await sendTo('k2: 6 rounds, next request', 'live-k2', liveConvo(6));
-  const afterReport = statusJson(svc3.env).compaction;
-  const after = afterReport.recent.map(c => ({ session: c.session, outcome: c.outcome }));
-  snap.cmd('almux status --json (compaction, relay serve)', { degraded: afterReport.degraded, recent: after });
-  snap.check('k0: through the relay the real worker rewrites as before', k0.r.status === 200 && stubbed(k0.got[0].body).length === 3);
-  snap.check('k1: when the worker dies the request is still answered, forwarded byte for byte', k1.r.status === 200 && k1.got[0]?.bytes === k1.row.client_bytes);
-  snap.check('k2: almux starts a new worker and the next request is rewritten again', k2.r.status === 200 && stubbed(k2.got[0].body).length === 3);
+  if (process.platform === 'win32') {
+    const killHome = makeHome('live-kill', { extra: '[compaction]\nenabled = true\n' });
+    const svc3 = await serve(killHome, up, { ALMUX_ALMNC: LIVE_ALMNC, ALMNC_HOME: join(TMP, 'live-kill-almnc'), ALMNC_UPSTREAM: almncUp.url });
+    snap.say('Worker kill: a second almux serve runs the real almnc worker; between requests the almnc worker process tree is killed from outside with taskkill /T /F.');
+    const sendTo = (label, session, body) => send(label, session, body, svc3);
+    const workers = () => spawnSync('powershell', ['-NoProfile', '-Command', 'Get-CimInstance Win32_Process -Filter "ParentProcessId=' + svc3.child.pid + ' AND Name=\'almnc.exe\'" | ForEach-Object { $_.ProcessId }'], { encoding: 'utf8' }).stdout.split(/\s+/).filter(Boolean);
+    const k0 = await sendTo('k0: 6 rounds', 'live-k0', liveConvo(6));
+    const before = workers();
+    const kill = before.map(pid => spawnSync('taskkill', ['/PID', pid, '/T', '/F'], { encoding: 'utf8' }).stdout.trim()).join('\n');
+    snap.cmd('taskkill /PID <worker> /T /F (worker pids ' + before.join(',') + ')', kill);
+    const k1 = await sendTo('k1: 6 rounds, first request after the kill', 'live-k1', liveConvo(6));
+    const k2 = await sendTo('k2: 6 rounds, next request', 'live-k2', liveConvo(6));
+    const afterReport = statusJson(svc3.env).compaction;
+    const after = afterReport.recent.map(c => ({ session: c.session, outcome: c.outcome }));
+    snap.cmd('almux status --json (compaction, kill serve)', { degraded: afterReport.degraded, worker_restarts: afterReport.worker_restarts, worker_lost: afterReport.worker_lost, recent: after });
+    snap.check('k0: the real worker rewrites before the kill', k0.r.status === 200 && stubbed(k0.got[0].body).length === 3);
+    snap.check('the worker was found and killed from outside', before.length > 0 && /SUCCESS/.test(kill));
+    snap.check('k1: almux detects the dead worker and the same request is rewritten by a fresh one', k1.r.status === 200 && stubbed(k1.got[0].body).length === 3);
+    snap.check('k2: the next request is rewritten too', k2.r.status === 200 && stubbed(k2.got[0].body).length === 3);
+    snap.check('status shows the lost worker and the restart', afterReport.worker_restarts === 1 && !!afterReport.worker_lost && afterReport.degraded === null);
+  } else {
+    const relayHome = makeHome('live-relay', { extra: '[compaction]\nenabled = true\n' });
+    const svc3 = await serve(relayHome, up, { ALMUX_ALMNC: join(BINDIR, 'almnc-relay' + EXE), PROOF_REAL_ALMNC: LIVE_ALMNC, ALMNC_HOME: join(TMP, 'live-relay-almnc'), ALMNC_UPSTREAM: almncUp.url });
+    snap.say('Worker exit: a second almux serve runs the real almnc behind proof/standins/almnc-relay.mjs, which passes every line through and, on a request holding WORKER_EXIT, kills the real worker and exits without answering.');
+    const sendTo = (label, session, body) => send(label, session, body, svc3);
+    const k0 = await sendTo('k0: 6 rounds', 'live-k0', liveConvo(6));
+    const k1 = await sendTo('k1: 6 rounds + WORKER_EXIT (the worker dies mid-request)', 'live-k1', liveConvo(6, { last: 'WORKER_EXIT' }));
+    const k2 = await sendTo('k2: 6 rounds, next request', 'live-k2', liveConvo(6));
+    const afterReport = statusJson(svc3.env).compaction;
+    const after = afterReport.recent.map(c => ({ session: c.session, outcome: c.outcome }));
+    snap.cmd('almux status --json (compaction, relay serve)', { degraded: afterReport.degraded, recent: after });
+    snap.check('k0: through the relay the real worker rewrites as before', k0.r.status === 200 && stubbed(k0.got[0].body).length === 3);
+    snap.check('k1: when the worker dies the request is still answered, forwarded byte for byte', k1.r.status === 200 && k1.got[0]?.bytes === k1.row.client_bytes);
+    snap.check('k2: almux starts a new worker and the next request is rewritten again', k2.r.status === 200 && stubbed(k2.got[0].body).length === 3);
+  }
   if (coldStart) {
     const wait = 305000 - (Date.now() - coldAt);
     snap.say('waiting ' + Math.round(wait / 1000) + ' s more, so the 5 minute cache of session live-cold expires');

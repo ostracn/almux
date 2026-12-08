@@ -43,6 +43,10 @@ pub struct SessionStatus {
 pub struct CompactionStatus {
     pub enabled: bool,
     pub degraded: Option<String>,
+    #[serde(default)]
+    pub worker_restarts: u64,
+    #[serde(default)]
+    pub worker_lost: Option<String>,
     pub recent: Vec<state::CompactionRecord>,
 }
 

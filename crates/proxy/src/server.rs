@@ -959,9 +959,12 @@ async fn status(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
             last_seen: s.last_seen,
         })
         .collect();
+    let (worker_restarts, worker_lost) = app.compaction.worker_lost();
     let compaction = crate::status::CompactionStatus {
         enabled: app.config.compaction.enabled,
         degraded: app.compaction.degraded(),
+        worker_restarts,
+        worker_lost,
         recent: app.store.recent_compactions(10).unwrap_or_default(),
     };
     Json(StatusReport {
