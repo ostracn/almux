@@ -78,6 +78,17 @@ if (env.STANDIN_PLAN === 'orchestrator') {
   record.actions.push({ workers_after_grace: await workers() });
 }
 
+if (env.STANDIN_PLAN === 'learn') {
+  mcp ??= await connect();
+  record.actions.push({ tools: (await mcp.request('tools/list', {})).result.tools.map(t => t.name) });
+  record.actions.push({ catalog_revise: await almux('catalog_revise', JSON.parse(env.STANDIN_REVISE)) });
+}
+
+if (env.STANDIN_PLAN === 'inspect') {
+  record.actions.push({ catalog_inspect: await almux('catalog_inspect', {}) });
+  record.actions.push({ checklist: await almux('catalog_inspect', { path: 'skills/checklist/SKILL.md' }) });
+}
+
 if (env.STANDIN_PLAN === 'identity') {
   record.actions.push({ open_pane: 'build', result: await almux('open_pane', { task: 'build', role: 'builder', prompt: 'FINISH: build feature A' }) });
   for (let i = 0; i < 150 && !(await workers()).find(w => w.task === 'build')?.report; i++) await sleep(100);

@@ -171,7 +171,7 @@ export function roleCatalog(db,ctx, validatePlugin = claudeValidate, onProposal)
     const proposal=Number(r.lastInsertRowid);
     onProposal?.({role,proposal,review,risky,reason});
     return {role,proposal,state:'pending',review,risky,
-      next:'The owner must approve with: almux mailbox catalog-approve '+JSON.stringify({role,proposal})};
+      next:'The owner must approve with: almux learn approve '+proposal};
   }
   return {
     catalog_outcomes({before}={}) {return outcomes(db,ctx,before);},
@@ -237,7 +237,7 @@ export function roleCatalog(db,ctx, validatePlugin = claudeValidate, onProposal)
       try { validatePlugin(root); } finally {discard(root);}
       return propose(base,files,reason,evidence,ids);
     },
-    // Owner-only: not offered as a tool, and the CLI refuses it inside a role session.
+    // Owner-only: not offered as a tool; almux learn refuses it inside a role session.
     approve({proposal,reject=false}) {
       const row=db.prepare("SELECT * FROM role_proposals WHERE id=? AND profile=? AND role=? AND state='pending'").get(proposal,...scope);
       if(!row)throw new Error('No pending proposal '+proposal+' for role '+role);

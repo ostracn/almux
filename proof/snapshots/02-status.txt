@@ -9,6 +9,7 @@ $ almux status
 │ a     │ resting <duration> │ █░░░░░░░  10% │         - │ ░░░░░░░░   5% │         - │        1 │
 │ b     │ healthy       │ █░░░░░░░  10% │         - │ ░░░░░░░░   5% │         - │        2 │
 └───────┴───────────────┴───────────────┴───────────┴───────────────┴───────────┴──────────┘
+panes (default): 0 active; max_concurrent 4, max_depth 2, stagger 60s
 
 ┌─────────┬─────┬───────┬──────┬───────┬────────┬────────┬─────────┬──────────┬───────────┬────────────────────────┐
 │ SESSION │ DIR │ LOGIN │ REQS │ INPUT │ OUTPUT │ CACHED │ CONTEXT │ API COST │ LAST SEEN │ LATEST REQUEST         │
@@ -160,7 +161,20 @@ $ almux status --json
     "enabled": false,
     "degraded": null,
     "recent": []
-  }
+  },
+  "panes": [
+    {
+      "profile": "default",
+      "limits": {
+        "max_concurrent": 4,
+        "max_depth": 2,
+        "stagger_seconds": 60
+      },
+      "error": null,
+      "active": 0,
+      "trees": []
+    }
+  ]
 }
 
 CHECKS

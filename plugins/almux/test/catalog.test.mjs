@@ -123,15 +123,24 @@ test('a role proposal reaches the owner inbox and only the owner CLI can approve
   db.close();
   assert.equal(proposal.state,'pending');
   const input=JSON.stringify({role:'reviewer',proposal:proposal.proposal});
-  let r=run(['catalog-approve',input],{ALMUX_ROLE:'reviewer'});
-  assert.equal(r.status,1); assert.match(r.stderr,/Only the owner/);
-  // Without a terminal (as from Claude's Bash tool) approval is refused even with ALMUX_ROLE cleared.
-  r=run(['catalog-approve',input]);
-  assert.equal(r.status,1); assert.match(r.stderr,/interactive terminal/);
+  const id=String(proposal.proposal);
+  for(const words of [['list'],['show',id],['approve',id],['reject',id],['rollback','reviewer','0']]) {
+    const r=run(['learn',...words],{ALMUX_ROLE:'reviewer'});
+    assert.equal(r.status,1); assert.match(r.stderr,/Only the owner/);
+  }
+  let r=run(['learn','list']);
+  assert.equal(r.status,0,r.stderr); assert.deepEqual(JSON.parse(r.stdout).map(p=>p.id),[proposal.proposal]);
+  assert.equal(JSON.parse(run(['learn','show',id]).stdout).role,'reviewer');
+  assert.equal(run(['learn','approve','x']).status,1);
+  r=run(['learn','approve',id]);
+  assert.equal(r.status,0,r.stderr); assert.equal(JSON.parse(r.stdout).revision,1);
+  assert.equal(run(['learn','approve',id]).status,1);
+  r=run(['learn','rollback','reviewer','0']);
+  assert.equal(r.status,0,r.stderr); assert.equal(JSON.parse(r.stdout).revision,2);
   const owner=openMailbox(home);
-  try{assert.equal(roleCatalog(owner,{profile:'work',role:'reviewer'}).approve({proposal:proposal.proposal}).revision,1);}finally{owner.close();}
+  try{assert.equal(roleCatalog(owner,{profile:'work',role:'reviewer'}).catalog_inspect({revision:2}).files.includes('hooks/hooks.json'),false);}finally{owner.close();}
   // Through the MCP tool path the proposal is posted to the owner's inbox.
-  const call={jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'catalog_revise',arguments:{base:1,reason:'More',evidence:'e',changes:[{path:'settings.json',content:'{}'}]}}};
+  const call={jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'catalog_revise',arguments:{base:2,reason:'More',evidence:'e',changes:[{path:'settings.json',content:'{}'}]}}};
   r=spawnSync(process.execPath,[script,'mcp'],{input:JSON.stringify(call)+'\n',encoding:'utf8',env:{...process.env,ALMUX_HOME:home,ALMUX_PROFILE:'work',ALMUX_SESSION_ID:'s1',ALMUX_ROLE:'reviewer'}});
   assert.equal(r.status,0,r.stderr);
   assert.equal(JSON.parse(JSON.parse(r.stdout.trim().split('\n')[0]).result.content[0].text).state,'pending');

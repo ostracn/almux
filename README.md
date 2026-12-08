@@ -101,7 +101,7 @@ Only the main thread of a session with cache marks is kept, never sub-agents, fo
 
 ## Roles, plugins and the proof suite
 
-Owner commands (refused inside a role session; see the [mailbox guide](plugins/almux/README.md)):
+Owner commands (refused when `ALMUX_ROLE` is set, and denied to every launched session by Claude Code permission rules; neither stops a model that deliberately works around permissions; see the [mailbox guide](plugins/almux/README.md)):
 
 ```sh
 almux role list | show <role> | new <role> [--description text] [--prompt text]
@@ -109,6 +109,7 @@ almux adopt <plugin-dir> [name]     # quarantine, scan, pin; origin and digest i
 almux plugins | verify <name> | unadopt <name>
 almux assign <profile> <role> <name> [--remove]
 almux admin-mcp                     # owner-only MCP server for the same actions; never added to a launch
+almux learn list | show <id> | approve <id> | reject <id> | rollback <role> <revision>
 ```
 
 Each session also carries an identity (role, lead, feature, attempt, project) that the proxy passes to the almnc worker and shows in `almux status --json`.
