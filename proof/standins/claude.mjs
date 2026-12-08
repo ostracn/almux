@@ -58,6 +58,10 @@ async function request() {
   const sent = { 'content-type': 'application/json', 'x-claude-code-session-id': session, 'anthropic-version': '2023-06-01' };
   for (const h of headers) { const i = h.indexOf(':'); sent[h.slice(0, i).trim()] = h.slice(i + 1).trim(); }
   const body = { model: 'claude-proof', max_tokens: 16, stream: true, messages: [{ role: 'user', content: 'stand-in hello' }] };
+  if (env.STANDIN_REQUEST_EDIT === '1') {
+    body.tools = [{ name: 'Edit', description: 'edit a file', input_schema: { type: 'object' } }];
+    body.messages[0].content = 'stand-in hello EDIT_REPLY src/' + (env.ALMUX_ROLE || 'lead') + '.rs';
+  }
   const res = await fetch(env.ANTHROPIC_BASE_URL + '/v1/messages', { method: 'POST', headers: sent, body: JSON.stringify(body) });
   record.actions.push({ request: 'POST /v1/messages via ANTHROPIC_BASE_URL', status: res.status });
   await res.text();
@@ -65,7 +69,7 @@ async function request() {
 if (env.STANDIN_ALT_HOOK === '1') {
   const settings = JSON.parse(args[args.indexOf('--settings') + 1] || '{}');
   const command = (settings.hooks?.PostToolUse ?? []).flatMap(h => h.hooks).map(h => h.command).find(c => / hook claude$/.test(c));
-  const ran = command && spawnSync(command, { shell: true, env, input: '{}', encoding: 'utf8' });
+  const ran = command && spawnSync(command, { shell: true, env, input: env.STANDIN_ALT_INPUT || '{}', encoding: 'utf8' });
   record.actions.push({ alt_hook: command ? { command, output: ran.stdout.trim() } : 'no ALT hook in --settings' });
 }
 if (env.STANDIN_REQUEST === '1') await request();

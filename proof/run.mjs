@@ -3,7 +3,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { homedir, tmpdir } from 'node:os';
-import { delimiter, dirname, join, resolve } from 'node:path';
+import { basename, delimiter, dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { DatabaseSync } from 'node:sqlite';
@@ -30,7 +30,7 @@ function prepare() {
   mkdirSync(BINDIR, { recursive: true });
   mkdirSync(STANDIN_OUT, { recursive: true });
   must(spawnSync('rustc', ['-O', join(ROOT, 'proof', 'shim.rs'), '-o', join(BINDIR, 'shim' + EXE)], { cwd: TMP, encoding: 'utf8' }), 'rustc shim');
-  for (const name of ['claude', 'psmux', 'almnc', 'alt']) copyFileSync(join(BINDIR, 'shim' + EXE), join(BINDIR, name + EXE));
+  for (const name of ['claude', 'psmux', 'almnc', 'alt', 'almnc-relay']) copyFileSync(join(BINDIR, 'shim' + EXE), join(BINDIR, name + EXE));
   mkdirSync(SHIMS, { recursive: true });
   for (const name of readdirSync(join(ROOT, 'proof', 'standins'))) copyFileSync(join(ROOT, 'proof', 'standins', name), join(SHIMS, name));
   copyFileSync(join(ROOT, 'crates', 'proxy', 'tests', 'fake_almnc.py'), join(SHIMS, 'almnc.py'));
@@ -93,9 +93,14 @@ function makeHome(name, { mode = 'fallback', extra = '' } = {}) {
   return home;
 }
 
-function sse(usage) {
-  return 'event: message_start\ndata: ' + JSON.stringify({ type: 'message_start', message: { usage: { ...usage, output_tokens: 1 } } }) + '\n\n' +
-    'event: message_delta\ndata: ' + JSON.stringify({ type: 'message_delta', usage: { output_tokens: usage.output_tokens } }) + '\n\n' +
+function sse(usage, edit) {
+  const start = { type: 'message_start', message: { id: 'msg_proof_' + usage.input_tokens, type: 'message', role: 'assistant', model: 'claude-proof', content: [], usage: { ...usage, output_tokens: 1 } } };
+  const blocks = edit ? [['content_block_start', { type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: 'toolu_edit', name: 'Edit', input: {} } }],
+    ['content_block_delta', { type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: JSON.stringify({ file_path: edit, old_string: 'a', new_string: 'b' }) } }],
+    ['content_block_stop', { type: 'content_block_stop', index: 0 }]] : [];
+  return 'event: message_start\ndata: ' + JSON.stringify(start) + '\n\n' +
+    blocks.map(([event, data]) => 'event: ' + event + '\ndata: ' + JSON.stringify(data) + '\n\n').join('') +
+    'event: message_delta\ndata: ' + JSON.stringify({ type: 'message_delta', delta: { stop_reason: edit ? 'tool_use' : 'end_turn' }, usage: { output_tokens: usage.output_tokens } }) + '\n\n' +
     'event: message_stop\ndata: {"type":"message_stop"}\n\n';
 }
 
@@ -114,7 +119,7 @@ async function upstream({ util = {}, cacheRead = 100 } = {}) {
       const limited = raw.includes('LIMIT_ALL') || (raw.includes('LIMIT_A') && login === 'a');
       const ping = body.stream === false;
       const failing = ping && raw.includes('FAIL_PING');
-      seen.push({ n, path: req.url, login, session: req.headers['x-claude-code-session-id'] ?? null,
+      seen.push({ n, path: req.url, bytes: chunks.reduce((a, c) => a + c.length, 0), login, session: req.headers['x-claude-code-session-id'] ?? null,
         keepaliveHeader: req.headers['x-almux-keepalive'] ?? null, body, status: limited ? 429 : failing ? 500 : 200 });
       const headers = {
         'anthropic-ratelimit-unified-status': limited ? 'rejected' : 'allowed',
@@ -130,10 +135,10 @@ async function upstream({ util = {}, cacheRead = 100 } = {}) {
         res.writeHead(500, { ...headers, 'content-type': 'application/json' });
         return res.end(JSON.stringify({ type: 'error', error: { type: 'api_error', message: 'overloaded' } }));
       }
-      const usage = { input_tokens: 10 * n, cache_read_input_tokens: ping && raw.includes('DEAD_CACHE') ? 0 : cacheRead, cache_creation_input_tokens: 20, output_tokens: 5 };
+      const usage = { input_tokens: 10 * n, cache_read_input_tokens: ping && raw.includes('DEAD_CACHE') ? 0 : raw.includes('BIG_CONTEXT') ? 200000 : cacheRead, cache_creation_input_tokens: 20, output_tokens: 5 };
       if (body.stream) {
         res.writeHead(200, { ...headers, 'content-type': 'text/event-stream' });
-        return res.end(sse(usage));
+        return res.end(sse(usage, /EDIT_REPLY ([\w./:-]+)/.exec(raw)?.[1]));
       }
       res.writeHead(200, { ...headers, 'content-type': 'application/json' });
       res.end(JSON.stringify({ type: 'message', role: 'assistant', content: [{ type: 'text', text: 'ok' }], usage }));
@@ -956,6 +961,9 @@ async function paneTreeProof(snap) {
   snap.check('the human status prints the limits and the count', /panes \(proof\): 2 active.*max_concurrent 2, max_depth 2, stagger 0s/.test(human.stdout));
 }
 
+const fakeAlmncCalls = log => readdirSync(dirname(log)).filter(f => f.startsWith(basename(log) + '.'))
+  .flatMap(f => readFileSync(join(dirname(log), f), 'utf8').trim().split('\n').filter(Boolean).map(l => JSON.parse(l)));
+
 async function compaction() {
   const snap = new Snapshot('09', 'compaction-hints', 'Compaction hints sent to a fake almnc worker (crates/proxy/tests/fake_almnc.py)');
   const up = await upstream();
@@ -975,7 +983,7 @@ async function compaction() {
   r = await post(svc, '/v1/messages', message('REFUSE this', { tools: true }), headers);
   snap.cmd('POST /v1/messages session=compact-1 "REFUSE this"', 'HTTP ' + r.status + '\n' + r.text);
   snap.check('a refusal from the worker is returned and nothing goes upstream', r.status === 400 && up.seen.length === mark);
-  const calls = readFileSync(log, 'utf8').trim().split('\n').map(l => JSON.parse(l));
+  const calls = fakeAlmncCalls(log);
   const shown = calls.map(c => { const { body, id, ...rest } = c; return { ...rest, ...(rest.request_id ? { request_id: '<id>' } : {}), ...(body ? { body: '<' + body.length + ' bytes>' } : {}) }; });
   snap.say('calls the fake almnc worker received (bodies elided):\n' + shown.map(c => JSON.stringify(c)).join('\n'));
   const rewrites = calls.filter(c => c.call === 'rewrite');
@@ -1095,7 +1103,7 @@ async function memoryIdentity() {
   const opened = standin(leadA).actions.find(x => x.open_pane);
   snap.say('open_pane result: ' + opened.result.text);
   const child = JSON.parse(opened.result.text).child;
-  const calls = readFileSync(log, 'utf8').trim().split('\n').map(l => JSON.parse(l)).filter(c => c.call === 'rewrite');
+  const calls = fakeAlmncCalls(log).filter(c => c.call === 'rewrite');
   const sent = Object.fromEntries(calls.map(c => [c.headers['x-claude-code-session-id'], c.identity]));
   const names = { [leadA]: '<lead A>', [leadB]: '<lead B>', [insp]: '<inspector>', [child]: '<child>' };
   const tidy = id => id && JSON.parse(JSON.stringify(id, (k, v) => typeof v === 'string' ? (names[v] || (['project', 'config_home'].includes(k) ? '<' + k + '>' : v)) : v));
@@ -1109,6 +1117,330 @@ async function memoryIdentity() {
   const rows = report.sessions.filter(s => names[s.id]).map(s => ({ session: names[s.id], identity: tidy(s.identity) }));
   snap.cmd('almux status --json (sessions[].identity)', rows);
   snap.check('almux status --json shows each session identity', [leadA, child, insp, leadB].every(s => JSON.stringify(report.sessions.find(r => r.id === s)?.identity) === JSON.stringify(sent[s])));
+  return snap.write();
+}
+
+
+const LIVE_ALMNC = process.env.ALMUX_PROOF_ALMNC;
+const LIVE_ALT = process.env.ALMUX_PROOF_ALT;
+
+function skip(nn, name, title, why) {
+  writeFileSync(join(SNAPSHOTS, nn + '-' + name + '.txt'), title + '\n' + '='.repeat(title.length) + '\n\nSKIPPED: ' + why + '\n\nRESULT: SKIP\n');
+  return 'SKIP';
+}
+
+async function sink() {
+  const seen = [];
+  const server = createServer((req, res) => { seen.push(req.method + ' ' + req.url); req.resume(); res.writeHead(500); res.end(); });
+  await new Promise(done => server.listen(0, '127.0.0.1', done));
+  children.push({ kill: () => server.close() });
+  return { url: 'http://127.0.0.1:' + server.address().port, seen };
+}
+
+const fileText = (i, n) => Array.from({ length: Math.ceil(n / 50) + 1 }, (_, k) => 'fn step_' + i + '_' + k + '() -> u64 { ' + (k * 7919 + i) + ' }\n').join('').slice(0, n);
+
+function liveConvo(rounds, { size = 12000, last } = {}) {
+  const messages = [{ role: 'user', content: 'Refactor the parser in src/ and keep the tests green' }];
+  for (let i = 1; i <= rounds; i++) {
+    messages.push({ role: 'assistant', content: [{ type: 'text', text: 'Reading file ' + i }, { type: 'tool_use', id: 'toolu_live_' + i, name: 'Read', input: { file_path: 'src/file' + i + '.rs' } }] });
+    messages.push({ role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_live_' + i, content: fileText(i, size) }] });
+  }
+  if (last) messages.at(-1).content.push({ type: 'text', text: last });
+  return { model: 'claude-proof', max_tokens: 64, stream: true,
+    system: [{ type: 'text', text: 'You are Claude Code.', cache_control: { type: 'ephemeral' } }],
+    tools: [{ name: 'Read', description: 'read a file', input_schema: { type: 'object' } }], messages };
+}
+
+const stubbed = body => (body.messages || []).flatMap(m => Array.isArray(m.content) ? m.content : [])
+  .filter(b => b.type === 'tool_result' && typeof b.content === 'string' && b.content.startsWith('[Almnc removed')).map(b => b.tool_use_id.replace('toolu_live_', '#'));
+
+async function liveCompaction() {
+  const title = 'Live compaction: almux with the real almnc worker (ALMUX_PROOF_ALMNC), sizes measured at the fake upstream';
+  if (!LIVE_ALMNC) return skip('18', 'live-compaction', title, 'ALMUX_PROOF_ALMNC is not set. Set it to a real almnc executable (with worker capabilities rewrite, observe, hints) to run this proof.');
+  const snap = new Snapshot('18', 'live-compaction', title);
+  const hello = spawnSync(LIVE_ALMNC, ['worker'], { input: JSON.stringify({ id: 1, call: 'hello', host_version: 'proof' }) + '\n', encoding: 'utf8', env: { ...process.env, ALMNC_HOME: join(TMP, 'live-hello') }, timeout: 60000 });
+  snap.cmd('echo {"call":"hello"} | almnc worker', hello.stdout.trim());
+  const caps = JSON.parse(hello.stdout.trim().split('\n')[0] || '{}').capabilities || [];
+  snap.check('the real almnc worker offers rewrite, observe and hints', ['rewrite', 'observe', 'hints'].every(c => caps.includes(c)));
+  const up = await upstream();
+  const almncUp = await sink();
+  const home = makeHome('live-compaction', { extra: '[compaction]\nenabled = true\n' });
+  const almncHome = join(TMP, 'live-almnc-home');
+  const svc = await serve(home, up, { ALMUX_ALMNC: LIVE_ALMNC, ALMNC_HOME: almncHome, ALMNC_UPSTREAM: almncUp.url });
+  snap.say('almux serve runs with [compaction] enabled = true, ALMUX_ALMNC = the real almnc, ALMNC_HOME = a fresh folder and ALMNC_UPSTREAM = a sink that records anything almnc sends on its own.');
+  snap.say('Each request is a Claude Code style conversation: a Read tool, N rounds of tool_use + a 12000 character tool_result, system prompt with cache_control (5 minute cache).');
+  const rows = [];
+  const send = async (label, session, body, target = svc) => {
+    const raw = JSON.stringify(body);
+    const before = up.seen.length;
+    const r = await post(target, '/v1/messages', body, { 'x-claude-code-session-id': session });
+    const got = up.seen.slice(before);
+    const row = { label, session, status: r.status, client_bytes: Buffer.byteLength(raw), upstream: got.map(s => ({ login: s.login, status: s.status, bytes: s.bytes, stubbed: stubbed(s.body) })) };
+    rows.push(row);
+    snap.cmd('POST ' + label + ' session=' + session, 'HTTP ' + r.status + '  client sent ' + row.client_bytes + ' bytes; upstream received ' +
+      (got.length ? got.map(s => s.bytes + ' bytes (login ' + s.login + ' -> ' + s.status + ', stubbed ' + (stubbed(s.body).join(',') || 'none') + ')').join(' then ') : 'nothing') +
+      (r.status >= 400 ? '\n' + r.text : ''));
+    return { r, got, row };
+  };
+  const coldStart = SLOW ? await send('expiry-1: 6 rounds', 'live-cold', liveConvo(6)) : null;
+  const coldAt = Date.now();
+  const r1 = await send('r1: 6 rounds', 'live-1', liveConvo(6));
+  snap.check('r1: the real worker stubbed the aged large tool results (#1-#3, each followed by 3+ calls) and upstream received fewer bytes',
+    r1.r.status === 200 && JSON.stringify(r1.got[0].body ? stubbed(r1.got[0].body) : []) === '["#1","#2","#3"]' && r1.got[0].bytes < r1.row.client_bytes / 1.5);
+  const r2 = await send('r2: 8 rounds (warm)', 'live-1', liveConvo(8));
+  snap.check('r2 (warm cache): earlier stubs are kept and #4/#5 stay whole, so the cached prefix is not rewritten',
+    r2.r.status === 200 && JSON.stringify(stubbed(r2.got[0].body)) === '["#1","#2","#3"]');
+  const r3 = await send('r3: 8 rounds + LIMIT_A (a answers 429, retried on b)', 'live-1', liveConvo(8, { last: 'LIMIT_A' }));
+  snap.check('r3: the retry after the 429 is recompacted cold: #4 and #5 are now stubbed too and the retry body is smaller than the first attempt',
+    r3.got.length === 2 && r3.got[0].status === 429 && r3.got[1].status === 200 && JSON.stringify(stubbed(r3.got[1].body)) === '["#1","#2","#3","#4","#5"]' && r3.got[1].bytes < r3.got[0].bytes);
+  await send('r4: 9 rounds + BIG_CONTEXT (upstream reports 200000 cached tokens)', 'live-1', liveConvo(9, { last: 'BIG_CONTEXT' }));
+  const r5 = await send('r5: 10 rounds', 'live-1', liveConvo(10));
+  snap.check('r5: the context measured from r4 is past the baseline + 120000, so almnc refuses with "prompt is too long" and nothing goes upstream',
+    r5.r.status === 400 && /prompt is too long/.test(r5.r.text) && r5.got.length === 0);
+  const r6 = await send('r6: Claude Code compacts (summary request)', 'live-1', liveConvo(10, { last: 'Your task is to create a detailed summary of the conversation so far.' }));
+  const hint = r6.got[0] && JSON.stringify(r6.got[0].body.messages.at(-1).content);
+  snap.say('r6 last user content upstream: ' + (hint || '').slice(-200));
+  snap.check('r6: the summary request goes through and almnc adds its memory hint to it', r6.r.status === 200 && /read back with memory_read/.test(hint || ''));
+  const report = statusJson(svc.env);
+  const recent = report.compaction.recent.filter(c => c.session === 'live-1').map(c => ({ attempt: c.attempt, context_tokens: c.context_tokens, cold: c.cold, recompact: c.recompact, outcome: c.outcome }));
+  snap.cmd('almux status --json (compaction, session live-1)', { enabled: report.compaction.enabled, degraded: report.compaction.degraded, recent });
+  const outcomes = recent.map(c => c.outcome);
+  snap.check('status shows the real outcomes: rewritten, a cold recompact, and refused', outcomes.includes('rewritten') && outcomes.includes('refused') && recent.some(c => c.recompact && c.cold === true && c.outcome === 'rewritten'));
+  const relayHome = makeHome('live-relay', { extra: '[compaction]\nenabled = true\n' });
+  const svc3 = await serve(relayHome, up, { ALMUX_ALMNC: join(BINDIR, 'almnc-relay' + EXE), PROOF_REAL_ALMNC: LIVE_ALMNC, ALMNC_HOME: join(TMP, 'live-relay-almnc'), ALMNC_UPSTREAM: almncUp.url });
+  snap.say('Worker exit: a second almux serve runs the real almnc behind proof/standins/almnc-relay.mjs, which passes every line through and, on a request holding WORKER_EXIT, kills the real worker and exits without answering.');
+  const sendTo = (label, session, body) => send(label, session, body, svc3);
+  const k0 = await sendTo('k0: 6 rounds', 'live-k0', liveConvo(6));
+  const k1 = await sendTo('k1: 6 rounds + WORKER_EXIT (the worker dies mid-request)', 'live-k1', liveConvo(6, { last: 'WORKER_EXIT' }));
+  const k2 = await sendTo('k2: 6 rounds, next request', 'live-k2', liveConvo(6));
+  const afterReport = statusJson(svc3.env).compaction;
+  const after = afterReport.recent.map(c => ({ session: c.session, outcome: c.outcome }));
+  snap.cmd('almux status --json (compaction, relay serve)', { degraded: afterReport.degraded, recent: after });
+  snap.check('k0: through the relay the real worker rewrites as before', k0.r.status === 200 && stubbed(k0.got[0].body).length === 3);
+  snap.check('k1: when the worker dies the request is still answered, forwarded byte for byte', k1.r.status === 200 && k1.got[0]?.bytes === k1.row.client_bytes);
+  snap.check('k2: almux starts a new worker and the next request is rewritten again', k2.r.status === 200 && stubbed(k2.got[0].body).length === 3);
+  if (coldStart) {
+    const wait = 305000 - (Date.now() - coldAt);
+    snap.say('waiting ' + Math.round(wait / 1000) + ' s more, so the 5 minute cache of session live-cold expires');
+    if (wait > 0) await sleep(wait);
+    const e2 = await send('expiry-2: 8 rounds, more than 5 minutes later', 'live-cold', liveConvo(8));
+    const rec = statusJson(svc.env).compaction.recent.filter(c => c.session === 'live-cold').map(c => ({ attempt: c.attempt, context_tokens: c.context_tokens, cold: c.cold, recompact: c.recompact, outcome: c.outcome }));
+    snap.cmd('almux status --json (compaction, session live-cold)', rec);
+    snap.check('after the cache expired almux sends cold=true without a 429, and almnc stubs #1-#5 at once', rec[0]?.cold === true && rec[0]?.recompact === false && JSON.stringify(stubbed(e2.got[0].body)) === '["#1","#2","#3","#4","#5"]');
+  } else snap.say('Cache expiry (cold=true without a 429) needs a 5 minute wait: run with --slow to include it.');
+  const missing = makeHome('live-degraded', { extra: '[compaction]\nenabled = true\n' });
+  const up2 = await upstream();
+  const svc2 = await serve(missing, up2, { ALMUX_ALMNC: join(TMP, 'missing-almnc' + EXE) });
+  const body = liveConvo(6);
+  const d = await post(svc2, '/v1/messages', body, { 'x-claude-code-session-id': 'live-degraded' });
+  const dr = statusJson(svc2.env).compaction;
+  snap.cmd('almux serve with ALMUX_ALMNC pointing at a missing file; POST 6 rounds', 'HTTP ' + d.status + '  client ' + Buffer.byteLength(JSON.stringify(body)) + ' bytes, upstream ' + up2.seen.at(-1)?.bytes + ' bytes\nstatus degraded: ' + dr.degraded);
+  snap.check('without a worker almux forwards the body byte for byte and status says degraded', d.status === 200 && up2.seen.at(-1)?.bytes === Buffer.byteLength(JSON.stringify(body)) && Boolean(dr.degraded));
+  snap.say('requests almnc sent to its own upstream (sink): ' + (almncUp.seen.length ? almncUp.seen.join(', ') : 'none'));
+  snap.say('Not proven here: compaction against a real Anthropic upstream and a real Claude Code client; the upstream is the harness fake and the client is this script.');
+  return snap.write();
+}
+
+function almncDb(home) {
+  const found = [];
+  const walk = dir => { for (const e of readdirSync(dir, { withFileTypes: true })) { const p = join(dir, e.name); if (e.isDirectory()) walk(p); else if (e.name === 'almnc.db') found.push(p); } };
+  if (existsSync(home)) walk(home);
+  return found[0];
+}
+
+async function liveIdentity() {
+  const title = 'Live worker identity: a lead and its builder pane reach the real almnc worker, and the child edit links to the lead';
+  if (!LIVE_ALMNC) return skip('19', 'live-worker-identity', title, 'ALMUX_PROOF_ALMNC is not set. Set it to a real almnc executable whose worker accepts the identity field to run this proof.');
+  const snap = new Snapshot('19', 'live-worker-identity', title);
+  const up = await upstream();
+  const home = makeHome('live-identity', { extra: '[compaction]\nenabled = true\n' });
+  const almncHome = join(TMP, 'live-identity-almnc');
+  const almncUp = await sink();
+  const svc = await serve(home, up, { ALMUX_PROFILE: 'proof', ALMUX_ALMNC: LIVE_ALMNC, ALMNC_HOME: almncHome, ALMNC_UPSTREAM: almncUp.url, STANDIN_REQUEST: '1', STANDIN_REQUEST_EDIT: '1' });
+  snap.say('almux serve runs the real almnc worker (ALMUX_ALMNC = ALMUX_PROOF_ALMNC, fresh ALMNC_HOME). The Claude client is the stand-in: each session sends one request with an Edit tool, and the fake upstream answers with an Edit tool_use on src/<role>.rs, so almnc has an edit to file.');
+  const workdir = join(TMP, 'live-identity-project');
+  mkdirSync(workdir, { recursive: true });
+  const base = { ...svc.env, ANTHROPIC_BASE_URL: svc.url };
+  const a = await launch(['mailbox', 'run', '--orchestrator'], { ...base, PSMUX_PANE: '%1', STANDIN_PLAN: 'identity', ALMUX_FEATURE: 'feature-a', ALMUX_ATTEMPT: '2' }, workdir);
+  const lead = sessionOf(a.stderr);
+  snap.cmd('PSMUX_PANE=%1 ALMUX_FEATURE=feature-a ALMUX_ATTEMPT=2 almux mailbox run --orchestrator (opens builder pane "build")', '[exit ' + a.status + '] ' + a.stderr.trim());
+  const opened = standin(lead).actions.find(x => x.open_pane);
+  const child = opened && JSON.parse(opened.result.text).child;
+  const names = { [lead]: '<lead>', [child]: '<child>' };
+  const tidy = v => JSON.parse(JSON.stringify(v, (k, x) => typeof x === 'string' ? Object.entries(names).reduce((s, [id, n]) => s.split(id).join(n), x) : x));
+  let file, identity = [], edits = [];
+  for (let i = 0; i < 100; i++) {
+    file = almncDb(almncHome);
+    if (file) {
+      const db = new DatabaseSync(file, { readOnly: true });
+      try {
+        identity = db.prepare('select session, lead, feature, try, role from identity order by role').all();
+        edits = db.prepare("select e.path, e.tool, a.feature, a.session as attempt_session, a.try from buildedit e join attempt a on a.id = e.attempt order by e.path").all();
+      } catch {}
+      db.close();
+    }
+    if (identity.length >= 2 && edits.length >= 2) break;
+    await sleep(200);
+  }
+  snap.cmd('sqlite3 ALMNC_HOME/.../almnc.db "select session, lead, feature, try, role from identity"', tidy(identity.map(r => ({ ...r }))));
+  snap.cmd('sqlite3 almnc.db "select e.path, e.tool, a.feature, a.session, a.try from buildedit e join attempt a on a.id = e.attempt"', tidy(edits.map(r => ({ ...r }))));
+  const row = s => identity.find(r => r.session === s);
+  snap.check('almnc stored the lead identity: orchestrator, its own lead, feature-a, attempt 2', row(lead)?.role === 'orchestrator' && row(lead)?.lead === lead && row(lead)?.feature === 'feature-a' && row(lead)?.try === 2);
+  snap.check('almnc stored the child identity: builder, lead = the lead session, feature-a, attempt 2', Boolean(child) && row(child)?.role === 'builder' && row(child)?.lead === lead && row(child)?.feature === 'feature-a' && row(child)?.try === 2);
+  const childEdit = edits.find(e => e.path === 'src/builder.rs');
+  const leadEdit = edits.find(e => e.path === 'src/orchestrator.rs');
+  snap.check("the child's edit is filed under the lead's attempt: feature-a, the lead session, try 2", childEdit?.feature === 'feature-a' && childEdit?.attempt_session === lead && childEdit?.try === 2);
+  snap.check("the lead's own edit stays under its own lead edits", leadEdit?.feature === 'lead edits' && leadEdit?.attempt_session === lead);
+  snap.say('requests almnc sent to its own upstream (sink): ' + (almncUp.seen.length ? almncUp.seen.join(', ') : 'none'));
+  snap.say('Not proven here: a real Claude Code session in each pane; the panes run the stand-in client.');
+  return snap.write();
+}
+
+function altLogs(dir, now) {
+  let seed = 20261207;
+  const rand = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 2 ** 32; };
+  const int = (lo, hi) => lo + Math.floor(rand() * (hi - lo));
+  const project = join(dir, 'projects', 'C--proof-alt');
+  mkdirSync(project, { recursive: true });
+  const entries = [];
+  const line = (ts, id, usage, extra = {}) => JSON.stringify({ type: 'assistant', timestamp: new Date(ts * 1000).toISOString(), sessionId: extra.session, message: { id, role: 'assistant', model: 'claude-proof', usage } }) + '\n';
+  const usage = () => ({ input_tokens: int(5, 4000), cache_read_input_tokens: int(20000, 120000), cache_creation_input_tokens: int(0, 12000), output_tokens: int(50, 2500) });
+  let n = 0;
+  const files = [];
+  for (let s = 0; s < 24; s++) {
+    const session = 'old-' + s;
+    const startAt = now - 8.5 * 86400 + s * 0.33 * 86400;
+    let text = '';
+    for (let t = 0; t < 120; t++) {
+      const ts = startAt + t * 90;
+      if (ts > now - 6 * 3600) break;
+      const u = usage();
+      const id = 'msg_' + (++n);
+      text += line(ts, id, { ...u, output_tokens: 1 }, { session }) + line(ts + 1, id, u, { session });
+      entries.push({ id, ts, u });
+    }
+    files.push(['old-' + s + '.jsonl', text]);
+  }
+  const session = 'live-session';
+  let text = '';
+  let last;
+  for (let t = 0; t < 60; t++) {
+    const ts = now - 3 * 3600 - 600 + t * 180 + (t === 59 ? 0 : 0);
+    const u = usage();
+    const id = 'msg_' + (++n);
+    text += JSON.stringify({ type: 'user', timestamp: new Date((ts - 5) * 1000).toISOString(), message: { role: 'user', content: 'step ' + t } }) + '\n';
+    text += line(ts, id, { ...u, output_tokens: 1 }, { session }) + line(ts + 1, id, u, { session });
+    entries.push({ id, ts, u, live: true });
+    last = u;
+  }
+  const finalTs = now - 120;
+  const fin = { input_tokens: 1234, cache_read_input_tokens: 98765, cache_creation_input_tokens: 4321, output_tokens: 777 };
+  const id = 'msg_' + (++n);
+  text += line(finalTs, id, fin, { session });
+  entries.push({ id, ts: finalTs, u: fin, live: true });
+  files.push([session + '.jsonl', text]);
+  for (const [name, body] of files) writeFileSync(join(project, name), body);
+  const bytes = files.reduce((a, [, b]) => a + Buffer.byteLength(b), 0);
+  return { transcript: join(project, session + '.jsonl'), entries, bytes, files: files.length, lines: files.reduce((a, [, b]) => a + b.split('\n').length - 1, 0) };
+}
+
+function altExpect(entries, now, b5, b7) {
+  const spent = u => u.input_tokens + u.output_tokens + u.cache_creation_input_tokens;
+  const live = entries.filter(e => e.ts <= now && e.ts >= now - 7 * 86400).sort((a, b) => a.ts - b.ts);
+  let start = null, used5 = 0;
+  for (const e of live) {
+    if (start === null || e.ts >= start + 5 * 3600) { start = e.ts; used5 = 0; }
+    used5 += spent(e.u);
+  }
+  if (start !== null && start + 5 * 3600 <= now) { start = null; used5 = 0; }
+  const used7 = live.reduce((a, e) => a + spent(e.u), 0);
+  const tok = n => n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : n >= 1000 ? Math.floor(n / 1000) + 'k' : String(n);
+  const clock = t => { const s = ((Math.floor(t) % 86400) + 86400) % 86400; return String(Math.floor(s / 3600)).padStart(2, '0') + ':' + String(Math.floor(s % 3600 / 60)).padStart(2, '0') + 'Z'; };
+  const rate = start === null ? 0 : used5 / Math.max(now - start, 60);
+  const hit = start !== null && used5 > 0 ? (used5 >= b5 ? now : now + (b5 - used5) / rate) : null;
+  const mine = entries.filter(e => e.live);
+  const last = mine.at(-1).u;
+  const sum = k => mine.reduce((a, e) => a + e.u[k], 0);
+  const commas = n => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  return {
+    used5, used7, start, tok, clock,
+    ctx: 'ctx ' + (last.input_tokens + last.cache_read_input_tokens + last.cache_creation_input_tokens) + ' tok',
+    h5: '5h ' + tok(used5) + ' (' + Math.round(used5 * 100 / b5) + '%)',
+    d7: '7d ' + tok(used7) + ' (' + Math.round(used7 * 100 / b7) + '%)',
+    limit: hit !== null && hit < start + 5 * 3600 ? 'limit ~' + clock(hit) : null,
+    reset: start === null ? null : 'reset ' + clock(start + 5 * 3600),
+    meter: 'turn ' + mine.length + ' | total in ' + commas(sum('input_tokens') + sum('cache_read_input_tokens') + sum('cache_creation_input_tokens')) + ' (cached ' + commas(sum('cache_read_input_tokens')) + ') out ' + commas(sum('output_tokens'))
+  };
+}
+
+const median = xs => { const s = [...xs].sort((a, b) => a - b); return s[Math.floor(s.length / 2)]; };
+
+async function altEffectiveness() {
+  const title = 'ALT effectiveness: the real alt binary as the PostToolUse hook of an almux-launched session';
+  if (!LIVE_ALT) return skip('20', 'alt-effectiveness', title, 'ALMUX_PROOF_ALT is not set. Set it to a real alt executable to run this proof.');
+  const snap = new Snapshot('20', 'alt-effectiveness', title);
+  const b5 = 800000, b7 = 40000000;
+  const up = await upstream();
+  const home = makeHome('alt-live');
+  const configDir = join(TMP, 'alt-live-config');
+  const now = Date.now() / 1000;
+  const logs = altLogs(configDir, now);
+  writeFileSync(join(home, 'profiles.json'), JSON.stringify({ work: { configDir, alt: { budget5h: b5, budget7d: b7 } } }, null, 2));
+  snap.say('Synthetic Claude session logs under the profile configDir/projects: ' + logs.files + ' files, ' + logs.lines + ' lines, ' + logs.bytes + ' bytes, spread over 8.5 days (entries older than 7 days must not count). Each assistant message is logged twice, first with output_tokens 1 and then with the final count, as streaming does; the larger count must win. The live session ends with a request 2 minutes ago.');
+  snap.say('profiles.json: work = { configDir, alt: { budget5h: ' + b5 + ', budget7d: ' + b7 + ' } }; ALMUX_ALT = ALMUX_PROOF_ALT; XDG_CACHE_HOME points at a fresh folder so alt never touches the real cache.');
+  const svc = await serve(home, up);
+  const workdir = join(TMP, 'alt-live-project');
+  mkdirSync(workdir, { recursive: true });
+  const toolOutput = 'x'.repeat(4000);
+  const input = JSON.stringify({ session_id: 'live-session', transcript_path: logs.transcript, hook_event_name: 'PostToolUse', tool_name: 'Read', tool_input: { file_path: 'src/main.rs' }, tool_response: { type: 'text', file: { filePath: 'src/main.rs', content: toolOutput } } });
+  const cache = join(TMP, 'alt-live-cache');
+  const r = await launch(['run', 'work', 'reviewer'], { ...svc.env, ALMUX_ALT: LIVE_ALT, STANDIN_ALT_HOOK: '1', STANDIN_ALT_INPUT: input, XDG_CACHE_HOME: cache }, workdir);
+  const ran = standin(sessionOf(r.stderr));
+  const hook = ran.actions.find(x => x.alt_hook)?.alt_hook;
+  snap.cmd('almux run work reviewer   (stand-in claude runs the PostToolUse hook from --settings with a Read result of 4000 characters)', '[exit ' + r.status + ']');
+  snap.say('stand-in claude saw CLAUDE_CONFIG_DIR=' + ran.env.CLAUDE_CONFIG_DIR + ' ALT_BUDGET_5H=' + ran.env.ALT_BUDGET_5H + ' ALT_BUDGET_7D=' + ran.env.ALT_BUDGET_7D);
+  snap.say('hook command in --settings: ' + (hook?.command ?? hook));
+  let note = '';
+  try { note = JSON.parse(hook.output).hookSpecificOutput.additionalContext; } catch {}
+  snap.say('real alt output: ' + (hook?.output ?? ''));
+  const later = Date.now() / 1000;
+  const want = altExpect(logs.entries, now, b5, b7);
+  const wantLater = altExpect(logs.entries, later, b5, b7);
+  const fields = note.replace(/^\[alt\] /, '').split(' | ');
+  const textLen = v => typeof v === 'string' ? [...v].length : v && typeof v === 'object' ? Object.values(v).reduce((a, x) => a + textLen(x), 0) : 0;
+  const outField = 'this output ~' + Math.ceil(textLen(JSON.parse(input).tool_response) / 4) + ' tok';
+  snap.say('expected from the logs (computed by this script from the entries it wrote):\n  ' + [want.ctx, 'cache warm', want.meter, outField, want.h5, want.d7, want.limit, want.reset].filter(Boolean).join(' | '));
+  snap.check('the hook in the almux launch is the real alt and it printed a note', /hook claude$/.test(hook?.command || '') && note.startsWith('[alt] '));
+  snap.check('the launch carries the profile budgets', ran.env.ALT_BUDGET_5H === String(b5) && ran.env.ALT_BUDGET_7D === String(b7) && ran.env.CLAUDE_CONFIG_DIR === configDir);
+  snap.check('ctx is exact: input + cache read + cache creation of the last usage entry (' + want.ctx + ')', fields.includes(want.ctx));
+  snap.check('the cache is reported warm (last request 2 minutes ago, 5 minute cache)', fields.includes('cache warm'));
+  snap.check('the session meter matches the transcript (turns, input, cached, output)', note.includes(want.meter));
+  snap.check('the output size is the string text of tool_response / 4 (' + outField + ')', fields.includes(outField));
+  snap.check('5h total and percentage match the logs (' + want.h5 + ')', fields.includes(want.h5) || fields.includes(wantLater.h5));
+  snap.check('7d total and percentage match the logs, the 8-day-old entries excluded and streamed duplicates counted once (' + want.d7 + ')', fields.includes(want.d7) || fields.includes(wantLater.d7));
+  snap.check('reset time matches the start of the 5h window + 5 h (' + want.reset + ')', fields.includes(want.reset));
+  snap.check('the limit forecast matches the 5h rate (' + want.limit + ')', want.limit === null ? !note.includes('limit ~') : fields.includes(want.limit) || fields.includes(wantLater.limit));
+  const chars = note.length;
+  const tokens = Math.ceil(chars / 4);
+  const perRequest = median(logs.entries.filter(e => e.live).map(e => e.u.input_tokens + e.u.output_tokens + e.u.cache_creation_input_tokens));
+  const context = median(logs.entries.filter(e => e.live).map(e => e.u.input_tokens + e.u.cache_read_input_tokens + e.u.cache_creation_input_tokens));
+  const env = { ...process.env, CLAUDE_CONFIG_DIR: configDir, ALT_BUDGET_5H: String(b5), ALT_BUDGET_7D: String(b7) };
+  const time = cacheDir => { const t = process.hrtime.bigint(); const res = spawnSync(LIVE_ALT, ['hook', 'claude'], { input, env: { ...env, XDG_CACHE_HOME: cacheDir }, encoding: 'utf8' }); const ms = Number(process.hrtime.bigint() - t) / 1e6; return res.status === 0 ? ms : NaN; };
+  const cold = Array.from({ length: 20 }, (_, i) => time(join(TMP, 'alt-cold-' + i)));
+  const warmDir = join(TMP, 'alt-warm');
+  time(warmDir);
+  const warm = Array.from({ length: 20 }, () => time(warmDir));
+  const sec = x => (x / 1000).toFixed(4) + ' s';
+  snap.say('MEASUREMENTS');
+  snap.say('note size: ' + chars + ' characters, about ' + tokens + ' tokens at 4 characters per token (no tokenizer was run)');
+  snap.say('the same note goes after every tool call: ' + tokens + ' tokens per call is ' + (100 * tokens / perRequest).toFixed(1) + '% of the median tokens one request of this session spends (' + perRequest + ', input + output + cache writes) and ' + (100 * tokens / context).toFixed(2) + '% of its median context (' + context + ')');
+  const calls = logs.entries.filter(e => e.live).length;
+  snap.say('if each of the ' + calls + ' requests of the live session had one tool call, the notes add about ' + calls * tokens + ' tokens of input, ' + (100 * calls * tokens / want.used5).toFixed(2) + '% of the ' + want.used5 + ' tokens the 5h window reports (each note is also re-read from cache on later requests; that is not counted here)');
+  snap.say('hook latency, alt hook claude run directly, ' + logs.bytes + ' bytes of logs: cold (fresh cache, full 7-day scan) median of 20 = ' + sec(median(cold)) + ', min ' + sec(Math.min(...cold)) + ', max ' + sec(Math.max(...cold)));
+  snap.say('hook latency, warm (cache filled, within ALT_SCAN_SECS) median of 20 = ' + sec(median(warm)) + ', min ' + sec(Math.min(...warm)) + ', max ' + sec(Math.max(...warm)));
+  snap.check('every timed hook run exited 0', [...cold, ...warm].every(x => Number.isFinite(x)));
+  snap.check('a warm hook call is faster than a cold one', median(warm) < median(cold));
+  snap.say('NOT PROVEN: whether a real model reads the note and changes what it does (spawns fewer panes, compacts earlier, stops before the limit). No paired run with the real Claude CLI was made here; a scripted reader would only show what the script was told to do. The numbers above show the note is accurate against the logs and what it costs, not that it helps.');
   return snap.write();
 }
 
@@ -1133,6 +1465,7 @@ async function main() {
     console.log(nn + ' ' + name + ': ' + result);
   };
   const slow = record('04', 'keepalive', 'phase 4', keepalive);
+  const live = record('18', 'live-compaction', 'live almnc', liveCompaction);
   let routed;
   await record('01', 'login-routing', 'phase 1', async () => { routed = await routing(); return routed.snap; });
   await record('02', 'status', 'phase 1', () => status(routed.svc));
@@ -1150,7 +1483,10 @@ async function main() {
   await record('10', 'learning', 'phase 8', learning);
   await record('15', 'pane-limits', 'session launching', paneLimitsProof);
   await record('16', 'keepalive-stops', 'keepalive stop rules', keepaliveStops);
+  await record('19', 'live-worker-identity', 'live almnc', liveIdentity);
+  await record('20', 'alt-effectiveness', 'live alt', altEffectiveness);
   await slow;
+  await live;
   for (const [nn, name, why] of NOT_BUILT) {
     writeFileSync(join(SNAPSHOTS, nn + '-' + name + '.txt'), name + '\n\nNOT BUILT: ' + why + '\n');
     results.push([nn, name, '', 'NOT BUILT']);

@@ -1,0 +1,50 @@
+Live worker identity: a lead and its builder pane reach the real almnc worker, and the child edit links to the lead
+===================================================================================================================
+
+almux serve runs the real almnc worker (ALMUX_ALMNC = ALMUX_PROOF_ALMNC, fresh ALMNC_HOME). The Claude client is the stand-in: each session sends one request with an Edit tool, and the fake upstream answers with an Edit tool_use on src/<role>.rs, so almnc has an edit to file.
+$ PSMUX_PANE=%1 ALMUX_FEATURE=feature-a ALMUX_ATTEMPT=2 almux mailbox run --orchestrator (opens builder pane "build")
+[exit 0] almux mailbox session <uuid-1>
+$ sqlite3 ALMNC_HOME/.../almnc.db "select session, lead, feature, try, role from identity"
+[
+  {
+    "session": "<child>",
+    "lead": "<lead>",
+    "feature": "feature-a",
+    "try": 2,
+    "role": "builder"
+  },
+  {
+    "session": "<lead>",
+    "lead": "<lead>",
+    "feature": "feature-a",
+    "try": 2,
+    "role": "orchestrator"
+  }
+]
+$ sqlite3 almnc.db "select e.path, e.tool, a.feature, a.session, a.try from buildedit e join attempt a on a.id = e.attempt"
+[
+  {
+    "path": "src/builder.rs",
+    "tool": "Edit",
+    "feature": "feature-a",
+    "attempt_session": "<lead>",
+    "try": 2
+  },
+  {
+    "path": "src/orchestrator.rs",
+    "tool": "Edit",
+    "feature": "lead edits",
+    "attempt_session": "<lead>",
+    "try": 0
+  }
+]
+requests almnc sent to its own upstream (sink): none
+Not proven here: a real Claude Code session in each pane; the panes run the stand-in client.
+
+CHECKS
+[PASS] almnc stored the lead identity: orchestrator, its own lead, feature-a, attempt 2
+[PASS] almnc stored the child identity: builder, lead = the lead session, feature-a, attempt 2
+[PASS] the child's edit is filed under the lead's attempt: feature-a, the lead session, try 2
+[PASS] the lead's own edit stays under its own lead edits
+
+RESULT: PASS
