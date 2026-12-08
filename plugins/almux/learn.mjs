@@ -5,9 +5,10 @@ const usage='usage: almux learn list | show <id> | approve <id> | reject <id> | 
 export const OWNER_COMMANDS=['learn','adopt','unadopt','assign','role new','admin-mcp'];
 
 export function ownerDeny() {
-  const launchers=['almux','almux.exe','*/almux','*/almux.exe','*\\almux','*\\almux.exe'];
+  const launchers=['almux','almux.exe','*/almux','*/almux.exe','*\\almux','*\\almux.exe','*almux"','*almux.exe"',"*almux'","*almux.exe'"];
   return ['Bash','PowerShell'].flatMap(tool=>OWNER_COMMANDS.flatMap(c=>[
-    ...launchers.flatMap(l=>[tool+'('+l+' '+c+':*)',tool+'('+l+' mailbox '+c+':*)']),tool+'(*mailbox.mjs '+c+':*)']));
+    ...launchers.flatMap(l=>[tool+'('+l+' '+c+':*)',tool+'('+l+' mailbox '+c+':*)']),...['*mailbox.mjs ','*mailbox.mjs" ',"*mailbox.mjs' ",'cargo run *almux* -- ','cargo run *almux* -- mailbox ']
+      .map(p=>tool+'('+p+c+':*)')]));
 }
 
 export function learnCli(db,ctx,args) {

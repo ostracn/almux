@@ -116,7 +116,7 @@ test('a role proposal reaches the owner inbox and only the owner CLI can approve
   const home=mkdtempSync(join(tmpdir(),'catalog-approve-'));
   t.after(()=>rmSync(home,{recursive:true,force:true}));
   const script=fileURLToPath(new URL('../mailbox.mjs',import.meta.url));
-  const run=(args,env)=>spawnSync(process.execPath,[script,...args],{encoding:'utf8',env:{...process.env,ALMUX_HOME:home,ALMUX_PROFILE:'work',ALMUX_SESSION_ID:'s1',ALMUX_ROLE:'',...env}});
+  const run=(args,env)=>spawnSync(process.execPath,[script,...args],{encoding:'utf8',env:{...process.env,ALMUX_HOME:home,ALMUX_PROFILE:'work',ALMUX_SESSION_ID:'s1',ALMUX_ROLE:'',ALMUX_SESSION:'',...env}});
   const db=openMailbox(home);
   const proposal=roleCatalog(db,{profile:'work',role:'reviewer',session:'s1'},()=>{},({role,proposal})=>{
     db.prepare('INSERT INTO mailbox_sessions(profile,session) VALUES(?,?)').run('work','marker-'+proposal);}).catalog_revise({base:0,reason:'Allow all',evidence:'none',
@@ -218,7 +218,7 @@ test('the owner terminal lists and approves a proposal from an almux run session
   t.after(()=>rmSync(home,{recursive:true,force:true}));
   const script=fileURLToPath(new URL('../mailbox.mjs',import.meta.url));
   const env={...process.env,ALMUX_HOME:home,CLAUDE_CONFIG_DIR:join(home,'claude-config')};
-  for(const key of ['ALMUX_PROFILE','ALMUX_ROLE','ALMUX_SESSION_ID'])delete env[key];
+  for(const key of ['ALMUX_PROFILE','ALMUX_ROLE','ALMUX_SESSION_ID','ALMUX_SESSION'])delete env[key];
   const run=words=>spawnSync(process.execPath,[script,'learn',...words],{encoding:'utf8',env});
   const db=openMailbox(home);
   const {proposal}=roleCatalog(db,{profile:'default',role:'reviewer',session:'s1'},()=>{}).catalog_revise({base:0,reason:'Checklist',evidence:'e',
