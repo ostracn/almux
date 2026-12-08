@@ -116,7 +116,7 @@ test('a role proposal reaches the owner inbox and only the owner CLI can approve
   const home=mkdtempSync(join(tmpdir(),'catalog-approve-'));
   t.after(()=>rmSync(home,{recursive:true,force:true}));
   const script=fileURLToPath(new URL('../mailbox.mjs',import.meta.url));
-  const run=(args,env)=>spawnSync(process.execPath,[script,...args],{encoding:'utf8',env:{...process.env,ALMUX_HOME:home,ALMUX_PROFILE:'work',ALMUX_SESSION_ID:'s1',ALMUX_ROLE:'',ALMUX_SESSION:'',...env}});
+  const run=(args,env)=>spawnSync(process.execPath,[script,...args],{encoding:'utf8',env:{...process.env,ALMUX_HOME:home,ALMUX_PROFILE:'work',ALMUX_SESSION_ID:'',ALMUX_ROLE:'',ALMUX_SESSION:'',...env}});
   const db=openMailbox(home);
   const proposal=roleCatalog(db,{profile:'work',role:'reviewer',session:'s1'},()=>{},({role,proposal})=>{
     db.prepare('INSERT INTO mailbox_sessions(profile,session) VALUES(?,?)').run('work','marker-'+proposal);}).catalog_revise({base:0,reason:'Allow all',evidence:'none',
@@ -126,7 +126,7 @@ test('a role proposal reaches the owner inbox and only the owner CLI can approve
   const input=JSON.stringify({role:'reviewer',proposal:proposal.proposal});
   const id=String(proposal.proposal);
   for(const words of [['list'],['show',id],['approve',id],['reject',id],['rollback','reviewer','0']]) {
-    for(const env of [{ALMUX_ROLE:'reviewer'},{ALMUX_SESSION:'launched'}]) {
+    for(const env of [{ALMUX_ROLE:'reviewer'},{ALMUX_SESSION:'launched'},{ALMUX_SESSION_ID:'s1'}]) {
       const r=run(['learn',...words],env);
       assert.equal(r.status,1); assert.match(r.stderr,/Only the owner/);
     }
@@ -182,18 +182,40 @@ test('free-form role labels keep the mailbox working and map to a catalog name',
   } finally { rmSync(home,{recursive:true,force:true}); }
 });
 
-function deniedBy(rules,command) {
+const ruleRegExp=body=>{
+  const legacy=body.endsWith(':*');
+  const text=legacy?body.slice(0,-2)+' *':body;
+  const stars=text.split('*').length-1;
+  const bare=stars===1 && text.endsWith(' *');
+  const escaped=text.split('*').map(s=>[...s].map(c=>/[A-Za-z0-9 ]/.test(c)?c:String.fromCharCode(92)+'u'+c.charCodeAt(0).toString(16).padStart(4,'0')).join('')).join('.*');
+  return new RegExp('^'+(bare?escaped.slice(0,-3)+'(?: .*)?':escaped)+'$','s');
+};
+
+// Semantics from https://code.claude.com/docs/en/permissions: * matches any text anywhere, a sole trailing
+// " *" also matches the bare command, :* is a trailing-only equivalent, compound commands are split on
+// && || ; | & and newlines (PowerShell: | ; && ||), and a deny rule matches past leading VAR=value.
+function deniedBy(rules,command,tool='Bash') {
+  const split=tool==='Bash'?/&&|\|\||\|&|[;|&\n]/:/&&|\|\||[;|\n]/;
+  const subs=[command,...command.split(split)].map(s=>s.trim().replace(tool==='Bash'?/^/:/^&\s+/,'')).filter(Boolean);
+  const stripped=s=>{let r=s;while(/^[A-Za-z_][A-Za-z0-9_]*=\S*\s+/.test(r))r=r.replace(/^[A-Za-z_][A-Za-z0-9_]*=\S*\s+/,'');return r;};
+  const wanted=[...new Set(subs.flatMap(s=>[s,stripped(s)]))];
   return rules.some(rule=>{
-    const m=/^Bash\((.*)\)$/s.exec(rule);
-    if(!m)return false;
-    const legacy=m[1].endsWith(':*');
-    const body=legacy?m[1].slice(0,-2):m[1];
-    let pattern=body.split('*').map(s=>[...s].map(c=>/[A-Za-z0-9 ]/.test(c)?c:String.fromCharCode(92)+'u'+c.charCodeAt(0).toString(16).padStart(4,'0')).join('')).join('.*');
-    if(legacy)pattern+='(?: .*)?';
-    else if(pattern.endsWith(' .*'))pattern=pattern.slice(0,-3)+'(?: .*)?';
-    return new RegExp('^'+pattern+'$','s').test(command);
+    const m=/^(Bash|PowerShell)\((.*)\)$/s.exec(rule);
+    return m && m[1]===tool && wanted.some(c=>ruleRegExp(m[2]).test(c));
   });
 }
+
+test('deniedBy follows the documented Bash rule syntax',()=>{
+  assert.ok(deniedBy(['Bash(ls *)'],'ls')); assert.ok(deniedBy(['Bash(ls *)'],'ls -la'));
+  assert.equal(deniedBy(['Bash(ls *)'],'lsof'),false); assert.ok(deniedBy(['Bash(ls*)'],'lsof'));
+  assert.ok(deniedBy(['Bash(ls:*)'],'ls -la')); assert.ok(deniedBy(['Bash(git log * main)'],'git log -5 main'));
+  assert.equal(deniedBy(['Bash(git log * main)'],'git log main'),false);
+  assert.equal(deniedBy(['Bash(* --help *)'],'npm --help'),false); assert.ok(deniedBy(['Bash(* --help *)'],'npm --help x'));
+  assert.equal(deniedBy(['Bash(git:* push)'],'git push'),false);
+  assert.ok(deniedBy(['Bash(rm *)'],'echo hi && FOO=bar rm -rf tmp'));
+  assert.equal(deniedBy(['Bash(rm *)'],'echo hi'),false); assert.equal(deniedBy(['Bash(rm *)'],'x',"PowerShell"),false);
+});
+
 test('launch deny rules match every way a session invokes an owner command, and only those',()=>{
   const rules=ownerDeny();
   const owner=['learn approve 3','learn rollback reviewer 0','adopt ./plugin','unadopt x','assign work reviewer x','role new helper','admin-mcp'];
@@ -235,12 +257,11 @@ test('the owner terminal lists and approves a proposal from an almux run session
 test('launch deny rules match a quoted launcher path and the PowerShell call operator',()=>{
   const rules=ownerDeny();
   const B=String.fromCharCode(92);
-  const powershell=rules.filter(r=>r.startsWith('PowerShell(')).map(r=>'Bash'+r.slice('PowerShell'.length));
-  for(const command of ['"C:/Users/me/.cargo/bin/almux.exe" learn approve 3',"'/c/Program Files/almux/almux' learn approve 3",
+    for(const command of ['"C:/Users/me/.cargo/bin/almux.exe" learn approve 3',"'/c/Program Files/almux/almux' learn approve 3",
     'node "C:/src/almux/plugins/almux/mailbox.mjs" learn approve 3'])
     assert.ok(deniedBy(rules,command),'not denied: '+command);
   for(const command of ['& "C:'+B+'Users'+B+'me'+B+'.cargo'+B+'bin'+B+'almux.exe" learn approve 3',"& 'C:"+B+'Program Files'+B+'almux'+B+"almux.exe' learn approve 3"])
-    assert.ok(deniedBy(powershell,command),'not denied in PowerShell: '+command);
+    assert.ok(deniedBy(rules,command,'PowerShell'),'not denied in PowerShell: '+command);
 });
 
 test('launch deny rules match an owner command run through cargo run in the almux repository',()=>{

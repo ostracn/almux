@@ -101,7 +101,7 @@ Only the main thread of a session with cache marks is kept, never sub-agents, fo
 
 ## Roles, plugins and the proof suite
 
-Owner commands (refused when `ALMUX_ROLE` is set, and denied to every launched session by Claude Code permission rules; neither stops a model that deliberately works around permissions; see the [mailbox guide](plugins/almux/README.md)):
+Owner commands (refused when `ALMUX_ROLE`, `ALMUX_SESSION` or `ALMUX_SESSION_ID` is set, and denied to every launched session by Claude Code `Bash(...)` and `PowerShell(...)` rules written in the [documented syntax](https://code.claude.com/docs/en/permissions): `*` anywhere, a trailing ` *` also matching the bare command, no `:*`. These are guards, not a security boundary: a session that edits the database directly, or runs outside Claude Code's permission checks, is not stopped, and no TTY check is made because it would break scripted owner use; see the [mailbox guide](plugins/almux/README.md)):
 
 ```sh
 almux role list | show <role> | new <role> [--description text] [--prompt text]
@@ -113,7 +113,7 @@ almux admin-mcp                     # owner-only MCP server for the same actions
 almux learn list | show <id> | approve <id> | reject <id> | rollback <role> <revision>
 ```
 
-A git source (`https://`, `ssh://`, `git@`, `file://` or GitHub `owner/repo`) is fetched shallowly with the `git` CLI into quarantine, at its default branch or at the `#ref` (branch, tag or commit), then scanned and pinned like a local directory. The provenance file records the URL, the ref and the resolved commit. A local directory of the same name wins over the `owner/repo` shorthand.
+A git source (`https://`, `ssh://`, `git@`, `file://` or GitHub `owner/repo`) is fetched shallowly with the `git` CLI into quarantine, at its default branch or at the `#ref` (branch, tag or commit), then scanned and pinned like a local directory. The provenance file records the URL, the ref and the resolved commit. A local directory of the same name wins over the `owner/repo` shorthand. Behind a proxy that needs basic auth, set `GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.proxyAuthMethod GIT_CONFIG_VALUE_0=basic`.
 
 Each session also carries an identity (role, lead, feature, attempt, project) that the proxy passes to the almnc worker and shows in `almux status --json`.
 

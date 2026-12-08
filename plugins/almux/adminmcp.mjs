@@ -19,7 +19,7 @@ let home;
 
 // Owner-only MCP server. It is never added to a launch: the owner registers it with claude mcp add.
 export async function adminMcp(almuxHome, env) {
-  if (env.ALMUX_ROLE || env.ALMUX_SESSION) throw new Error('Only the owner can run the admin server, not a role session');
+  if (env.ALMUX_ROLE || env.ALMUX_SESSION || env.ALMUX_SESSION_ID) throw new Error('Only the owner can run the admin server, not a role session');
   home = almuxHome;
   const tools = defs.map(([name, description, properties, required]) => ({ name, description, inputSchema: { type: 'object', properties, required, additionalProperties: false } }));
   const send = m => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...m }) + '\n');

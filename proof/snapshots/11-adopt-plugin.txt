@@ -111,7 +111,65 @@ almux mailbox: Invalid git ref after #: --upload-pack=x
 mailbox exited with exit code: 1
 [exit 1]
 catalog entries left after the failures: []
-Not covered: a real https or ssh remote (no network in the proof) and the owner/repo shorthand, which only expands to https://github.com/owner/repo.git.
+$ [ALMUX_PROOF_NET=1] almux adopt https://github.com/obra/superpowers-lab.git   (real https clone)
+{
+  "name": "superpowers-lab",
+  "origin": "https://github.com/obra/superpowers-lab.git",
+  "commit": "51111f74f24058117752d9aa917cb19859f8ec86",
+  "pinned": "7d73740178392a8df66a2bbcd410efaea8e3613b2c0e9c424cd77085b4521831",
+  "files": 15,
+  "findings": [
+    ".claude-plugin/plugin.json: runs code or configures Claude",
+    ".gitignore: runs code or configures Claude",
+    "LICENSE: runs code or configures Claude",
+    "skills/finding-duplicate-functions/SKILL.md: frontmatter or inline command",
+    "skills/finding-duplicate-functions/scripts/extract-functions.sh: runs code or configures Claude",
+    "skills/finding-duplicate-functions/scripts/generate-report.sh: runs code or configures Cla
+$ [ALMUX_PROOF_NET=1] almux unadopt superpowers-lab   (cleanup)
+Removed superpowers-lab
+$ [ALMUX_PROOF_NET=1] almux adopt obra/superpowers-lab#main   (owner/repo shorthand with a branch ref)
+{
+  "name": "superpowers-lab",
+  "origin": "https://github.com/obra/superpowers-lab.git",
+  "ref": "main",
+  "commit": "51111f74f24058117752d9aa917cb19859f8ec86",
+  "pinned": "7d73740178392a8df66a2bbcd410efaea8e3613b2c0e9c424cd77085b4521831",
+  "files": 15,
+  "findings": [
+    ".claude-plugin/plugin.json: runs code or configures Claude",
+    ".gitignore: runs code or configures Claude",
+    "LICENSE: runs code or configures Claude",
+    "skills/finding-duplicate-functions/SKILL.md: frontmatter or inline command",
+    "skills/finding-duplicate-functions/scripts/extract-functions.sh: runs code or configures Claude",
+    "skills/finding-duplicate-functions/scripts/generate-report.sh: runs code
+$ [ALMUX_PROOF_NET=1] almux unadopt superpowers-lab   (cleanup)
+Removed superpowers-lab
+$ [ALMUX_PROOF_NET=1] almux adopt obra/superpowers-lab#51111f74f24058117752d9aa917cb19859f8ec86   (shorthand with a commit ref)
+{
+  "name": "superpowers-lab",
+  "origin": "https://github.com/obra/superpowers-lab.git",
+  "ref": "51111f74f24058117752d9aa917cb19859f8ec86",
+  "commit": "51111f74f24058117752d9aa917cb19859f8ec86",
+  "pinned": "7d73740178392a8df66a2bbcd410efaea8e3613b2c0e9c424cd77085b4521831",
+  "files": 15,
+  "findings": [
+    ".claude-plugin/plugin.json: runs code or configures Claude",
+    ".gitignore: runs code or configures Claude",
+    "LICENSE: runs code or configures Claude",
+    "skills/finding-duplicate-functions/SKILL.md: frontmatter or inline command",
+    "skills/finding-duplicate-functions/scripts/extract-functions.sh: runs code or configures Claude",
+    "skills/finding-duplicate-functions/sc
+$ [ALMUX_PROOF_NET=1] almux unadopt superpowers-lab   (cleanup)
+Removed superpowers-lab
+$ [ALMUX_PROOF_NET=1] almux adopt ssh://git@github.com/obra/superpowers-lab.git   (ssh URL, clone attempted)
+almux mailbox: git fetch failed: git@github.com: Permission denied (publickey).
+fatal: Could not read from remote repository.
+
+Please make sure you have the correct access rights
+and the repository exists.
+mailbox exited with exit code: 1
+[exit 1]
+Network step ran against github.com/obra/superpowers-lab (https proxy basic auth via http.proxyAuthMethod=basic). ssh result: clone attempted and failed (no usable ssh credentials or route here), so a successful ssh clone is unverified.
 
 CHECKS
 [PASS] adopt succeeds and pins the plugin
@@ -126,6 +184,10 @@ CHECKS
 [PASS] a git URL is adopted at the remote head, with the URL as origin and the resolved commit pinned in the provenance
 [PASS] the remote copy verifies against its pin
 [PASS] a #ref suffix adopts that tag and records ref and commit
+[PASS] a real https URL is cloned and pinned to a 40-hex commit with the URL as origin
+[PASS] owner/repo#main expands to the https URL, records ref main and resolves to a commit
+[PASS] owner/repo#<commit> adopts exactly that commit
+[PASS] an ssh URL is parsed as a git source and the clone is attempted: it adopts, or fails as a git fetch error with nothing left adopted
 [PASS] an unknown ref and an option-shaped ref are refused and leave nothing adopted
 
 RESULT: PASS

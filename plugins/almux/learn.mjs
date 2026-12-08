@@ -4,11 +4,15 @@ const usage='usage: almux learn list | show <id> | approve <id> | reject <id> | 
 
 export const OWNER_COMMANDS=['learn','adopt','unadopt','assign','role new','admin-mcp'];
 
+// Rule syntax: https://code.claude.com/docs/en/permissions (Bash and PowerShell rules). A * matches any
+// text anywhere in the pattern, a trailing " *" matches the bare command only when it is the sole *,
+// :* is an equivalent trailing form, compound commands are split, and deny rules match past any
+// leading VAR=value. Both forms are listed so a launcher path with its own * still matches a bare command.
 export function ownerDeny() {
   const launchers=['almux','almux.exe','*/almux','*/almux.exe','*\\almux','*\\almux.exe','*almux"','*almux.exe"',"*almux'","*almux.exe'"];
-  return ['Bash','PowerShell'].flatMap(tool=>OWNER_COMMANDS.flatMap(c=>[
-    ...launchers.flatMap(l=>[tool+'('+l+' '+c+':*)',tool+'('+l+' mailbox '+c+':*)']),...['*mailbox.mjs ','*mailbox.mjs" ',"*mailbox.mjs' ",'cargo run *almux* -- ','cargo run *almux* -- mailbox ']
-      .map(p=>tool+'('+p+c+':*)')]));
+  const scripts=['*mailbox.mjs ','*mailbox.mjs" ',"*mailbox.mjs' ",'cargo run *almux* -- ','cargo run *almux* -- mailbox '];
+  return ['Bash','PowerShell'].flatMap(tool=>OWNER_COMMANDS.flatMap(c=>
+    [...launchers.flatMap(l=>[l+' '+c,l+' mailbox '+c]),...scripts.map(p=>p+c)].flatMap(p=>[tool+'('+p+')',tool+'('+p+' *)'])));
 }
 
 export function learnCli(db,ctx,args) {

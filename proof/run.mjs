@@ -544,7 +544,35 @@ async function adoptProof() {
   const badRef = runRemote('adopt', url + '#nosuchref');
   const badSyntax = runRemote('adopt', url + '#--upload-pack=x');
   snap.say('catalog entries left after the failures: ' + JSON.stringify(existsSync(join(home, 'catalog')) ? readdirSync(join(home, 'catalog')) : []));
-  snap.say('Not covered: a real https or ssh remote (no network in the proof) and the owner/repo shorthand, which only expands to https://github.com/owner/repo.git.');
+  const netChecks = [];
+  if (process.env.ALMUX_PROOF_NET === '1') {
+    const netEnv = { ...env, GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'http.proxyAuthMethod', GIT_CONFIG_VALUE_0: 'basic' };
+    const netRun = (label, ...args) => {
+      const r = almux(netEnv, args);
+      const text = (r.stdout + r.stderr).split('\n').filter(l => !/ExperimentalWarning|trace-warnings/.test(l)).join('\n').split(home).join('<home>').trim();
+      snap.cmd('[ALMUX_PROOF_NET=1] almux ' + args.join(' ') + '   (' + label + ')', text.slice(0, 700) + (r.exit ? '\n[exit ' + r.exit + ']' : ''));
+      return r;
+    };
+    const parse = r => { try { return JSON.parse(r.stdout); } catch { return {}; } };
+    const repo = 'obra/superpowers-lab';
+    const https = netRun('real https clone', 'adopt', 'https://github.com/' + repo + '.git');
+    const pinned = parse(https);
+    netRun('cleanup', 'unadopt', 'superpowers-lab');
+    const short = netRun('owner/repo shorthand with a branch ref', 'adopt', repo + '#main');
+    const shortOut = parse(short);
+    netRun('cleanup', 'unadopt', 'superpowers-lab');
+    const byCommit = netRun('shorthand with a commit ref', 'adopt', repo + '#' + (pinned.commit || 'missing'));
+    netRun('cleanup', 'unadopt', 'superpowers-lab');
+    const ssh = netRun('ssh URL, clone attempted', 'adopt', 'ssh://git@github.com/' + repo + '.git');
+    netChecks.push(
+      ['a real https URL is cloned and pinned to a 40-hex commit with the URL as origin', https.exit === 0 && /^[0-9a-f]{40}$/.test(pinned.commit || '') && pinned.origin === 'https://github.com/' + repo + '.git'],
+      ['owner/repo#main expands to the https URL, records ref main and resolves to a commit', short.exit === 0 && shortOut.ref === 'main' && shortOut.origin === 'https://github.com/' + repo + '.git' && /^[0-9a-f]{40}$/.test(shortOut.commit || '')],
+      ['owner/repo#<commit> adopts exactly that commit', byCommit.exit === 0 && parse(byCommit).commit === pinned.commit],
+      ['an ssh URL is parsed as a git source and the clone is attempted: it adopts, or fails as a git fetch error with nothing left adopted',
+        (ssh.exit === 0 && /^[0-9a-f]{40}$/.test(parse(ssh).commit || '')) || (ssh.exit !== 0 && /git fetch failed/.test(ssh.stdout + ssh.stderr) && !existsSync(join(home, 'catalog', 'superpowers-lab')))]);
+    snap.say('Network step ran against github.com/' + repo + ' (https proxy basic auth via http.proxyAuthMethod=basic). ssh result: ' + (ssh.exit === 0 ? 'cloned over ssh' : 'clone attempted and failed (no usable ssh credentials or route here), so a successful ssh clone is unverified') + '.');
+  } else
+    snap.say('Not covered here: a real https or ssh remote and the owner/repo shorthand; run with ALMUX_PROOF_NET=1 to add them.');
   snap.check('adopt succeeds and pins the plugin', added.exit === 0 && /"pinned"/.test(added.stdout));
   snap.check('the scan flags hooks/hooks.json', /hooks\/hooks\.json/.test(added.stdout));
   snap.check('plugins lists it', /"name": "helper"/.test(listed.stdout));
@@ -558,6 +586,7 @@ async function adoptProof() {
     fromHead.exit === 0 && JSON.parse(fromHead.stdout).origin === url && JSON.parse(fromHead.stdout).commit === headCommit && headFile === 'version two' && !existsSync(join(home, 'catalog', 'remote-helper', '.git')));
   snap.check('the remote copy verifies against its pin', /"ok": true/.test(headVerify.stdout));
   snap.check('a #ref suffix adopts that tag and records ref and commit', fromTag.exit === 0 && JSON.parse(fromTag.stdout).ref === 'v1' && JSON.parse(fromTag.stdout).commit === firstCommit && tagFile === 'version one');
+  for (const [name, ok] of netChecks) snap.check(name, ok);
   snap.check('an unknown ref and an option-shaped ref are refused and leave nothing adopted',
     badRef.exit !== 0 && badSyntax.exit !== 0 && /Invalid git ref/.test(badSyntax.stdout + badSyntax.stderr) && !existsSync(join(home, 'catalog', 'remote-helper')));
   return snap.write();
@@ -1012,7 +1041,7 @@ async function learning() {
     return r;
   };
   const learn = (words, role = '') => {
-    const r = almux({ ...env, ALMUX_ROLE: role }, ['learn', ...words]);
+    const r = almux({ ...env, ALMUX_ROLE: role, ALMUX_SESSION_ID: '' }, ['learn', ...words]);
     show('[' + (role || 'owner') + '] almux learn ' + words.join(' '), r);
     return r;
   };
@@ -1043,10 +1072,11 @@ async function learning() {
   snap.check('the launched role session is given deny rules for every owner command, through any almux path or mailbox.mjs',
     owner.every(c => ['Bash', 'PowerShell'].every(t =>
       ['*mailbox.mjs ', '*mailbox.mjs" ', "*mailbox.mjs' ", 'cargo run *almux* -- ', 'cargo run *almux* -- mailbox ']
-        .every(p => deny.includes(t + '(' + p + c + ':*)')) &&
+        .every(p => deny.includes(t + '(' + p + c + ' *)') && deny.includes(t + '(' + p + c + ')')) &&
       ['almux', 'almux.exe', '*/almux', '*/almux.exe', '*\\almux', '*\\almux.exe', '*almux"', '*almux.exe"', "*almux'", "*almux.exe'"]
         .every(l =>
-        deny.includes(t + '(' + l + ' ' + c + ':*)') && deny.includes(t + '(' + l + ' mailbox ' + c + ':*)')))));
+        deny.includes(t + '(' + l + ' ' + c + ' *)') && deny.includes(t + '(' + l + ' mailbox ' + c + ' *)') &&
+        deny.includes(t + '(' + l + ' ' + c + ')') && deny.includes(t + '(' + l + ' mailbox ' + c + ')')))));
   snap.check('the launched session carries ALMUX_SESSION=launched', proposing.env?.ALMUX_SESSION === 'launched');
   const stale = cli('reviewer', 'catalog_revise', { base: 5, reason: 'x', evidence: 'y', changes: [{ path: 'a.md', content: 'a' }] });
   snap.check('a revision against a stale base is refused', stale.exit !== 0);
@@ -1073,6 +1103,8 @@ async function learning() {
   snap.check('a rollback to the active or a later revision is refused', notEarlier.exit !== 0 && notEarlier.stderr.includes('Choose an earlier revision'));
   const marked = almux({ ...env, ALMUX_ROLE: '', ALMUX_SESSION: 'launched' }, ['learn', 'list']);
   snap.check('a launched session without a role is refused too', marked.exit !== 0 && marked.stderr.includes('Only the owner'));
+  const cleared = almux({ ...env, ALMUX_ROLE: '', ALMUX_SESSION: '' }, ['learn', 'list']);
+  snap.check('a session that cleared ALMUX_SESSION but kept its session id is refused too', cleared.exit !== 0 && cleared.stderr.includes('Only the owner'));
   const back = await roleSession('inspect');
   const backInspect = JSON.parse(back.actions[0].catalog_inspect.text);
   snap.check('a new role session pins revision 2, where the skill is gone again',
