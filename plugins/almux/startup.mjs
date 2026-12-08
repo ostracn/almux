@@ -40,6 +40,8 @@ function validateRewrite(value) {
   }
 }
 
+export const pythonCommand=env=>env.ALMUX_PYTHON || (process.platform==='win32'?'python':'python3');
+
 export function catalogStartup(source) {
   const policy=object(JSON.parse(source),'catalog startup.json');
   for(const name of Object.keys(policy)) {
@@ -121,7 +123,7 @@ export function prepareSettings(policy,env,flags,words) {
     throw new Error('Explicit Claude settings conflict with the selected profile filter');
   const root=mkdtempSync(join(tmpdir(),'almux-profile-'));
   try {
-    const prep=spawnSync(env.ALMUX_PYTHON || 'python',['-B','-m','startup.prepare',root],{
+    const prep=spawnSync(pythonCommand(env),['-B','-m','startup.prepare',root],{
       cwd:fileURLToPath(new URL('.',import.meta.url)),env:{...env,CLAUDE_CONFIG_DIR:policy.configDir},
       input:JSON.stringify(policy),encoding:'utf8',stdio:['pipe','pipe','inherit'],timeout:30000
     });

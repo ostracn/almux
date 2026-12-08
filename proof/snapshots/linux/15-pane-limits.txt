@@ -1,0 +1,131 @@
+Pane limits and cache-aware stagger through the mailbox open_pane tool (stand-in psmux and claude)
+==================================================================================================
+
+$ cat profiles.json
+{
+  "proof": {
+    "panes": {
+      "max_concurrent": 2,
+      "max_depth": 1,
+      "stagger_seconds": 20
+    },
+    "roles": {
+      "orchestrator": {
+        "children": [
+          "builder"
+        ]
+      }
+    }
+  }
+}
+Each child stand-in waits until the orchestrator stand-in has made all its open_pane calls, then 1 s more, sends one request through almux (the stand-in upstream answers with cache_read 100) and finishes.
+$ PSMUX_PANE=%1 almux mailbox run --orchestrator (opens first, second, third and review)
+[exit 0] almux mailbox session <uuid-1>
+open_pane first (builder): state opened
+open_pane second (builder): state opened
+open_pane third (builder): ERROR Pane dispatch: almux mailbox: Limit panes.max_concurrent=2 reached: 2 delegated panes are already active in this session tree
+
+open_pane review (reviewer): ERROR Pane dispatch: almux mailbox: Limit roles.orchestrator.children: role reviewer is not a permitted child role (allowed: builder)
+
+$ PSMUX_PANE=%40 ALMUX_PARENT_SESSION=<lead> almux mailbox run --orchestrator (a child orchestrator at depth 1 opens grandchild)
+[exit 0] almux mailbox session <uuid-2>
+open_pane grandchild (builder): ERROR Pane dispatch: almux mailbox: Limit panes.max_depth=1 reached: a child here would be at depth 2
+
+$ SELECT task,kind,detail FROM pane_limit_events
+[
+  {
+    "task": "third",
+    "kind": "refused",
+    "detail": "Limit panes.max_concurrent=2 reached: 2 delegated panes are already active in this session tree"
+  },
+  {
+    "task": "review",
+    "kind": "refused",
+    "detail": "Limit roles.orchestrator.children: role reviewer is not a permitted child role (allowed: builder)"
+  },
+  {
+    "task": "second",
+    "kind": "staggered",
+    "detail": {
+      "after": "first",
+      "reason": "cache",
+      "waited_ms": ">= 1000"
+    }
+  },
+  {
+    "task": "grandchild",
+    "kind": "refused",
+    "detail": "Limit panes.max_depth=1 reached: a child here would be at depth 2"
+  }
+]
+$ SELECT task,state FROM pane_tasks
+[
+  {
+    "task": "first",
+    "state": "completed"
+  },
+  {
+    "task": "second",
+    "state": "completed"
+  }
+]
+
+Pane tree: max_concurrent counts every pane under the root session, not per orchestrator
+$ cat profiles.json (second home)
+{
+  "proof": {
+    "panes": {
+      "max_concurrent": 2,
+      "max_depth": 2,
+      "stagger_seconds": 0
+    },
+    "roles": {
+      "orchestrator": {
+        "children": [
+          "builder"
+        ]
+      }
+    }
+  }
+}
+root orchestrator open_pane a (builder): state opened
+child orchestrator open_pane b (builder): state opened
+child orchestrator open_pane c (builder): ERROR Pane dispatch: almux mailbox: Limit panes.max_concurrent=2 reached: 2 delegated panes are already active in this session tree
+
+$ almux status --json (panes section, both panes still active)
+[
+  {
+    "profile": "proof",
+    "limits": {
+      "max_concurrent": 2,
+      "max_depth": 2,
+      "stagger_seconds": 0
+    },
+    "error": null,
+    "active": 2,
+    "trees": [
+      {
+        "root": "<lead>",
+        "active": 2
+      }
+    ]
+  }
+]
+$ almux status (pane lines)
+panes (proof): 2 active (2 under <lead>); max_concurrent 2, max_depth 2, stagger 0s
+
+CHECKS
+[PASS] two of the three builder panes are allowed
+[PASS] the third is refused by panes.max_concurrent
+[PASS] open_pane review (reviewer) is refused by roles.orchestrator.children
+[PASS] open_pane from depth 1 is refused by panes.max_depth
+[PASS] every refusal is recorded
+[PASS] nothing was spawned for a refused call
+[PASS] the second launch waited for the first pane's cache usage (at least 1 s)
+[PASS] the root pane and the child orchestrator's first pane are both allowed
+[PASS] the child orchestrator is refused its second pane: the whole tree already has 2 (it has opened only 1)
+[PASS] status shows the effective limits
+[PASS] status shows 2 active panes in one tree rooted at the lead
+[PASS] the human status prints the limits and the count
+
+RESULT: PASS

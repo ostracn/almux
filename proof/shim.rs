@@ -10,7 +10,7 @@ fn main() {
     let (program, script) = if js.exists() {
         ("node", js)
     } else {
-        ("python", dir.join(format!("{stem}.py")))
+        (if cfg!(windows) { "python" } else { "python3" }, dir.join(format!("{stem}.py")))
     };
     let status = Command::new(program)
         .arg(script)

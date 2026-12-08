@@ -1,0 +1,42 @@
+Cache keepalive: one ping at 0.9 x 300 s, and the stop rules
+============================================================
+
+$ POST /v1/messages session=keep-main (main thread with a cache mark: pinged)
+HTTP 200
+$ POST /v1/messages session=keep-ended (POST /api/session/end afterwards: not pinged)
+HTTP 200
+$ POST /v1/messages session=keep-subagent (sub-agent: not pinged)
+HTTP 200
+$ POST /v1/messages session=keep-nocache (no cache mark: not pinged)
+HTTP 200
+$ POST /v1/messages session=keep-limited (answered 429 by every login: not pinged)
+HTTP 429
+$ POST /api/session/end {"session_id":"keep-ended"}
+HTTP 200 {"ended":true}
+waited for the ping; upstream saw 1 more request(s):
+#7 /v1/messages login=a session=keep-main -> 200 stream=false max_tokens=1
+$ almux status --json (session keep-main)
+{
+  "requests": 2,
+  "latest": {
+    "tokens": {
+      "input": 70,
+      "output": 5,
+      "cache_read": 100,
+      "cache_write": 20
+    },
+    "elapsed_ms": "<n>",
+    "complete": true,
+    "retry": false,
+    "keepalive": true,
+    "cost_usd": null
+  }
+}
+
+CHECKS
+[PASS] exactly one ping, for keep-main
+[PASS] the ping repeats the body with stream off and max_tokens 1
+[PASS] the ping came 270 s or later after the request
+[PASS] status records the ping as a keepalive call
+
+RESULT: PASS

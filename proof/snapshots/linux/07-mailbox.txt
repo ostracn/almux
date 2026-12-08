@@ -1,0 +1,89 @@
+Mailbox: ask, inbox, reply from another pane, restart recovery, delivered once
+==============================================================================
+
+$ [worker] almux mailbox post '{"body":"Which database should the migration target?"}'
+{
+  "id": 1
+}
+$ [worker] almux mailbox post '{"body":"Migration script drafted.","kind":"update"}'
+{
+  "id": 2
+}
+$ [owner pane] almux mailbox statusline
+Inbox: 1 blocked
+$ [owner pane] almux mailbox inbox
+[
+  {
+    "id": 2,
+    "profile": "proof",
+    "sender": "<uuid-1>",
+    "recipient": "owner",
+    "role": "builder",
+    "feature": "",
+    "kind": "update",
+    "body": "Migration script drafted.",
+    "created": <epoch>,
+    "answer": null,
+    "acknowledged": null,
+    "read_at": null,
+    "age_seconds": <n>
+  },
+  {
+    "id": 1,
+    "profile": "proof",
+    "sender": "<uuid-1>",
+    "recipient": "owner",
+    "role": "builder",
+    "feature": "",
+    "kind": "question",
+    "body": "Which database should the migration target?",
+    "created": <epoch>,
+    "answer": null,
+    "acknowledged": null,
+    "read_at": null,
+    "age_seconds": <n>
+  }
+]
+
+## worker MCP server (live channel) waiting for the answer
+channel notifications before the answer: 0
+$ [owner pane] almux mailbox reply '{"id":1,"answer":"Postgres 16."}'
+{
+  "id": 1,
+  "answered": true
+}
+channel notification after the reply: [{"jsonrpc":"2.0","method":"notifications/claude/channel","params":{"content":"Mailbox activity. Read pending for answers and inbox for addressed questions or updates. Acknowledge each processed answer.","meta":{"ids":"1"}}}]
+worker MCP server stopped before it read the answer (restart while waiting)
+after restart, channel notifications: [{"jsonrpc":"2.0","method":"notifications/claude/channel","params":{"content":"Mailbox activity. Read pending for answers and inbox for addressed questions or updates. Acknowledge each processed answer.","meta":{"ids":"1"}}}]
+$ [worker MCP] tools/call pending
+[{"id":1,"body":"Which database should the migration target?","answer":"Postgres 16."}]
+$ [worker MCP] tools/call ack {"id":1}
+{"id":1,"acknowledged":true}
+after a second restart (answer acknowledged), channel notifications: 0
+$ [worker] almux mailbox pending
+[]
+$ [owner pane] almux mailbox reply '{"id":1,"answer":"Postgres 16."}'
+{
+  "id": 1,
+  "answered": true
+}
+$ [owner pane] almux mailbox reply '{"id":1,"answer":"MySQL."}'
+almux mailbox: Question already answered
+mailbox exited with exit status: 1
+[exit 1]
+$ [owner pane] almux mailbox statusline
+Inbox: 0 blocked
+
+CHECKS
+[PASS] the status line counts one blocked session
+[PASS] the owner pane sees the question and the update
+[PASS] the waiting worker is woken once with the answer id
+[PASS] after a restart the unacknowledged answer is announced again
+[PASS] pending returns the answer
+[PASS] an acknowledged answer is not delivered again
+[PASS] pending is empty after the acknowledgement
+[PASS] repeating the identical reply is accepted (idempotent)
+[PASS] a conflicting reply is refused
+[PASS] no session is blocked any more
+
+RESULT: PASS

@@ -1270,7 +1270,7 @@ async fn profile_startup_reaches_upstream_once_per_attempt_and_preserves_headers
         Arc::new(NoRunner),
         |home, _| {
             std::env::set_var("ALMUX_ALMNC", home.join("no-almnc")); // never the installed almnc
-            let ok = std::process::Command::new("python")
+            let ok = std::process::Command::new(if cfg!(windows) { "python" } else { "python3" })
                 .args([
                     "-c",
                     r#"import sqlite3,sys

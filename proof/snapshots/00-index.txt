@@ -1,3 +1,4 @@
+== windows (proof/snapshots) ==
 almux proof index
 
 Rerun: node proof/run.mjs --slow (or without --slow to skip the 270 s keepalive wait)
@@ -19,7 +20,34 @@ Rerun: node proof/run.mjs --slow (or without --slow to skip the 270 s keepalive 
 15  pane-limits        PASS  (session launching)
 16  keepalive-stops    PASS  (keepalive stop rules)
 17  alt-budgets        PASS  (ALT)
-18  live-compaction    PASS  (live almnc)
-19  live-worker-identity PASS  (live almnc)
-20  alt-effectiveness  PASS  (live alt)
+18  live-compaction    PASS  (kept from the earlier live run, not rerun here; live almnc)
+19  live-worker-identity PASS  (kept from the earlier live run, not rerun here; live almnc)
+20  alt-effectiveness  PASS  (kept from the earlier live run, not rerun here; live alt)
+21  real-model         SKIP  (real claude)
 
+== linux (proof/snapshots/linux) ==
+almux proof index
+
+Rerun: node proof/run.mjs --slow (or without --slow to skip the 270 s keepalive wait)
+
+01  login-routing      PASS  (phase 1)
+02  status             PASS  (phase 1)
+03  meter-note         PASS  (phase 4)
+04  keepalive          PASS  (phase 4)
+05  setup              PASS  (phase 2)
+06  profile-launch     PASS  (phase 2, 5)
+07  mailbox            PASS  (phase 7)
+08  panes              PASS  (phase 3, 7)
+09  compaction-hints   PASS  (phase 3)
+10  learning           PASS  (phase 8)
+11  adopt-plugin       PASS  (phase 5)
+12  role-cli           PASS  (phase 5)
+13  mcp-admin          PASS  (phase 5)
+14  memory-identity    PASS  (phase 6)
+15  pane-limits        PASS  (session launching)
+16  keepalive-stops    PASS  (keepalive stop rules)
+17  alt-budgets        PASS  (ALT)
+18  live-compaction    SKIP  (live almnc)
+19  live-worker-identity SKIP  (live almnc)
+20  alt-effectiveness  SKIP  (live alt)
+21  real-model         SKIP  (real claude)

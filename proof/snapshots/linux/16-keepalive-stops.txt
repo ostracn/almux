@@ -1,0 +1,25 @@
+Keepalive stop rules at test-only timings (ALMUX_KEEPALIVE_PING_SECONDS=0.5)
+============================================================================
+
+A ping normally comes 270 s after a request. almux serve reads ALMUX_KEEPALIVE_PING_SECONDS (tests only) to use that many seconds instead.
+$ POST /v1/messages session=stop-cache-read-zero (the first ping reads nothing from the cache (the entry is gone): the lane stops after 1 ping)
+HTTP 200
+upstream saw 1 ping(s), then nothing for 4 s:
+#2 /v1/messages login=a session=stop-cache-read-zero -> 200 stream=false max_tokens=1
+$ POST /v1/messages session=stop-three-failures (every ping is answered 500: the lane stops after 3 pings in a row)
+HTTP 200
+upstream saw 3 ping(s), then nothing for 4 s:
+#2 /v1/messages login=a session=stop-three-failures -> 500 stream=false max_tokens=1
+#3 /v1/messages login=a session=stop-three-failures -> 500 stream=false max_tokens=1
+#4 /v1/messages login=a session=stop-three-failures -> 500 stream=false max_tokens=1
+$ POST /v1/messages session=stop-idle-limit (healthy pings, max_idle_minutes = 0.05 (3 s) since the last real request: pings stop without a final one)
+HTTP 200
+upstream saw 2 or more healthy pings, then nothing for 4 s (the exact count varies with timing)
+
+CHECKS
+[PASS] cache read of zero: exactly one ping, then the lane stops
+[PASS] three failures in a row: exactly three pings (each answered 500), then the lane stops
+[PASS] idle limit: at least two healthy pings, no more than the 3 s limit allows, then the lane stops
+[PASS] every ping repeats the body with stream off and max_tokens 1
+
+RESULT: PASS

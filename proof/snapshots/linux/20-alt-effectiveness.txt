@@ -1,0 +1,6 @@
+ALT effectiveness: the real alt binary as the PostToolUse hook of an almux-launched session
+===========================================================================================
+
+SKIPPED: ALMUX_PROOF_ALT is not set. Set it to a real alt executable to run this proof.
+
+RESULT: SKIP

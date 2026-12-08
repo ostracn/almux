@@ -1,0 +1,131 @@
+almux adopt / plugins / verify / assign / unadopt
+=================================================
+
+$ almux adopt <home>-src
+{
+  "name": "helper",
+  "origin": "<home>-src",
+  "pinned": "<masked>",
+  "files": 3,
+  "findings": [
+    ".claude-plugin/plugin.json: runs code or configures Claude",
+    "hooks/hooks.json: registers hooks or MCP servers",
+    "hooks/hooks.json: runs code or configures Claude"
+  ],
+  "adoptedAt": "<masked>"
+}
+$ almux plugins
+[
+  {
+    "name": "helper",
+    "origin": "<home>-src",
+    "pinned": "<masked>",
+    "files": 3,
+    "findings": [
+      ".claude-plugin/plugin.json: runs code or configures Claude",
+      "hooks/hooks.json: registers hooks or MCP servers",
+      "hooks/hooks.json: runs code or configures Claude"
+    ],
+    "adoptedAt": "<masked>"
+  }
+]
+$ almux verify helper
+{
+  "name": "helper",
+  "pinned": "<masked>",
+  "now": "<masked>",
+  "ok": true
+}
+(the catalog copy of skills/a/SKILL.md is edited by hand)
+$ almux verify helper
+{
+  "name": "helper",
+  "pinned": "<masked>",
+  "now": "<masked>",
+  "ok": false
+}
+$ almux adopt <home>-src
+almux mailbox: Plugin helper is already adopted; run almux unadopt helper first
+mailbox exited with exit status: 1
+[exit 1]
+$ almux assign work reviewer helper
+Added helper to work/reviewer
+$ almux assign work builder helper
+Added helper to work/builder
+$ almux assign work builder helper --remove
+Removed helper from work/builder
+$ profiles.json roles (plugins per role)
+{
+  "reviewer": [
+    "<home>/catalog/helper"
+  ],
+  "builder": []
+}
+$ ALMUX_ROLE=reviewer almux adopt <src>
+almux mailbox: Only the owner can manage plugins, not a role session
+$ almux unadopt helper
+Removed helper
+(a local bare git repository is the remote: two commits, the first tagged v1; head is the second)
+$ almux adopt <remote-url>   (<remote-url> = file:// URL of the bare repo)
+{
+  "name": "remote-helper",
+  "origin": "file://<home>-remote.git",
+  "commit": "<head-commit>",
+  "pinned": "<masked>",
+  "files": 2,
+  "findings": [
+    ".claude-plugin/plugin.json: runs code or configures Claude"
+  ],
+  "adoptedAt": "<masked>"
+}
+$ almux verify remote-helper   (<remote-url> = file:// URL of the bare repo)
+{
+  "name": "remote-helper",
+  "pinned": "<masked>",
+  "now": "<masked>",
+  "ok": true
+}
+$ almux unadopt remote-helper   (<remote-url> = file:// URL of the bare repo)
+Removed remote-helper
+$ almux adopt <remote-url>#v1   (<remote-url> = file:// URL of the bare repo)
+{
+  "name": "remote-helper",
+  "origin": "file://<home>-remote.git",
+  "ref": "v1",
+  "commit": "<v1-commit>",
+  "pinned": "<masked>",
+  "files": 2,
+  "findings": [
+    ".claude-plugin/plugin.json: runs code or configures Claude"
+  ],
+  "adoptedAt": "<masked>"
+}
+$ almux unadopt remote-helper   (<remote-url> = file:// URL of the bare repo)
+Removed remote-helper
+$ almux adopt <remote-url>#nosuchref   (<remote-url> = file:// URL of the bare repo)
+almux mailbox: git fetch failed: fatal: couldn't find remote ref nosuchref
+mailbox exited with exit status: 1
+[exit 1]
+$ almux adopt <remote-url>#--upload-pack=x   (<remote-url> = file:// URL of the bare repo)
+almux mailbox: Invalid git ref after #: --upload-pack=x
+mailbox exited with exit status: 1
+[exit 1]
+catalog entries left after the failures: []
+Not covered: a real https or ssh remote (no network in the proof) and the owner/repo shorthand, which only expands to https://github.com/owner/repo.git.
+
+CHECKS
+[PASS] adopt succeeds and pins the plugin
+[PASS] the scan flags hooks/hooks.json
+[PASS] plugins lists it
+[PASS] verify passes before tampering
+[PASS] verify fails after tampering
+[PASS] a second adopt is refused
+[PASS] assigned to reviewer, not builder after remove
+[PASS] a role session cannot adopt
+[PASS] unadopt removes it
+[PASS] a git URL is adopted at the remote head, with the URL as origin and the resolved commit pinned in the provenance
+[PASS] the remote copy verifies against its pin
+[PASS] a #ref suffix adopts that tag and records ref and commit
+[PASS] an unknown ref and an option-shaped ref are refused and leave nothing adopted
+
+RESULT: PASS
