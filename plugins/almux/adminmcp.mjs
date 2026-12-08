@@ -9,7 +9,7 @@ const defs = [
   ['role_new', 'Create a role plugin.', { role: str, description: { type: 'string' }, prompt: { type: 'string' } }, ['role'],
     a => roleCli(home, ['new', a.role, ...(a.description ? ['--description', a.description] : []), ...(a.prompt ? ['--prompt', a.prompt] : [])])],
   ['plugin_list', 'List adopted plugins with pins and scan findings.', {}, [], () => listAdopted(home)],
-  ['plugin_adopt', 'Adopt a local plugin directory into quarantine and pin it.', { source: str, name: { type: 'string' } }, ['source'], a => adopt(home, a.source, a.name)],
+  ['plugin_adopt', 'Adopt a plugin into quarantine and pin it. The source is a local directory or a git source (https, ssh, file URL or owner/repo, optional #ref) pinned to its commit.', { source: str, name: { type: 'string' } }, ['source'], a => adopt(home, a.source, a.name)],
   ['plugin_verify', 'Check an adopted plugin against its pin.', { name: str }, ['name'], a => verify(home, a.name)],
   ['plugin_unadopt', 'Remove an adopted plugin.', { name: str }, ['name'], a => unadopt(home, a.name)],
   ['plugin_assign', 'Add (or remove) an adopted plugin to one role of one profile.', { profile: str, role: str, name: str, remove: { type: 'boolean' } }, ['profile', 'role', 'name'],
