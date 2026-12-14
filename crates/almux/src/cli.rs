@@ -1,0 +1,303 @@
+use std::path::{Path, PathBuf};
+
+use almux_mux::git::inspect_git;
+use almux_mux::ipc::{IpcClient, IpcCommand, IpcResponse};
+use almux_mux::workspace::{PaneId, SplitAxis, WorkspaceId};
+
+pub const DEFAULT_PORT: u16 = 7878;
+
+const USAGE: &str = "usage: almux | almux new [name] [--worktree <slug>] [--cwd <dir>] | almux split [--right|--down] | almux ls [--json] | almux focus <ws> <pane> | almux close <ws> <pane> | almux notify [--workspace <ws>] [--pane <pane>] [--title <t>] <body> | almux diff [path] | almux serve [--port N] | almux status [--json]";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Command {
+    Gui,
+    New {
+        name: String,
+        worktree: Option<String>,
+        cwd: Option<PathBuf>,
+    },
+    Split {
+        axis: SplitAxis,
+    },
+    Ls {
+        json: bool,
+    },
+    Focus {
+        workspace_id: WorkspaceId,
+        pane_id: PaneId,
+    },
+    Close {
+        workspace_id: WorkspaceId,
+        pane_id: PaneId,
+    },
+    Notify {
+        workspace_id: Option<WorkspaceId>,
+        pane_id: Option<PaneId>,
+        title: Option<String>,
+        body: String,
+    },
+    Diff {
+        path: Option<PathBuf>,
+    },
+    Serve {
+        port: u16,
+    },
+    Status {
+        json: bool,
+    },
+}
+
+pub fn parse_args(args: &[String]) -> Result<Command, String> {
+    let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    match words.as_slice() {
+        [] => Ok(Command::Gui),
+        ["new", rest @ ..] => parse_new(rest),
+        ["split"] | ["split", "--right"] => Ok(Command::Split {
+            axis: SplitAxis::Horizontal,
+        }),
+        ["split", "--down"] => Ok(Command::Split {
+            axis: SplitAxis::Vertical,
+        }),
+        ["ls"] => Ok(Command::Ls { json: false }),
+        ["ls", "--json"] => Ok(Command::Ls { json: true }),
+        ["focus", ws, pane] => Ok(Command::Focus {
+            workspace_id: ws.parse().map_err(|_| USAGE.to_string())?,
+            pane_id: pane.parse().map_err(|_| USAGE.to_string())?,
+        }),
+        ["close", ws, pane] => Ok(Command::Close {
+            workspace_id: ws.parse().map_err(|_| USAGE.to_string())?,
+            pane_id: pane.parse().map_err(|_| USAGE.to_string())?,
+        }),
+        ["notify", rest @ ..] => parse_notify(rest),
+        ["diff"] => Ok(Command::Diff { path: None }),
+        ["diff", p] => Ok(Command::Diff {
+            path: Some(PathBuf::from(p)),
+        }),
+        ["serve"] => Ok(Command::Serve { port: DEFAULT_PORT }),
+        ["serve", "--port", p] => Ok(Command::Serve {
+            port: p.parse().map_err(|_| USAGE.to_string())?,
+        }),
+        ["status"] => Ok(Command::Status { json: false }),
+        ["status", "--json"] => Ok(Command::Status { json: true }),
+        _ => Err(USAGE.to_string()),
+    }
+}
+
+fn parse_new(rest: &[&str]) -> Result<Command, String> {
+    let mut name: Option<String> = None;
+    let mut worktree: Option<String> = None;
+    let mut cwd: Option<PathBuf> = None;
+    let mut i = 0;
+    while i < rest.len() {
+        match rest[i] {
+            "--worktree" => {
+                i += 1;
+                worktree = Some(rest.get(i).ok_or_else(|| USAGE.to_string())?.to_string());
+            }
+            "--cwd" => {
+                i += 1;
+                cwd = Some(PathBuf::from(rest.get(i).ok_or_else(|| USAGE.to_string())?));
+            }
+            other if other.starts_with('-') => return Err(USAGE.to_string()),
+            word if name.is_none() => name = Some(word.to_string()),
+            _ => return Err(USAGE.to_string()),
+        }
+        i += 1;
+    }
+    Ok(Command::New {
+        name: name.unwrap_or_else(|| "workspace".to_string()),
+        worktree,
+        cwd,
+    })
+}
+
+fn parse_notify(rest: &[&str]) -> Result<Command, String> {
+    let mut workspace_id = None;
+    let mut pane_id = None;
+    let mut title = None;
+    let mut body_parts = Vec::new();
+    let mut i = 0;
+    while i < rest.len() {
+        match rest[i] {
+            "--workspace" => {
+                i += 1;
+                workspace_id = Some(
+                    rest.get(i)
+                        .ok_or_else(|| USAGE.to_string())?
+                        .parse()
+                        .map_err(|_| USAGE.to_string())?,
+                );
+            }
+            "--pane" => {
+                i += 1;
+                pane_id = Some(
+                    rest.get(i)
+                        .ok_or_else(|| USAGE.to_string())?
+                        .parse()
+                        .map_err(|_| USAGE.to_string())?,
+                );
+            }
+            "--title" => {
+                i += 1;
+                title = Some(rest.get(i).ok_or_else(|| USAGE.to_string())?.to_string());
+            }
+            other if other.starts_with('-') => return Err(USAGE.to_string()),
+            word => body_parts.push(word),
+        }
+        i += 1;
+    }
+    let body = body_parts.join(" ");
+    if body.trim().is_empty() {
+        return Err(USAGE.to_string());
+    }
+    Ok(Command::Notify {
+        workspace_id,
+        pane_id,
+        title,
+        body,
+    })
+}
+
+pub async fn run_ipc_command(home: &Path, cmd: &Command) -> Result<String, String> {
+    if let Command::Diff { path } = cmd {
+        let dir = match path {
+            Some(p) => p.clone(),
+            None => std::env::current_dir().map_err(|e| format!("current dir: {e}"))?,
+        };
+        let summary = inspect_git(&dir)?;
+        let branch = summary.branch.as_deref().unwrap_or("(detached)");
+        return Ok(format!(
+            "branch: {branch} (+{} / -{}, {} files)\n{}",
+            summary.insertions,
+            summary.deletions,
+            summary.files.len(),
+            summary.unified_diff
+        ));
+    }
+
+    let client = IpcClient::from_home(home)?;
+    match cmd {
+        Command::New {
+            name,
+            worktree,
+            cwd,
+        } => {
+            let dir = match cwd {
+                Some(p) => p.clone(),
+                None => std::env::current_dir().map_err(|e| format!("current dir: {e}"))?,
+            };
+            match client
+                .send(&IpcCommand::NewWorkspace {
+                    name: name.clone(),
+                    cwd: dir,
+                    worktree: worktree.clone(),
+                })
+                .await?
+            {
+                IpcResponse::WorkspaceCreated {
+                    workspace_id,
+                    pane_id,
+                } => Ok(format!("created workspace {workspace_id} (pane {pane_id})")),
+                other => Err(format!("unexpected response: {other:?}")),
+            }
+        }
+        Command::Split { axis } => {
+            match client
+                .send(&IpcCommand::SplitPane {
+                    workspace_id: None,
+                    pane_id: None,
+                    axis: *axis,
+                })
+                .await?
+            {
+                IpcResponse::PaneCreated {
+                    workspace_id,
+                    pane_id,
+                } => Ok(format!("split workspace {workspace_id} -> pane {pane_id}")),
+                other => Err(format!("unexpected response: {other:?}")),
+            }
+        }
+        Command::Ls { json } => match client.send(&IpcCommand::ListWorkspaces).await? {
+            IpcResponse::Workspaces { workspaces: list } => {
+                if *json {
+                    serde_json::to_string_pretty(&list).map_err(|e| e.to_string())
+                } else {
+                    let mut out = String::new();
+                    for ws in list {
+                        let branch = ws.worktree_branch.as_deref().unwrap_or("-");
+                        let unread = ws
+                            .panes
+                            .values()
+                            .filter(|p| p.notification.is_some())
+                            .count();
+                        out.push_str(&format!(
+                            "[{}] {} (panes: {}, branch: {}, unread: {})\n",
+                            ws.id,
+                            ws.name,
+                            ws.panes.len(),
+                            branch,
+                            unread
+                        ));
+                    }
+                    Ok(out)
+                }
+            }
+            other => Err(format!("unexpected response: {other:?}")),
+        },
+        Command::Focus {
+            workspace_id,
+            pane_id,
+        } => {
+            client
+                .send(&IpcCommand::FocusPane {
+                    workspace_id: *workspace_id,
+                    pane_id: *pane_id,
+                })
+                .await?;
+            Ok(format!("focused workspace {workspace_id} pane {pane_id}"))
+        }
+        Command::Close {
+            workspace_id,
+            pane_id,
+        } => {
+            client
+                .send(&IpcCommand::ClosePane {
+                    workspace_id: *workspace_id,
+                    pane_id: *pane_id,
+                })
+                .await?;
+            Ok(format!("closed workspace {workspace_id} pane {pane_id}"))
+        }
+        Command::Notify {
+            workspace_id,
+            pane_id,
+            title,
+            body,
+        } => {
+            let ws_id = workspace_id
+                .or_else(|| {
+                    std::env::var("ALMUX_WORKSPACE")
+                        .ok()
+                        .and_then(|s| s.parse().ok())
+                })
+                .ok_or_else(|| "specify --workspace or set ALMUX_WORKSPACE".to_string())?;
+            let p_id = pane_id
+                .or_else(|| {
+                    std::env::var("ALMUX_PANE")
+                        .ok()
+                        .and_then(|s| s.parse().ok())
+                })
+                .ok_or_else(|| "specify --pane or set ALMUX_PANE".to_string())?;
+            client
+                .send(&IpcCommand::Notify {
+                    workspace_id: ws_id,
+                    pane_id: p_id,
+                    title: title.clone(),
+                    body: body.clone(),
+                })
+                .await?;
+            Ok(format!("notified workspace {ws_id} pane {p_id}"))
+        }
+        _ => Err("not an IPC command".to_string()),
+    }
+}
