@@ -269,3 +269,66 @@ fn readme_cli_examples_parse_against_cli_parser() {
         "expected to validate at least 10 README CLI invocations, checked {checked}"
     );
 }
+
+#[test]
+fn map_keystroke_handles_shifted_c0_control_punctuation() {
+    use almux::terminal_input::AppShortcut;
+
+    // On US keyboards, @ (Shift+2), ^ (Shift+6), and _ (Shift+-) are shifted keys.
+    // Pressing Ctrl+@, Ctrl+^ (Vim alternate file), or Ctrl+_ (readline/bash undo)
+    // sets control=true and shift=true, with key reported as either the shifted glyph
+    // or the base key.
+    let cases = [
+        ("@", Some("@"), 0x00u8, "Ctrl+Shift+@"),
+        ("@", None, 0x00u8, "Ctrl+Shift+@ (no key_char)"),
+        ("2", Some("@"), 0x00u8, "Ctrl+Shift+2 with key_char=@"),
+        ("2", None, 0x00u8, "Ctrl+Shift+2 (no key_char)"),
+        ("^", Some("^"), 0x1eu8, "Ctrl+Shift+^"),
+        ("^", None, 0x1eu8, "Ctrl+Shift+^ (no key_char)"),
+        ("6", Some("^"), 0x1eu8, "Ctrl+Shift+6 with key_char=^"),
+        ("6", None, 0x1eu8, "Ctrl+Shift+6 (no key_char)"),
+        ("_", Some("_"), 0x1fu8, "Ctrl+Shift+_"),
+        ("_", None, 0x1fu8, "Ctrl+Shift+_ (no key_char)"),
+        ("-", Some("_"), 0x1fu8, "Ctrl+Shift+- with key_char=_"),
+        ("-", None, 0x1fu8, "Ctrl+Shift+- (no key_char)"),
+    ];
+
+    for (key, key_char, expected, label) in cases {
+        assert_eq!(
+            map_keystroke(key, key_char, true, true, false),
+            InputAction::WritePty(vec![expected]),
+            "{label} must emit C0 control byte 0x{expected:02x}"
+        );
+    }
+
+    // Unshifted C0 punctuation continues to emit the same control bytes.
+    for (key, expected) in [
+        ("space", 0x00u8),
+        ("2", 0x00u8),
+        ("[", 0x1bu8),
+        ("\\", 0x1cu8),
+        ("]", 0x1du8),
+        ("6", 0x1eu8),
+        ("-", 0x1fu8),
+    ] {
+        assert_eq!(
+            map_keystroke(key, None, true, false, false),
+            InputAction::WritePty(vec![expected]),
+            "unshifted Ctrl+{key} must emit 0x{expected:02x}"
+        );
+    }
+
+    // App shortcuts (Ctrl+Shift+<letter>) must still take precedence.
+    assert_eq!(
+        map_keystroke("n", None, true, true, false),
+        InputAction::Shortcut(AppShortcut::NewWorkspace)
+    );
+    assert_eq!(
+        map_keystroke("t", None, true, true, false),
+        InputAction::Shortcut(AppShortcut::ToggleFrost)
+    );
+    assert_eq!(
+        map_keystroke("v", None, true, true, false),
+        InputAction::Shortcut(AppShortcut::PasteClipboard)
+    );
+}
