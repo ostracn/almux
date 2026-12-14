@@ -1,0 +1,231 @@
+use std::path::PathBuf;
+use std::process::Command;
+use std::sync::{Arc, Mutex};
+
+use almux_mux::account::{detect_agent_from_hint, AccountRouter, AgyProfile};
+use almux_mux::git::{allocate_worktree, inspect_git};
+use almux_mux::ipc::{IpcClient, IpcCommand, IpcResponse, IpcServer};
+use almux_mux::osc::{OscEvent, OscParser};
+use almux_mux::workspace::{AgentKind, SplitAxis, WorkspaceManager};
+use tempfile::tempdir;
+
+#[test]
+fn workspace_split_focus_close_and_notification_rings_maintain_invariants() {
+    let mut mgr = WorkspaceManager::new();
+    let (ws1, p1) = mgr.create_workspace("main", PathBuf::from("/repo"));
+    assert_eq!(mgr.active_workspace_id(), Some(ws1));
+    assert_eq!(mgr.workspace(ws1).unwrap().active_pane, p1);
+
+    // Split p1 right -> p2, then split p2 down -> p3.
+    let p2 = mgr.split_pane(ws1, p1, SplitAxis::Horizontal).unwrap();
+    let p3 = mgr.split_pane(ws1, p2, SplitAxis::Vertical).unwrap();
+    assert_eq!(mgr.workspace(ws1).unwrap().panes.len(), 3);
+    assert_eq!(mgr.workspace(ws1).unwrap().active_pane, p3);
+
+    // Resize clamps ratio safely inside [0.1, 0.9].
+    mgr.resize_root(ws1, 0.01).unwrap();
+    assert!((mgr.workspace(ws1).unwrap().layout.ratio().unwrap() - 0.1).abs() < 1e-5);
+    mgr.resize_root(ws1, 0.99).unwrap();
+    assert!((mgr.workspace(ws1).unwrap().layout.ratio().unwrap() - 0.9).abs() < 1e-5);
+
+    // Background pane notification sets unread ring and next_unread_pane jumps to it.
+    mgr.notify_pane(ws1, p1, Some("Claude".into()), "Needs approval".into())
+        .unwrap();
+    assert_eq!(mgr.next_unread_pane(), Some((ws1, p1)));
+    mgr.focus_pane(ws1, p1).unwrap();
+    assert_eq!(mgr.next_unread_pane(), None);
+
+    // Closing a pane collapses its parent split and keeps active_pane valid.
+    mgr.close_pane(ws1, p3).unwrap();
+    assert_eq!(mgr.workspace(ws1).unwrap().panes.len(), 2);
+    assert!(mgr
+        .workspace(ws1)
+        .unwrap()
+        .panes
+        .contains_key(&mgr.workspace(ws1).unwrap().active_pane));
+
+    // Cannot close the last remaining pane of a workspace via close_pane; close_workspace removes it.
+    mgr.close_pane(ws1, p2).unwrap();
+    assert!(mgr.close_pane(ws1, p1).is_err());
+    mgr.close_workspace(ws1).unwrap();
+    assert_eq!(mgr.active_workspace_id(), None);
+}
+
+#[test]
+fn account_router_injects_claude_proxy_and_agy_profile_env_automatically() {
+    let dir = tempdir().unwrap();
+    let mut router = AccountRouter::new(dir.path().to_path_buf(), Some(7878));
+    router.add_agy_profile(AgyProfile {
+        name: "pro-work".into(),
+        config_dir: dir.path().join("agy-work"),
+        api_key: None,
+    });
+
+    let env = router.pane_env(Some("pro-work"), Some("ws-1"), Some("pane-1"));
+    assert_eq!(
+        env.get("ANTHROPIC_BASE_URL").map(String::as_str),
+        Some("http://127.0.0.1:7878")
+    );
+    assert_eq!(
+        env.get("ALMUX_AGY_ACCOUNT").map(String::as_str),
+        Some("pro-work")
+    );
+    assert_eq!(
+        env.get("GEMINI_CLI_HOME").map(String::as_str),
+        Some(dir.path().join("agy-work").to_string_lossy().as_ref())
+    );
+    assert_eq!(
+        detect_agent_from_hint("claude --statusline"),
+        Some(AgentKind::Claude)
+    );
+    assert_eq!(detect_agent_from_hint("agy -p fix"), Some(AgentKind::Agy));
+    assert_eq!(detect_agent_from_hint("powershell"), None);
+}
+
+#[test]
+fn osc_parser_handles_osc_9_99_777_and_titles_across_chunk_boundaries() {
+    let mut parser = OscParser::new();
+    let stream = concat!(
+        "normal output ",
+        "\x1b]9;Claude finished build\x07",
+        "\x1b]777;notify;Agy;Tests passed\x1b\\",
+        "\x1b]99;i=1:d=0;Needs input\x1b\\",
+        "\x1b]2;claude · feat/mux\x07",
+    );
+
+    // Feed 3 bytes at a time to stress chunk boundaries.
+    let mut events = Vec::new();
+    for chunk in stream.as_bytes().chunks(3) {
+        events.extend(parser.feed(chunk));
+    }
+
+    assert_eq!(
+        events,
+        vec![
+            OscEvent::Notification {
+                title: None,
+                body: "Claude finished build".into(),
+            },
+            OscEvent::Notification {
+                title: Some("Agy".into()),
+                body: "Tests passed".into(),
+            },
+            OscEvent::Notification {
+                title: None,
+                body: "Needs input".into(),
+            },
+            OscEvent::Title("claude · feat/mux".into()),
+        ]
+    );
+}
+
+#[test]
+fn git_inspector_reports_branch_diff_stats_and_allocates_isolated_worktree() {
+    let dir = tempdir().unwrap();
+    let repo = dir.path().join("demo");
+    std::fs::create_dir_all(&repo).unwrap();
+
+    let git = |cwd: &std::path::Path, args: &[&str]| {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(cwd)
+            .args([
+                "-c",
+                "user.name=almux",
+                "-c",
+                "user.email=almux@example.com",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+
+    git(&repo, &["init", "-b", "main"]);
+    std::fs::write(repo.join("hello.txt"), "line1\nline2\n").unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-m", "initial"]);
+
+    // Allocate an isolated worktree and modify a file there.
+    let alloc = allocate_worktree(&repo, "feat-sidebar").unwrap();
+    assert!(alloc.isolated);
+    assert_eq!(alloc.branch.as_deref(), Some("almux/feat-sidebar"));
+    std::fs::write(alloc.path.join("hello.txt"), "line1\nchanged\nadded\n").unwrap();
+
+    let summary = inspect_git(&alloc.path).unwrap();
+    assert_eq!(summary.branch.as_deref(), Some("almux/feat-sidebar"));
+    assert_eq!(summary.insertions, 2);
+    assert_eq!(summary.deletions, 1);
+    assert_eq!(summary.files.len(), 1);
+    assert!(summary.unified_diff.contains("+added"));
+}
+
+#[tokio::test]
+async fn ipc_server_authenticates_and_drives_workspace_commands_end_to_end() {
+    let dir = tempdir().unwrap();
+    let mgr = Arc::new(Mutex::new(WorkspaceManager::new()));
+    let server = IpcServer::start(dir.path(), mgr.clone()).await.unwrap();
+
+    // Wrong key is rejected.
+    let bad = IpcClient::new(server.addr(), "wrong-key".into());
+    assert!(bad.send(&IpcCommand::ListWorkspaces).await.is_err());
+
+    // Valid client creates a workspace, splits a pane, sends a notification, and lists state.
+    let client = IpcClient::from_home(dir.path()).unwrap();
+    let created = client
+        .send(&IpcCommand::NewWorkspace {
+            name: "work".into(),
+            cwd: dir.path().to_path_buf(),
+            worktree: None,
+        })
+        .await
+        .unwrap();
+    let (ws_id, pane_id) = match created {
+        IpcResponse::WorkspaceCreated {
+            workspace_id,
+            pane_id,
+        } => (workspace_id, pane_id),
+        other => panic!("unexpected response: {other:?}"),
+    };
+
+    let split = client
+        .send(&IpcCommand::SplitPane {
+            workspace_id: Some(ws_id),
+            pane_id: Some(pane_id),
+            axis: SplitAxis::Horizontal,
+        })
+        .await
+        .unwrap();
+    let pane2 = match split {
+        IpcResponse::PaneCreated { pane_id, .. } => pane_id,
+        other => panic!("unexpected split response: {other:?}"),
+    };
+
+    let _ = client
+        .send(&IpcCommand::Notify {
+            workspace_id: ws_id,
+            pane_id,
+            title: Some("Claude".into()),
+            body: "Waiting for input".into(),
+        })
+        .await
+        .unwrap();
+
+    let list = client.send(&IpcCommand::ListWorkspaces).await.unwrap();
+    match list {
+        IpcResponse::Workspaces { workspaces } => {
+            assert_eq!(workspaces.len(), 1);
+            assert_eq!(workspaces[0].panes.len(), 2);
+            assert_eq!(workspaces[0].active_pane, pane2);
+            assert!(workspaces[0].panes[&pane_id].notification.is_some());
+        }
+        other => panic!("unexpected list response: {other:?}"),
+    }
+
+    server.shutdown();
+}

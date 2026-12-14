@@ -5,6 +5,7 @@ members = [
   "crates/creds",
   "crates/state",
   "crates/proxy",
+  "crates/mux",
 ]
 
 [workspace.package]

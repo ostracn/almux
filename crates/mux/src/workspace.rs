@@ -1,0 +1,341 @@
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+
+use crate::git::GitSummary;
+
+pub type WorkspaceId = u64;
+pub type PaneId = u64;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SplitAxis {
+    Horizontal,
+    Vertical,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AgentKind {
+    Claude,
+    Agy,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Notification {
+    pub title: Option<String>,
+    pub body: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PaneState {
+    pub id: PaneId,
+    pub title: String,
+    pub cwd: PathBuf,
+    pub agent: Option<AgentKind>,
+    pub account: Option<String>,
+    pub notification: Option<Notification>,
+    pub listening_ports: Vec<u16>,
+    pub alive: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum SplitNode {
+    Leaf(PaneId),
+    Split {
+        axis: SplitAxis,
+        ratio: f32,
+        first: Box<SplitNode>,
+        second: Box<SplitNode>,
+    },
+}
+
+impl SplitNode {
+    pub fn ratio(&self) -> Option<f32> {
+        match self {
+            SplitNode::Leaf(_) => None,
+            SplitNode::Split { ratio, .. } => Some(*ratio),
+        }
+    }
+
+    pub fn set_ratio(&mut self, ratio: f32) -> bool {
+        match self {
+            SplitNode::Leaf(_) => false,
+            SplitNode::Split { ratio: r, .. } => {
+                *r = ratio.clamp(0.1, 0.9);
+                true
+            }
+        }
+    }
+
+    fn split_leaf(&mut self, target: PaneId, new_pane: PaneId, axis: SplitAxis) -> bool {
+        match self {
+            SplitNode::Leaf(id) if *id == target => {
+                *self = SplitNode::Split {
+                    axis,
+                    ratio: 0.5,
+                    first: Box::new(SplitNode::Leaf(target)),
+                    second: Box::new(SplitNode::Leaf(new_pane)),
+                };
+                true
+            }
+            SplitNode::Leaf(_) => false,
+            SplitNode::Split { first, second, .. } => {
+                first.split_leaf(target, new_pane, axis)
+                    || second.split_leaf(target, new_pane, axis)
+            }
+        }
+    }
+
+    fn remove_leaf(&mut self, target: PaneId) -> RemoveOutcome {
+        match self {
+            SplitNode::Leaf(id) if *id == target => RemoveOutcome::RemovedSelf,
+            SplitNode::Leaf(_) => RemoveOutcome::NotFound,
+            SplitNode::Split { first, second, .. } => match first.remove_leaf(target) {
+                RemoveOutcome::RemovedSelf => {
+                    let survivor = (**second).clone();
+                    *self = survivor;
+                    RemoveOutcome::Collapsed
+                }
+                RemoveOutcome::Collapsed => RemoveOutcome::Collapsed,
+                RemoveOutcome::NotFound => match second.remove_leaf(target) {
+                    RemoveOutcome::RemovedSelf => {
+                        let survivor = (**first).clone();
+                        *self = survivor;
+                        RemoveOutcome::Collapsed
+                    }
+                    other => other,
+                },
+            },
+        }
+    }
+
+    pub fn first_leaf(&self) -> PaneId {
+        match self {
+            SplitNode::Leaf(id) => *id,
+            SplitNode::Split { first, .. } => first.first_leaf(),
+        }
+    }
+}
+
+enum RemoveOutcome {
+    RemovedSelf,
+    Collapsed,
+    NotFound,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Workspace {
+    pub id: WorkspaceId,
+    pub name: String,
+    pub cwd: PathBuf,
+    pub worktree_branch: Option<String>,
+    pub active_pane: PaneId,
+    pub layout: SplitNode,
+    pub panes: BTreeMap<PaneId, PaneState>,
+    pub git: Option<GitSummary>,
+}
+
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+pub struct WorkspaceManager {
+    next_workspace_id: WorkspaceId,
+    next_pane_id: PaneId,
+    active_workspace: Option<WorkspaceId>,
+    order: Vec<WorkspaceId>,
+    workspaces: BTreeMap<WorkspaceId, Workspace>,
+}
+
+impl WorkspaceManager {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn active_workspace_id(&self) -> Option<WorkspaceId> {
+        self.active_workspace
+    }
+
+    pub fn workspace(&self, id: WorkspaceId) -> Option<&Workspace> {
+        self.workspaces.get(&id)
+    }
+
+    pub fn workspace_mut(&mut self, id: WorkspaceId) -> Option<&mut Workspace> {
+        self.workspaces.get_mut(&id)
+    }
+
+    pub fn workspaces(&self) -> Vec<&Workspace> {
+        self.order
+            .iter()
+            .filter_map(|id| self.workspaces.get(id))
+            .collect()
+    }
+
+    pub fn create_workspace(
+        &mut self,
+        name: impl Into<String>,
+        cwd: PathBuf,
+    ) -> (WorkspaceId, PaneId) {
+        self.next_workspace_id += 1;
+        self.next_pane_id += 1;
+        let ws_id = self.next_workspace_id;
+        let pane_id = self.next_pane_id;
+        let title = name.into();
+
+        let pane = PaneState {
+            id: pane_id,
+            title: title.clone(),
+            cwd: cwd.clone(),
+            agent: None,
+            account: None,
+            notification: None,
+            listening_ports: Vec::new(),
+            alive: true,
+        };
+        let mut panes = BTreeMap::new();
+        panes.insert(pane_id, pane);
+
+        let ws = Workspace {
+            id: ws_id,
+            name: title,
+            cwd,
+            worktree_branch: None,
+            active_pane: pane_id,
+            layout: SplitNode::Leaf(pane_id),
+            panes,
+            git: None,
+        };
+        self.order.push(ws_id);
+        self.workspaces.insert(ws_id, ws);
+        self.active_workspace = Some(ws_id);
+        (ws_id, pane_id)
+    }
+
+    pub fn select_workspace(&mut self, ws_id: WorkspaceId) -> Result<(), String> {
+        if !self.workspaces.contains_key(&ws_id) {
+            return Err(format!("workspace {ws_id} not found"));
+        }
+        self.active_workspace = Some(ws_id);
+        Ok(())
+    }
+
+    pub fn close_workspace(&mut self, ws_id: WorkspaceId) -> Result<(), String> {
+        if self.workspaces.remove(&ws_id).is_none() {
+            return Err(format!("workspace {ws_id} not found"));
+        }
+        self.order.retain(|id| *id != ws_id);
+        if self.active_workspace == Some(ws_id) {
+            self.active_workspace = self.order.first().copied();
+        }
+        Ok(())
+    }
+
+    pub fn split_pane(
+        &mut self,
+        ws_id: WorkspaceId,
+        target_pane: PaneId,
+        axis: SplitAxis,
+    ) -> Result<PaneId, String> {
+        let Some(ws) = self.workspaces.get_mut(&ws_id) else {
+            return Err(format!("workspace {ws_id} not found"));
+        };
+        let Some(source) = ws.panes.get(&target_pane).cloned() else {
+            return Err(format!("pane {target_pane} not found in workspace {ws_id}"));
+        };
+        self.next_pane_id += 1;
+        let new_id = self.next_pane_id;
+        if !ws.layout.split_leaf(target_pane, new_id, axis) {
+            return Err(format!("pane {target_pane} not found in workspace layout"));
+        }
+        ws.panes.insert(
+            new_id,
+            PaneState {
+                id: new_id,
+                title: format!("pane-{new_id}"),
+                cwd: source.cwd,
+                agent: None,
+                account: source.account,
+                notification: None,
+                listening_ports: Vec::new(),
+                alive: true,
+            },
+        );
+        ws.active_pane = new_id;
+        Ok(new_id)
+    }
+
+    pub fn close_pane(&mut self, ws_id: WorkspaceId, pane_id: PaneId) -> Result<(), String> {
+        let Some(ws) = self.workspaces.get_mut(&ws_id) else {
+            return Err(format!("workspace {ws_id} not found"));
+        };
+        if !ws.panes.contains_key(&pane_id) {
+            return Err(format!("pane {pane_id} not found in workspace {ws_id}"));
+        }
+        if ws.panes.len() <= 1 {
+            return Err(
+                "cannot close the last pane in a workspace; close the workspace instead"
+                    .to_string(),
+            );
+        }
+        if matches!(ws.layout.remove_leaf(pane_id), RemoveOutcome::NotFound) {
+            return Err(format!("pane {pane_id} missing from layout"));
+        }
+        ws.panes.remove(&pane_id);
+        if ws.active_pane == pane_id {
+            ws.active_pane = ws.layout.first_leaf();
+        }
+        Ok(())
+    }
+
+    pub fn focus_pane(&mut self, ws_id: WorkspaceId, pane_id: PaneId) -> Result<(), String> {
+        let Some(ws) = self.workspaces.get_mut(&ws_id) else {
+            return Err(format!("workspace {ws_id} not found"));
+        };
+        let Some(pane) = ws.panes.get_mut(&pane_id) else {
+            return Err(format!("pane {pane_id} not found in workspace {ws_id}"));
+        };
+        pane.notification = None;
+        ws.active_pane = pane_id;
+        self.active_workspace = Some(ws_id);
+        Ok(())
+    }
+
+    pub fn resize_root(&mut self, ws_id: WorkspaceId, ratio: f32) -> Result<(), String> {
+        let Some(ws) = self.workspaces.get_mut(&ws_id) else {
+            return Err(format!("workspace {ws_id} not found"));
+        };
+        if !ws.layout.set_ratio(ratio) {
+            return Err(format!("workspace {ws_id} has no split to resize"));
+        }
+        Ok(())
+    }
+
+    pub fn notify_pane(
+        &mut self,
+        ws_id: WorkspaceId,
+        pane_id: PaneId,
+        title: Option<String>,
+        body: String,
+    ) -> Result<(), String> {
+        let Some(ws) = self.workspaces.get_mut(&ws_id) else {
+            return Err(format!("workspace {ws_id} not found"));
+        };
+        let Some(pane) = ws.panes.get_mut(&pane_id) else {
+            return Err(format!("pane {pane_id} not found in workspace {ws_id}"));
+        };
+        pane.notification = Some(Notification { title, body });
+        Ok(())
+    }
+
+    pub fn next_unread_pane(&self) -> Option<(WorkspaceId, PaneId)> {
+        for &ws_id in &self.order {
+            if let Some(ws) = self.workspaces.get(&ws_id) {
+                for (&pane_id, pane) in &ws.panes {
+                    if pane.notification.is_some() {
+                        return Some((ws_id, pane_id));
+                    }
+                }
+            }
+        }
+        None
+    }
+}
