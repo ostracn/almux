@@ -159,6 +159,22 @@ fn parse_notify(rest: &[&str]) -> Result<Command, String> {
 }
 
 pub async fn run_ipc_command(home: &Path, cmd: &Command) -> Result<String, String> {
+    if let Command::Diff { path } = cmd {
+        let dir = match path {
+            Some(p) => p.clone(),
+            None => std::env::current_dir().map_err(|e| format!("current dir: {e}"))?,
+        };
+        let summary = inspect_git(&dir)?;
+        let branch = summary.branch.as_deref().unwrap_or("(detached)");
+        return Ok(format!(
+            "branch: {branch} (+{} / -{}, {} files)\n{}",
+            summary.insertions,
+            summary.deletions,
+            summary.files.len(),
+            summary.unified_diff
+        ));
+    }
+
     let client = IpcClient::from_home(home)?;
     match cmd {
         Command::New {
@@ -281,21 +297,6 @@ pub async fn run_ipc_command(home: &Path, cmd: &Command) -> Result<String, Strin
                 })
                 .await?;
             Ok(format!("notified workspace {ws_id} pane {p_id}"))
-        }
-        Command::Diff { path } => {
-            let dir = match path {
-                Some(p) => p.clone(),
-                None => std::env::current_dir().map_err(|e| format!("current dir: {e}"))?,
-            };
-            let summary = inspect_git(&dir)?;
-            let branch = summary.branch.as_deref().unwrap_or("(detached)");
-            Ok(format!(
-                "branch: {branch} (+{} / -{}, {} files)\n{}",
-                summary.insertions,
-                summary.deletions,
-                summary.files.len(),
-                summary.unified_diff
-            ))
         }
         _ => Err("not an IPC command".to_string()),
     }

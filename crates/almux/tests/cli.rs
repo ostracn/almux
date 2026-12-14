@@ -158,3 +158,18 @@ async fn cli_commands_drive_live_ipc_server_end_to_end() {
 
     server.shutdown();
 }
+
+#[tokio::test]
+async fn diff_does_not_require_ipc_server() {
+    let home = tempdir().unwrap();
+    let work = tempdir().unwrap();
+    let out = run_ipc_command(
+        home.path(),
+        &Command::Diff {
+            path: Some(work.path().to_path_buf()),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(out.contains("0 files"));
+}
