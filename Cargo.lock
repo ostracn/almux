@@ -150,6 +150,7 @@ dependencies = [
  "pool",
  "proxy",
  "reqwest",
+ "serde",
  "serde_json",
  "tempfile",
  "tokio",

@@ -1,2 +1,48 @@
 # almux
-MIT-licensed cross-platform terminal and browser multiplexer for agentic work
+
+Pure-Rust, MIT-licensed native **GPUI** terminal multiplexer for agentic work — vertical workspaces, split panes, live git worktree & diff inspection, OSC notification rings, and automatic per-agent account switching (`claude` login pool + `agy` profiles).
+
+## Features
+
+- **Native GPUI shell**: Pure black & neutral gray aesthetic with a live **frosted/transparent glass** toggle (`frost: on/off` or `Ctrl+Shift+T`, persisted in `$ALMUX_HOME/ui.json`).
+- **Automatic agent account switching**:
+  - Auto-starts an embedded `claude` account-pool proxy when `$ALMUX_HOME/config.toml` exists (or reuses a running `almux serve` instance) and injects `ANTHROPIC_BASE_URL` into every pane.
+  - Configures `agy` profile routing per pane automatically.
+- **Vertical workspaces & split panes**:
+  - Horizontally and vertically scrollable split canvas with readable pane minimum dimensions so opening many sessions stays usable.
+  - One-click isolated git worktree workspaces (`+wt`), live branch & `+insertions / -deletions` counters, and a toggleable `Git Diff` drawer (`Ctrl+Shift+G`).
+- **CLI & loopback IPC**: Control live workspaces, splits, focus, notifications, and git diffs from any shell or agent script.
+
+## Keyboard Shortcuts
+
+| Shortcut | Action |
+|---|---|
+| `Ctrl+Shift+N` | New workspace |
+| `Ctrl+Shift+D` | Split active pane right (`\|`) |
+| `Ctrl+Shift+E` | Split active pane down (`-`) |
+| `Ctrl+Shift+W` | Close active pane (or workspace if last pane) |
+| `Ctrl+Shift+G` | Toggle Git Diff drawer |
+| `Ctrl+Shift+T` | Toggle frosted/transparent glass mode |
+| `Ctrl+Shift+I` | Jump to next unread notification pane |
+| `Ctrl+Shift+V` | Paste clipboard into active terminal |
+
+## CLI Commands
+
+```bash
+almux                          # Launch native GPUI multiplexer
+almux new [name] [--cwd PATH] [--worktree]
+almux split [--axis h|v] [--workspace ID] [--pane ID]
+almux ls                       # List workspaces & panes
+almux focus <workspace_id> [pane_id]
+almux close <workspace_id> [pane_id]
+almux notify <title> <body> [--workspace ID] [--pane ID]
+almux diff [path]              # Inspect git diff without requiring GUI
+almux serve [--port 4010]      # Run standalone Claude login-pool proxy
+almux status [--json]          # Inspect proxy login pool status
+```
+
+## Development
+
+```bash
+node scripts/check-all.mjs     # Runs quality lint, lint unit tests, rustfmt, clippy -D warnings, and cargo test --workspace
+```
