@@ -1,0 +1,9 @@
+/target/
+node_modules/
+.tear-failures/
+*.db
+*.db-*
+serve.json
+config.toml
+.credentials.json
+.env
