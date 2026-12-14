@@ -42,19 +42,48 @@ pub fn map_keystroke(
         }
     }
 
-    // Standard Ctrl+<letter> control codes (Ctrl+A = 0x01 .. Ctrl+Z = 0x1A).
-    if control && !shift && !alt && lower.len() == 1 {
-        let byte = lower.as_bytes()[0];
-        if byte.is_ascii_lowercase() {
-            return InputAction::WritePty(vec![byte - b'a' + 1]);
+    // AltGr printable glyphs (Windows / international keyboards set control=true, alt=true).
+    if control && alt {
+        if let Some(ch) = key_char {
+            if !ch.is_empty() {
+                return InputAction::WritePty(ch.as_bytes().to_vec());
+            }
+        }
+    }
+
+    // Standard Ctrl+<key> control codes (Ctrl+A..Ctrl+Z and C0 punctuation).
+    if control && !shift && !alt {
+        match lower.as_str() {
+            "space" | "@" | "2" => return InputAction::WritePty(vec![0x00]),
+            "[" => return InputAction::WritePty(vec![0x1b]),
+            "\\" => return InputAction::WritePty(vec![0x1c]),
+            "]" => return InputAction::WritePty(vec![0x1d]),
+            "^" | "6" => return InputAction::WritePty(vec![0x1e]),
+            "_" | "-" => return InputAction::WritePty(vec![0x1f]),
+            s if s.len() == 1 && s.as_bytes()[0].is_ascii_lowercase() => {
+                return InputAction::WritePty(vec![s.as_bytes()[0] - b'a' + 1]);
+            }
+            _ => {}
         }
     }
 
     // Special terminal keys.
     match lower.as_str() {
         "enter" => return InputAction::WritePty(b"\r".to_vec()),
-        "backspace" => return InputAction::WritePty(b"\x7f".to_vec()),
-        "tab" => return InputAction::WritePty(b"\t".to_vec()),
+        "backspace" => {
+            return InputAction::WritePty(if alt && !control {
+                b"\x1b\x7f".to_vec()
+            } else {
+                b"\x7f".to_vec()
+            });
+        }
+        "tab" => {
+            return InputAction::WritePty(if shift {
+                b"\x1b[Z".to_vec()
+            } else {
+                b"\t".to_vec()
+            });
+        }
         "escape" => return InputAction::WritePty(b"\x1b".to_vec()),
         "space" => return InputAction::WritePty(b" ".to_vec()),
         "up" => return InputAction::WritePty(b"\x1b[A".to_vec()),
@@ -82,8 +111,18 @@ pub fn map_keystroke(
     }
 
     // Fallback for single-character keys when `key_char` is omitted.
-    if !control && !alt && key.chars().count() == 1 {
-        return InputAction::WritePty(key.as_bytes().to_vec());
+    if !control && key.chars().count() == 1 {
+        let rendered = if shift {
+            key.to_uppercase()
+        } else {
+            key.to_string()
+        };
+        if alt {
+            let mut bytes = vec![0x1b];
+            bytes.extend_from_slice(rendered.as_bytes());
+            return InputAction::WritePty(bytes);
+        }
+        return InputAction::WritePty(rendered.into_bytes());
     }
 
     InputAction::Ignore

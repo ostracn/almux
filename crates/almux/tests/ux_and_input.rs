@@ -57,6 +57,14 @@ fn terminal_input_maps_printable_special_ctrl_and_app_shortcuts() {
         map_keystroke("l", None, true, false, false),
         InputAction::WritePty(vec![0x0c])
     );
+    assert_eq!(
+        map_keystroke("^", None, true, false, false),
+        InputAction::WritePty(vec![0x1e])
+    );
+    assert_eq!(
+        map_keystroke("_", None, true, false, false),
+        InputAction::WritePty(vec![0x1f])
+    );
 
     // App shortcuts (Ctrl+Shift+...) must not leak raw bytes into the PTY.
     assert_eq!(

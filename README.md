@@ -29,16 +29,16 @@ Pure-Rust, MIT-licensed native **GPUI** terminal multiplexer for agentic work â€
 ## CLI Commands
 
 ```bash
-almux                          # Launch native GPUI multiplexer
-almux new [name] [--cwd PATH] [--worktree]
-almux split [--axis h|v] [--workspace ID] [--pane ID]
-almux ls                       # List workspaces & panes
-almux focus <workspace_id> [pane_id]
-almux close <workspace_id> [pane_id]
-almux notify <title> <body> [--workspace ID] [--pane ID]
-almux diff [path]              # Inspect git diff without requiring GUI
-almux serve [--port 4010]      # Run standalone Claude login-pool proxy
-almux status [--json]          # Inspect proxy login pool status
+almux                                                              # Launch native GPUI multiplexer
+almux new [name] [--worktree <slug>] [--cwd <dir>]                 # Create a workspace (optionally in a git worktree)
+almux split [--right|--down]                                       # Split the active pane
+almux ls [--json]                                                  # List workspaces & panes
+almux focus <ws> <pane>                                            # Focus a workspace and pane
+almux close <ws> <pane>                                            # Close a pane
+almux notify [--workspace <ws>] [--pane <pane>] [--title <t>] <body>
+almux diff [path]                                                  # Inspect git diff without requiring GUI
+almux serve [--port N]                                             # Run standalone Claude login-pool proxy
+almux status [--json]                                              # Inspect proxy login pool status
 ```
 
 ## Development

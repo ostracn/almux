@@ -9,7 +9,15 @@ const DEFAULT_UPSTREAM: &str = "https://api.anthropic.com";
 /// that stays alive for the lifetime of the GUI session.
 pub struct ProxyHandle {
     port: Option<u16>,
-    _running: Option<proxy::Running>,
+    running: Option<proxy::Running>,
+}
+
+impl Drop for ProxyHandle {
+    fn drop(&mut self) {
+        if let Some(running) = self.running.take() {
+            running.handle.abort();
+        }
+    }
 }
 
 impl ProxyHandle {
@@ -34,7 +42,7 @@ pub fn resolve_or_start_proxy(
         if is_port_reachable(port) {
             return ProxyHandle {
                 port: Some(port),
-                _running: None,
+                running: None,
             };
         }
     }
@@ -43,13 +51,13 @@ pub fn resolve_or_start_proxy(
     let Ok(text) = std::fs::read_to_string(&config_path) else {
         return ProxyHandle {
             port: None,
-            _running: None,
+            running: None,
         };
     };
     let Ok(config) = pool::config::parse(&text) else {
         return ProxyHandle {
             port: None,
-            _running: None,
+            running: None,
         };
     };
 
@@ -68,12 +76,12 @@ pub fn resolve_or_start_proxy(
             let port = running.addr.port();
             ProxyHandle {
                 port: Some(port),
-                _running: Some(running),
+                running: Some(running),
             }
         }
         Err(_) => ProxyHandle {
             port: None,
-            _running: None,
+            running: None,
         },
     }
 }
