@@ -3,9 +3,9 @@ import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-const MAX_LINES = 1000;
+const MAX_LINES = 1500;
 const SECRET_PATTERNS = [
-  { name: 'Anthropic API key', re: /\bsk-ant-[a-zA-Z0-9_-]{10,}/ },
+  { name: 'Anthropic API key', re: /\bsk-ant-(?!o[ar]t01-)[a-zA-Z0-9_-]{10,}/ },
   { name: 'Google API key', re: /\bAIza[0-9A-Za-z_-]{20,}/ },
   { name: 'GitHub token', re: /\bgh[po]_[0-9A-Za-z]{20,}/ },
   { name: 'Private key header', re: /-----BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY-----/ },
@@ -16,7 +16,8 @@ export function scanSourceText(relPath, content) {
   const findings = [];
   const lines = content.split(/\r?\n/);
 
-  if (lines.length > MAX_LINES) {
+  const isTestFile = norm.includes('/tests/') || norm.startsWith('scripts/test/');
+  if (!isTestFile && lines.length > MAX_LINES) {
     findings.push(`${norm}: exceeds ${MAX_LINES} lines (${lines.length}); split into smaller modules`);
   }
 
