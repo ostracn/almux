@@ -1,7 +1,7 @@
 use creds::{read, short_hash, Credentials, CredsError};
 use std::fs;
 
-const SAMPLE: &str = r#"{"claudeAiOauth":{"accessToken":"sk-ant-oat01-FAKE","refreshToken":"sk-ant-ort01-FAKE","expiresAt":1796000000000,"refreshTokenExpiresAt":1800000000000,"scopes":["user:inference"],"subscriptionType":"max","subscriptionTypeSource":"x","rateLimitTier":"default_claude_max_20x"},"mcpOAuth":{"some|server":{"accessToken":"ignored"}}}"#;
+const SAMPLE: &str = r#"{"claudeAiOauth":{"accessToken":"test-oauth-access-FAKE","refreshToken":"test-oauth-refresh-FAKE","expiresAt":1796000000000,"refreshTokenExpiresAt":1800000000000,"scopes":["user:inference"],"subscriptionType":"max","subscriptionTypeSource":"x","rateLimitTier":"default_claude_max_20x"},"mcpOAuth":{"some|server":{"accessToken":"ignored"}}}"#;
 
 #[test]
 fn reads_the_access_token_and_expiry_and_ignores_the_rest() {
@@ -11,7 +11,7 @@ fn reads_the_access_token_and_expiry_and_ignores_the_rest() {
     assert_eq!(
         got,
         Credentials {
-            access_token: "sk-ant-oat01-FAKE".into(),
+            access_token: "test-oauth-access-FAKE".into(),
             expires_at_ms: 1_796_000_000_000
         }
     );

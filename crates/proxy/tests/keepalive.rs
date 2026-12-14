@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-const TOKEN: &str = "sk-ant-oat01-secret-login-do-not-store";
+const TOKEN: &str = "test-oauth-secret-login-do-not-store";
 const SSE: &str = "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":3,\"output_tokens\":1}}}\n\n";
 const SESSION: &str = "1aaaaaaa-2222-3333-4444-555555555555";
 

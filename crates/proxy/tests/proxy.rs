@@ -675,7 +675,7 @@ async fn tokens_are_counted_on_the_login_that_answered_after_a_limit_retry() {
     assert_recorded(&rig, "b", (12, 5, 0)).await;
 }
 
-const TOKEN_FRESH: &str = "sk-ant-oat01-FRESH";
+const TOKEN_FRESH: &str = "test-oauth-FRESH";
 
 struct CountingRunner {
     calls: std::sync::atomic::AtomicUsize,
