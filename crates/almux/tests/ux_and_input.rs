@@ -1,0 +1,231 @@
+use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
+
+use almux::embedded_proxy::resolve_or_start_proxy;
+use almux::terminal_input::{insert_cursor_marker, map_keystroke, AppShortcut, InputAction};
+use almux::theme::{load_ui_prefs, save_ui_prefs, Theme, UiPrefs};
+use almux_pty::{PtyConfig, PtySession};
+use gpui::WindowBackgroundAppearance;
+use tempfile::tempdir;
+
+#[test]
+fn terminal_input_maps_printable_special_ctrl_and_app_shortcuts() {
+    // Printable chars & space
+    assert_eq!(
+        map_keystroke("a", Some("a"), false, false, false),
+        InputAction::WritePty(b"a".to_vec())
+    );
+    assert_eq!(
+        map_keystroke("space", None, false, false, false),
+        InputAction::WritePty(b" ".to_vec())
+    );
+    assert_eq!(
+        map_keystroke("enter", None, false, false, false),
+        InputAction::WritePty(b"\r".to_vec())
+    );
+    assert_eq!(
+        map_keystroke("backspace", None, false, false, false),
+        InputAction::WritePty(b"\x7f".to_vec())
+    );
+    assert_eq!(
+        map_keystroke("delete", None, false, false, false),
+        InputAction::WritePty(b"\x1b[3~".to_vec())
+    );
+    assert_eq!(
+        map_keystroke("home", None, false, false, false),
+        InputAction::WritePty(b"\x1b[H".to_vec())
+    );
+    assert_eq!(
+        map_keystroke("end", None, false, false, false),
+        InputAction::WritePty(b"\x1b[F".to_vec())
+    );
+    assert_eq!(
+        map_keystroke("up", None, false, false, false),
+        InputAction::WritePty(b"\x1b[A".to_vec())
+    );
+
+    // Control characters (Ctrl+A..Ctrl+Z)
+    assert_eq!(
+        map_keystroke("c", None, true, false, false),
+        InputAction::WritePty(vec![0x03])
+    );
+    assert_eq!(
+        map_keystroke("d", None, true, false, false),
+        InputAction::WritePty(vec![0x04])
+    );
+    assert_eq!(
+        map_keystroke("l", None, true, false, false),
+        InputAction::WritePty(vec![0x0c])
+    );
+    assert_eq!(
+        map_keystroke("^", None, true, true, false),
+        InputAction::WritePty(vec![0x1e])
+    );
+    assert_eq!(
+        map_keystroke("_", None, true, true, false),
+        InputAction::WritePty(vec![0x1f])
+    );
+
+    // App shortcuts (Ctrl+Shift+...) must not leak raw bytes into the PTY.
+    assert_eq!(
+        map_keystroke("t", None, true, true, false),
+        InputAction::Shortcut(AppShortcut::ToggleFrost)
+    );
+    assert_eq!(
+        map_keystroke("n", None, true, true, false),
+        InputAction::Shortcut(AppShortcut::NewWorkspace)
+    );
+    assert_eq!(
+        map_keystroke("d", None, true, true, false),
+        InputAction::Shortcut(AppShortcut::SplitRight)
+    );
+    assert_eq!(
+        map_keystroke("e", None, true, true, false),
+        InputAction::Shortcut(AppShortcut::SplitDown)
+    );
+    assert_eq!(
+        map_keystroke("w", None, true, true, false),
+        InputAction::Shortcut(AppShortcut::ClosePane)
+    );
+    assert_eq!(
+        map_keystroke("g", None, true, true, false),
+        InputAction::Shortcut(AppShortcut::ToggleDiff)
+    );
+    assert_eq!(
+        map_keystroke("i", None, true, true, false),
+        InputAction::Shortcut(AppShortcut::NextUnread)
+    );
+    assert_eq!(
+        map_keystroke("v", None, true, true, false),
+        InputAction::Shortcut(AppShortcut::PasteClipboard)
+    );
+}
+
+#[test]
+fn typing_mapped_keystrokes_executes_command_in_real_pty() {
+    let dir = tempdir().unwrap();
+    let session = PtySession::spawn(PtyConfig {
+        program: None,
+        args: Vec::new(),
+        cwd: dir.path().to_path_buf(),
+        cols: 100,
+        rows: 24,
+        env: BTreeMap::new(),
+    })
+    .unwrap();
+
+    for ch in "echo ALMUX_TYPING_WORKS".chars() {
+        let s = ch.to_string();
+        if let InputAction::WritePty(bytes) = map_keystroke(&s, Some(&s), false, false, false) {
+            session.write_input(&bytes).unwrap();
+        }
+    }
+    if let InputAction::WritePty(bytes) = map_keystroke("enter", None, false, false, false) {
+        session.write_input(&bytes).unwrap();
+    }
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut screen_text = String::new();
+    while Instant::now() < deadline {
+        screen_text = session.snapshot().lines.join("\n");
+        if screen_text.contains("ALMUX_TYPING_WORKS") {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(
+        screen_text.contains("ALMUX_TYPING_WORKS"),
+        "expected typed command output in PTY, got:\n{screen_text}"
+    );
+}
+
+#[test]
+fn theme_is_pure_black_and_gray_with_toggleable_frosted_glass() {
+    let solid = Theme::from_frosted(false);
+    assert_eq!(
+        solid.window_background(),
+        WindowBackgroundAppearance::Opaque
+    );
+    assert_eq!(solid.bg_base_alpha(), 0xff);
+    assert_eq!(solid.bg_sidebar_alpha(), 0xff);
+
+    let frosted = Theme::from_frosted(true);
+    assert_eq!(
+        frosted.window_background(),
+        WindowBackgroundAppearance::Blurred
+    );
+    assert!(frosted.bg_base_alpha() < 0xff);
+    assert!(frosted.bg_sidebar_alpha() < 0xff);
+
+    // Every structural surface color must be pure neutral black/gray (no blue tint: r == g == b).
+    for (name, hex) in solid.neutral_surface_rgb_hexes() {
+        let r = (hex >> 16) & 0xff;
+        let g = (hex >> 8) & 0xff;
+        let b = hex & 0xff;
+        assert!(
+            r == g && g == b,
+            "surface '{name}' (#{hex:06x}) has non-neutral color tint (expected pure black/gray)"
+        );
+    }
+}
+
+#[test]
+fn ui_prefs_persist_frosted_toggle_and_default_cleanly() {
+    let dir = tempdir().unwrap();
+    assert_eq!(load_ui_prefs(dir.path()), UiPrefs { frosted: false });
+
+    save_ui_prefs(dir.path(), &UiPrefs { frosted: true }).unwrap();
+    assert_eq!(load_ui_prefs(dir.path()), UiPrefs { frosted: true });
+
+    // Corrupted ui.json falls back cleanly without panicking.
+    std::fs::write(dir.path().join("ui.json"), "not valid json").unwrap();
+    assert_eq!(load_ui_prefs(dir.path()), UiPrefs { frosted: false });
+}
+
+#[test]
+fn cursor_marker_positions_accurately_including_utf8_and_mid_line() {
+    assert_eq!(insert_cursor_marker("echo hi", 7), "echo hi█");
+    assert_eq!(insert_cursor_marker("echo hi", 20), "echo hi█");
+    assert_eq!(insert_cursor_marker("echo hi", 4), "echo█ hi");
+    assert_eq!(insert_cursor_marker("", 0), "█");
+    // Multi-byte UTF-8 characters must not split codepoints.
+    assert_eq!(insert_cursor_marker("λx→y", 2), "λx█→y");
+}
+
+#[test]
+fn embedded_proxy_reuses_live_port_or_starts_from_config() {
+    let dir = tempdir().unwrap();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+
+    // 1. No config.toml and no existing proxy -> None.
+    let none = resolve_or_start_proxy(dir.path(), None, &rt);
+    assert_eq!(none.port(), None);
+
+    // 2. Live TCP listener -> reuses that port without spawning a new proxy.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let live_port = listener.local_addr().unwrap().port();
+    let reused = resolve_or_start_proxy(dir.path(), Some(live_port), &rt);
+    assert_eq!(reused.port(), Some(live_port));
+    drop(listener);
+
+    // 3. Stale/closed port + valid config.toml -> starts embedded proxy on loopback.
+    let stale_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let stale_port = stale_listener.local_addr().unwrap().port();
+    drop(stale_listener);
+
+    std::fs::write(
+        dir.path().join("config.toml"),
+        "[[logins]]\nname = \"work\"\n",
+    )
+    .unwrap();
+
+    let started = resolve_or_start_proxy(dir.path(), Some(stale_port), &rt);
+    let port = started
+        .port()
+        .expect("embedded proxy should start when config.toml exists");
+    assert_ne!(port, stale_port);
+    assert!(
+        std::net::TcpStream::connect(("127.0.0.1", port)).is_ok(),
+        "embedded proxy port {port} should accept loopback connections"
+    );
+}
