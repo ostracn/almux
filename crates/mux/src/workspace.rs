@@ -60,6 +60,9 @@ impl SplitNode {
     }
 
     pub fn set_ratio(&mut self, ratio: f32) -> bool {
+        if ratio.is_nan() {
+            return false;
+        }
         match self {
             SplitNode::Leaf(_) => false,
             SplitNode::Split { ratio: r, .. } => {
@@ -300,6 +303,9 @@ impl WorkspaceManager {
     }
 
     pub fn resize_root(&mut self, ws_id: WorkspaceId, ratio: f32) -> Result<(), String> {
+        if ratio.is_nan() {
+            return Err("split ratio must not be NaN".to_string());
+        }
         let Some(ws) = self.workspaces.get_mut(&ws_id) else {
             return Err(format!("workspace {ws_id} not found"));
         };

@@ -22,11 +22,12 @@ fn workspace_split_focus_close_and_notification_rings_maintain_invariants() {
     assert_eq!(mgr.workspace(ws1).unwrap().panes.len(), 3);
     assert_eq!(mgr.workspace(ws1).unwrap().active_pane, p3);
 
-    // Resize clamps ratio safely inside [0.1, 0.9].
+    // Resize clamps ratio safely inside [0.1, 0.9] and rejects NaN.
     mgr.resize_root(ws1, 0.01).unwrap();
     assert!((mgr.workspace(ws1).unwrap().layout.ratio().unwrap() - 0.1).abs() < 1e-5);
     mgr.resize_root(ws1, 0.99).unwrap();
     assert!((mgr.workspace(ws1).unwrap().layout.ratio().unwrap() - 0.9).abs() < 1e-5);
+    assert!(mgr.resize_root(ws1, f32::NAN).is_err());
 
     // Background pane notification sets unread ring and next_unread_pane jumps to it.
     mgr.notify_pane(ws1, p1, Some("Claude".into()), "Needs approval".into())

@@ -100,7 +100,12 @@ pub fn inspect_git(cwd: &Path) -> Result<GitSummary, String> {
     let branch = run_git(cwd, &["branch", "--show-current"])
         .ok()
         .filter(|b| !b.is_empty());
-    let numstat = run_git(cwd, &["diff", "--numstat"]).unwrap_or_default();
+    let has_head = run_git(cwd, &["rev-parse", "--verify", "HEAD"]).is_ok();
+    let numstat = if has_head {
+        run_git(cwd, &["diff", "HEAD", "--numstat"]).unwrap_or_default()
+    } else {
+        run_git(cwd, &["diff", "--cached", "--numstat"]).unwrap_or_default()
+    };
     let mut files = Vec::new();
     let mut insertions = 0usize;
     let mut deletions = 0usize;
@@ -124,7 +129,11 @@ pub fn inspect_git(cwd: &Path) -> Result<GitSummary, String> {
             });
         }
     }
-    let unified_diff = run_git(cwd, &["diff"]).unwrap_or_default();
+    let unified_diff = if has_head {
+        run_git(cwd, &["diff", "HEAD"]).unwrap_or_default()
+    } else {
+        run_git(cwd, &["diff", "--cached"]).unwrap_or_default()
+    };
     Ok(GitSummary {
         branch,
         insertions,

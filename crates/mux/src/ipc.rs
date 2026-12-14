@@ -129,6 +129,12 @@ impl IpcServer {
     }
 }
 
+impl Drop for IpcServer {
+    fn drop(&mut self) {
+        self.handle.abort();
+    }
+}
+
 async fn handle_connection(
     stream: TcpStream,
     expected_key: &str,

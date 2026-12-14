@@ -79,6 +79,9 @@ impl OscParser {
                     } else if b == b']' {
                         self.buf.clear();
                         self.state = State::Osc;
+                    } else if b == 0x1b {
+                        self.buf.clear();
+                        self.state = State::Esc;
                     } else {
                         self.buf.clear();
                         self.state = State::Normal;
