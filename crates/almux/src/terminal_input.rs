@@ -51,8 +51,8 @@ pub fn map_keystroke(
         }
     }
 
-    // Standard Ctrl+<key> control codes (Ctrl+A..Ctrl+Z and C0 punctuation).
-    if control && !shift && !alt {
+    // Standard Ctrl+<key> control codes (Ctrl+A..Ctrl+Z and C0 punctuation, including shifted @/^/_).
+    if control && !alt {
         match lower.as_str() {
             "space" | "@" | "2" => return InputAction::WritePty(vec![0x00]),
             "[" => return InputAction::WritePty(vec![0x1b]),
@@ -60,7 +60,7 @@ pub fn map_keystroke(
             "]" => return InputAction::WritePty(vec![0x1d]),
             "^" | "6" => return InputAction::WritePty(vec![0x1e]),
             "_" | "-" => return InputAction::WritePty(vec![0x1f]),
-            s if s.len() == 1 && s.as_bytes()[0].is_ascii_lowercase() => {
+            s if !shift && s.len() == 1 && s.as_bytes()[0].is_ascii_lowercase() => {
                 return InputAction::WritePty(vec![s.as_bytes()[0] - b'a' + 1]);
             }
             _ => {}

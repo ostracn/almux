@@ -58,11 +58,11 @@ fn terminal_input_maps_printable_special_ctrl_and_app_shortcuts() {
         InputAction::WritePty(vec![0x0c])
     );
     assert_eq!(
-        map_keystroke("^", None, true, false, false),
+        map_keystroke("^", None, true, true, false),
         InputAction::WritePty(vec![0x1e])
     );
     assert_eq!(
-        map_keystroke("_", None, true, false, false),
+        map_keystroke("_", None, true, true, false),
         InputAction::WritePty(vec![0x1f])
     );
 
