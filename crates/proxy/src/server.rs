@@ -22,6 +22,7 @@ use subtle::ConstantTimeEq;
 
 mod codex;
 pub mod keepalive;
+mod upstream_path;
 
 pub struct Options {
     pub home: PathBuf,
@@ -567,6 +568,9 @@ where
     let (parts, body) = req.into_parts();
     if !is_local_request(&parts.headers, app.port) {
         return StatusCode::FORBIDDEN.into_response();
+    }
+    if !upstream_path::upstream_path_ok(parts.uri.path(), parts.uri.query()) {
+        return StatusCode::BAD_REQUEST.into_response();
     }
     let body = match axum::body::to_bytes(body, MAX_REQUEST_BYTES).await {
         Ok(body) => body,
