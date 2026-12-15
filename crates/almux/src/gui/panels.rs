@@ -1,7 +1,8 @@
 use almux_mux::workspace::{AgentKind, PaneId, Workspace, WorkspaceId};
-use gpui::{div, prelude::*, px, Context, MouseButton};
+use gpui::{div, prelude::*, px, rgba, Context, MouseButton};
 
 use crate::gui::AlmuxView;
+use crate::palette::{build_palette_entries, filter_palette};
 use crate::theme::{Radius, Space};
 
 impl AlmuxView {
@@ -50,7 +51,7 @@ impl AlmuxView {
         };
 
         div()
-            .h(px(36.))
+            .h(px(38.))
             .w_full()
             .flex_shrink_0()
             .px(Space::md())
@@ -119,6 +120,14 @@ impl AlmuxView {
                     .flex_row()
                     .items_center()
                     .gap(Space::xs())
+                    .child(
+                        pill("⌘ Palette (^⇧P)".into(), self.show_palette).on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, cx| {
+                                this.toggle_palette(cx);
+                            }),
+                        ),
+                    )
                     .child(pill("Overview".into(), self.show_overview).on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, _, _, cx| {
@@ -185,6 +194,152 @@ impl AlmuxView {
             .into_any_element()
     }
 
+    pub(super) fn render_palette_overlay(
+        &self,
+        workspaces: &[Workspace],
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let t = self.theme;
+        let all = build_palette_entries(workspaces);
+        let matches: Vec<_> = filter_palette(&all, &self.palette_query)
+            .into_iter()
+            .take(12)
+            .cloned()
+            .collect();
+        let selected = self.palette_selected.min(matches.len().saturating_sub(1));
+        let query_display = if self.palette_query.is_empty() {
+            "Type a command, workspace, or pane... (Esc to close)".to_string()
+        } else {
+            format!("{}█", self.palette_query)
+        };
+
+        div()
+            .absolute()
+            .top(px(0.))
+            .left(px(0.))
+            .size_full()
+            .bg(rgba(0x00000088))
+            .flex()
+            .justify_center()
+            .pt(px(72.))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.show_palette = false;
+                    this.palette_query.clear();
+                    cx.notify();
+                }),
+            )
+            .child(
+                div()
+                    .w(px(560.))
+                    .max_h(px(460.))
+                    .bg(t.bg_panel())
+                    .border_1()
+                    .border_color(t.border_focus())
+                    .rounded(Radius::lg())
+                    .p(Space::md())
+                    .flex()
+                    .flex_col()
+                    .gap(Space::sm())
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|_, _, _, cx| {
+                            cx.stop_propagation();
+                        }),
+                    )
+                    .child(
+                        div()
+                            .px(Space::md())
+                            .py(Space::sm())
+                            .rounded(Radius::md())
+                            .bg(t.bg_card())
+                            .border_1()
+                            .border_color(t.border_focus())
+                            .text_sm()
+                            .text_color(if self.palette_query.is_empty() {
+                                t.text_muted()
+                            } else {
+                                t.text_primary()
+                            })
+                            .child(query_display),
+                    )
+                    .child(
+                        div()
+                            .id("palette-list")
+                            .flex_1()
+                            .overflow_y_scroll()
+                            .flex()
+                            .flex_col()
+                            .gap(Space::xs())
+                            .children(matches.into_iter().enumerate().map(|(idx, entry)| {
+                                let is_sel = idx == selected;
+                                let action = entry.action.clone();
+                                div()
+                                    .px(Space::md())
+                                    .py(Space::sm())
+                                    .rounded(Radius::md())
+                                    .bg(if is_sel {
+                                        t.bg_card_active()
+                                    } else {
+                                        t.bg_card()
+                                    })
+                                    .border_1()
+                                    .border_color(if is_sel {
+                                        t.border_focus()
+                                    } else {
+                                        t.border()
+                                    })
+                                    .cursor_pointer()
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |this, _, window, cx| {
+                                            cx.stop_propagation();
+                                            this.execute_palette_action(action.clone(), window, cx);
+                                        }),
+                                    )
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .gap(px(2.))
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(t.text_primary())
+                                                    .child(entry.title),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(t.text_muted())
+                                                    .child(entry.subtitle),
+                                            ),
+                                    )
+                                    .when_some(entry.shortcut, |el, sc| {
+                                        el.child(
+                                            div()
+                                                .px(Space::xs())
+                                                .py(px(2.))
+                                                .rounded(Radius::sm())
+                                                .bg(t.bg_base())
+                                                .border_1()
+                                                .border_color(t.border())
+                                                .text_xs()
+                                                .text_color(t.text_muted())
+                                                .child(sc),
+                                        )
+                                    })
+                            })),
+                    ),
+            )
+            .into_any_element()
+    }
+
     pub(super) fn render_overview_drawer(
         &self,
         workspaces: &[Workspace],
@@ -198,21 +353,22 @@ impl AlmuxView {
             None => "Standby (add config.toml for Claude pool)".to_string(),
         };
 
-        let pane_rows: Vec<(WorkspaceId, PaneId, String, Option<AgentKind>, String)> = active_ws
-            .map(|ws| {
-                ws.panes
-                    .values()
-                    .map(|p| {
-                        let acct = p
-                            .agent
-                            .and_then(|a| self.router.pane_account(p.id, a).map(str::to_string))
-                            .or_else(|| p.account.clone())
-                            .unwrap_or_else(|| "auto".to_string());
-                        (ws.id, p.id, p.title.clone(), p.agent, acct)
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+        let pane_rows: Vec<(WorkspaceId, PaneId, String, Option<AgentKind>, String, bool)> =
+            active_ws
+                .map(|ws| {
+                    ws.panes
+                        .values()
+                        .map(|p| {
+                            let acct = p
+                                .agent
+                                .and_then(|a| self.router.pane_account(p.id, a).map(str::to_string))
+                                .or_else(|| p.account.clone())
+                                .unwrap_or_else(|| "auto".to_string());
+                            (ws.id, p.id, p.title.clone(), p.agent, acct, p.alive)
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
 
         div()
             .id("overview-scroll")
@@ -294,66 +450,74 @@ impl AlmuxView {
                             .text_color(t.text_muted())
                             .child(format!("ACTIVE WORKSPACE PANES ({})", pane_rows.len())),
                     )
-                    .children(
-                        pane_rows
-                            .into_iter()
-                            .map(|(ws_id, pid, title, agent, acct)| {
-                                let agent_str = match agent {
-                                    Some(AgentKind::Claude) => "claude",
-                                    Some(AgentKind::Codex) => "codex",
-                                    Some(AgentKind::Agy) => "agy",
-                                    None => "shell",
-                                };
-                                let rot_agent = agent.unwrap_or(AgentKind::Claude);
-                                div()
-                                    .p(Space::sm())
-                                    .rounded(Radius::md())
-                                    .bg(t.bg_card())
-                                    .border_1()
-                                    .border_color(t.border())
-                                    .flex()
-                                    .flex_row()
-                                    .items_center()
-                                    .justify_between()
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .flex_col()
-                                            .gap(px(2.))
-                                            .child(
-                                                div()
-                                                    .text_color(t.text_primary())
-                                                    .child(format!("pane {pid} · {title}")),
-                                            )
-                                            .child(
-                                                div().text_color(t.text_muted()).child(format!(
-                                                    "{agent_str} · account: {acct}"
-                                                )),
+                    .children(pane_rows.into_iter().map(
+                        |(ws_id, pid, title, agent, acct, alive)| {
+                            let agent_str = match agent {
+                                Some(AgentKind::Claude) => "claude",
+                                Some(AgentKind::Codex) => "codex",
+                                Some(AgentKind::Agy) => "agy",
+                                None => "shell",
+                            };
+                            let rot_agent = agent.unwrap_or(AgentKind::Claude);
+                            div()
+                                .p(Space::sm())
+                                .rounded(Radius::md())
+                                .bg(t.bg_card())
+                                .border_1()
+                                .border_color(t.border())
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .justify_between()
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap(Space::sm())
+                                        .child(
+                                            div().w(px(7.)).h(px(7.)).rounded(Radius::pill()).bg(
+                                                if alive { t.diff_add() } else { t.text_muted() },
                                             ),
-                                    )
-                                    .child(
-                                        div()
-                                            .px(Space::sm())
-                                            .py(px(2.))
-                                            .rounded(Radius::sm())
-                                            .bg(t.bg_card_active())
-                                            .border_1()
-                                            .border_color(t.border())
-                                            .text_color(t.text_primary())
-                                            .cursor_pointer()
-                                            .on_mouse_down(
-                                                MouseButton::Left,
-                                                cx.listener(move |this, _, _, cx| {
-                                                    cx.stop_propagation();
-                                                    this.rotate_pane_agent_account(
-                                                        ws_id, pid, rot_agent, cx,
-                                                    );
-                                                }),
-                                            )
-                                            .child("Switch"),
-                                    )
-                            }),
-                    ),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .flex_col()
+                                                .gap(px(2.))
+                                                .child(
+                                                    div()
+                                                        .text_color(t.text_primary())
+                                                        .child(format!("pane {pid} · {title}")),
+                                                )
+                                                .child(div().text_color(t.text_muted()).child(
+                                                    format!("{agent_str} · account: {acct}"),
+                                                )),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .px(Space::sm())
+                                        .py(px(2.))
+                                        .rounded(Radius::sm())
+                                        .bg(t.bg_card_active())
+                                        .border_1()
+                                        .border_color(t.border())
+                                        .text_color(t.text_primary())
+                                        .cursor_pointer()
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(move |this, _, _, cx| {
+                                                cx.stop_propagation();
+                                                this.rotate_pane_agent_account(
+                                                    ws_id, pid, rot_agent, cx,
+                                                );
+                                            }),
+                                        )
+                                        .child("Switch"),
+                                )
+                        },
+                    )),
             )
             .child(
                 div()
@@ -371,9 +535,9 @@ impl AlmuxView {
                         workspaces.len()
                     )))
                     .child(
-                        div().text_color(t.text_muted()).child(
-                            "Agents can run `almux skill` to learn mail & whiteboard tools.",
-                        ),
+                        div()
+                            .text_color(t.text_muted())
+                            .child("Run `almux skill` in any pane for whiteboard & mail commands."),
                     ),
             )
             .into_any_element()
@@ -549,6 +713,10 @@ impl AlmuxView {
 
     pub(super) fn render_diff_drawer(&self, active_ws: Option<&Workspace>) -> gpui::AnyElement {
         let t = self.theme;
+        let files = active_ws
+            .and_then(|w| w.git.as_ref())
+            .map(|g| g.files.clone())
+            .unwrap_or_default();
         let diff_lines: Vec<String> = active_ws
             .and_then(|w| w.git.as_ref())
             .map(|g| {
@@ -562,7 +730,7 @@ impl AlmuxView {
 
         div()
             .id("diff-scroll")
-            .w(px(360.))
+            .w(px(380.))
             .flex_shrink_0()
             .h_full()
             .overflow_y_scroll()
@@ -572,7 +740,7 @@ impl AlmuxView {
             .p(Space::md())
             .flex()
             .flex_col()
-            .gap(px(3.))
+            .gap(Space::xs())
             .font_family("Consolas")
             .text_xs()
             .child(
@@ -580,8 +748,44 @@ impl AlmuxView {
                     .pb(Space::xs())
                     .text_sm()
                     .text_color(t.text_primary())
-                    .child("Git Diff"),
+                    .child(format!("Git Diff ({} files)", files.len())),
             )
+            .when(!files.is_empty(), |el| {
+                el.child(
+                    div()
+                        .p(Space::sm())
+                        .rounded(Radius::md())
+                        .bg(t.bg_card())
+                        .border_1()
+                        .border_color(t.border())
+                        .flex()
+                        .flex_col()
+                        .gap(px(3.))
+                        .children(files.into_iter().map(|f| {
+                            div()
+                                .flex()
+                                .flex_row()
+                                .justify_between()
+                                .child(div().text_color(t.text_primary()).child(f.path))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .gap(Space::xs())
+                                        .child(
+                                            div()
+                                                .text_color(t.diff_add())
+                                                .child(format!("+{}", f.insertions)),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_color(t.diff_del())
+                                                .child(format!("-{}", f.deletions)),
+                                        ),
+                                )
+                        })),
+                )
+            })
             .children(diff_lines.into_iter().map(|line| {
                 let color = if line.starts_with('+') {
                     t.diff_add()
