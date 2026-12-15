@@ -42,3 +42,12 @@ fn warm_accents_are_warm_and_outside_neutral_set() {
         assert!((hex >> 16) & 0xff == (hex >> 8) & 0xff && (hex >> 8) & 0xff == hex & 0xff);
     }
 }
+
+#[test]
+fn dropdown_is_opaque_and_neutral_in_both_modes() {
+    for frosted in [true, false] {
+        let c = Theme::from_frosted(frosted).bg_dropdown();
+        assert_eq!(c.a, 1.0);
+        assert!(c.r == c.g && c.g == c.b);
+    }
+}
