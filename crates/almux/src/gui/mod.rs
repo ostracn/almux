@@ -21,7 +21,9 @@ use gpui::{
 
 use crate::embedded_proxy::{resolve_or_start_proxy, ProxyHandle};
 use crate::layout::compute_pane_grid_sizes;
-use crate::palette::{build_palette_entries, filter_palette, PaletteAction};
+use crate::palette::{
+    build_palette_entries, filter_palette, PaletteAction, MAX_VISIBLE_PALETTE_ITEMS,
+};
 use crate::terminal_input::{insert_cursor_marker, map_keystroke, AppShortcut, InputAction};
 use crate::theme::{load_ui_prefs, save_ui_prefs, Radius, Space, Theme, UiPrefs};
 
@@ -601,7 +603,16 @@ impl AlmuxView {
                 cx.notify();
             }
             "down" => {
-                self.palette_selected = self.palette_selected.saturating_add(1);
+                let workspaces: Vec<_> = {
+                    let mgr = self.manager.lock().unwrap_or_else(|e| e.into_inner());
+                    mgr.workspaces().into_iter().cloned().collect()
+                };
+                let all = build_palette_entries(&workspaces);
+                let visible_len = filter_palette(&all, &self.palette_query)
+                    .len()
+                    .min(MAX_VISIBLE_PALETTE_ITEMS);
+                let max_idx = visible_len.saturating_sub(1);
+                self.palette_selected = self.palette_selected.saturating_add(1).min(max_idx);
                 cx.notify();
             }
             "backspace" => {
@@ -615,7 +626,10 @@ impl AlmuxView {
                     mgr.workspaces().into_iter().cloned().collect()
                 };
                 let all = build_palette_entries(&workspaces);
-                let matches = filter_palette(&all, &self.palette_query);
+                let matches: Vec<_> = filter_palette(&all, &self.palette_query)
+                    .into_iter()
+                    .take(MAX_VISIBLE_PALETTE_ITEMS)
+                    .collect();
                 let idx = self.palette_selected.min(matches.len().saturating_sub(1));
                 if let Some(entry) = matches.get(idx) {
                     let act = entry.action.clone();
@@ -824,11 +838,11 @@ impl AlmuxView {
                                     let mut fg = cell_color_to_rgba(sp.fg, default_fg);
                                     let mut bg = cell_color_to_rgba(sp.bg, default_bg);
                                     if sp.inverse {
-                                        std::mem::swap(&mut fg, &mut bg);
-                                        if bg == default_bg {
-                                            bg = t.text_primary();
-                                            fg = t.bg_base();
-                                        }
+                                        let next_bg = fg;
+                                        let next_fg =
+                                            if bg == default_bg { t.bg_base() } else { bg };
+                                        fg = next_fg;
+                                        bg = next_bg;
                                     }
                                     if sp.dim {
                                         fg = t.text_muted();
