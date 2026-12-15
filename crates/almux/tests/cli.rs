@@ -3,6 +3,7 @@ use std::sync::{Arc, Mutex};
 
 use almux::cli::{parse_args, run_ipc_command, Command};
 use almux_mux::ipc::IpcServer;
+use almux_mux::mailbox::MailRecipient;
 use almux_mux::workspace::{SplitAxis, WorkspaceManager};
 use tempfile::tempdir;
 
@@ -172,4 +173,162 @@ async fn diff_does_not_require_ipc_server() {
     .await
     .unwrap();
     assert!(out.contains("0 files"));
+}
+
+#[test]
+fn cli_parses_mail_send_inbox_and_ack_commands() {
+    assert_eq!(
+        parse_args(&args(&[
+            "mail",
+            "send",
+            "--workspace",
+            "1",
+            "--from",
+            "1",
+            "--to",
+            "2",
+            "--subject",
+            "review",
+            "please",
+            "check",
+            "diff"
+        ])),
+        Ok(Command::MailSend {
+            workspace_id: Some(1),
+            from_pane: Some(1),
+            to: MailRecipient::Pane(2),
+            subject: Some("review".into()),
+            body: "please check diff".into(),
+        })
+    );
+    assert_eq!(
+        parse_args(&args(&["mail", "send", "--to", "all", "tests", "green"])),
+        Ok(Command::MailSend {
+            workspace_id: None,
+            from_pane: None,
+            to: MailRecipient::All,
+            subject: None,
+            body: "tests green".into(),
+        })
+    );
+    assert_eq!(
+        parse_args(&args(&[
+            "mail",
+            "inbox",
+            "--workspace",
+            "1",
+            "--pane",
+            "2",
+            "--unread",
+            "--json"
+        ])),
+        Ok(Command::MailInbox {
+            workspace_id: Some(1),
+            pane_id: Some(2),
+            unread_only: true,
+            json: true,
+        })
+    );
+    assert_eq!(
+        parse_args(&args(&[
+            "mail",
+            "ack",
+            "--workspace",
+            "1",
+            "--pane",
+            "2",
+            "7"
+        ])),
+        Ok(Command::MailAck {
+            workspace_id: Some(1),
+            pane_id: Some(2),
+            message_id: 7,
+        })
+    );
+    // Missing --to or empty body must fail cleanly.
+    assert!(parse_args(&args(&["mail", "send", "hello"])).is_err());
+    assert!(parse_args(&args(&["mail", "send", "--to", "2"])).is_err());
+    assert!(parse_args(&args(&["mail", "ack"])).is_err());
+}
+
+#[tokio::test]
+async fn cli_mail_commands_roundtrip_over_live_ipc() {
+    let dir = tempdir().unwrap();
+    let mgr = Arc::new(Mutex::new(WorkspaceManager::new()));
+    let server = IpcServer::start(dir.path(), mgr.clone()).await.unwrap();
+
+    run_ipc_command(
+        dir.path(),
+        &Command::New {
+            name: "main".into(),
+            worktree: None,
+            cwd: Some(dir.path().to_path_buf()),
+        },
+    )
+    .await
+    .unwrap();
+    run_ipc_command(
+        dir.path(),
+        &Command::Split {
+            axis: SplitAxis::Horizontal,
+        },
+    )
+    .await
+    .unwrap();
+
+    let sent = run_ipc_command(
+        dir.path(),
+        &Command::MailSend {
+            workspace_id: Some(1),
+            from_pane: Some(1),
+            to: MailRecipient::Pane(2),
+            subject: Some("handoff".into()),
+            body: "ready for tests".into(),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(sent.contains("#1"));
+
+    let inbox_json = run_ipc_command(
+        dir.path(),
+        &Command::MailInbox {
+            workspace_id: Some(1),
+            pane_id: Some(2),
+            unread_only: true,
+            json: true,
+        },
+    )
+    .await
+    .unwrap();
+    let msgs: serde_json::Value = serde_json::from_str(&inbox_json).unwrap();
+    assert_eq!(msgs.as_array().unwrap().len(), 1);
+    assert_eq!(msgs[0]["body"], "ready for tests");
+
+    run_ipc_command(
+        dir.path(),
+        &Command::MailAck {
+            workspace_id: Some(1),
+            pane_id: Some(2),
+            message_id: 1,
+        },
+    )
+    .await
+    .unwrap();
+
+    let after_ack = run_ipc_command(
+        dir.path(),
+        &Command::MailInbox {
+            workspace_id: Some(1),
+            pane_id: Some(2),
+            unread_only: true,
+            json: true,
+        },
+    )
+    .await
+    .unwrap();
+    let msgs_after: serde_json::Value = serde_json::from_str(&after_ack).unwrap();
+    assert!(msgs_after.as_array().unwrap().is_empty());
+
+    server.shutdown();
 }
