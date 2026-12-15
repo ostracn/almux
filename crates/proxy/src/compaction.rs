@@ -124,7 +124,7 @@ impl Compaction {
                     lost.0 += 1;
                     lost.1 = Some(error.to_string());
                 }
-                eprintln!("almux compaction: almnc worker lost ({error}), restarting");
+                eprintln!("locus compaction: almnc worker lost ({error}), restarting");
                 worker = self.start().await?;
                 tokio::time::timeout(wait, worker.call(msg))
                     .await
@@ -148,7 +148,7 @@ impl Compaction {
         match result {
             Ok(_) => *degraded = None,
             Err(error) => {
-                eprintln!("almux compaction: degraded, forwarding unchanged: {error}");
+                eprintln!("locus compaction: degraded, forwarding unchanged: {error}");
                 *degraded = Some(error.to_string());
             }
         }

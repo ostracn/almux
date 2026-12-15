@@ -1,5 +1,5 @@
-use almux::menu_state::{escape_swallowed, menu_after, wrap_index, MenuEvent};
-use almux::theme::{warm_orange, warm_yellow, Theme, WARM_ORANGE_HEX, WARM_YELLOW_HEX};
+use locus::menu_state::{escape_swallowed, menu_after, wrap_index, MenuEvent};
+use locus::theme::{warm_orange, warm_yellow, Theme, WARM_ORANGE_HEX, WARM_YELLOW_HEX};
 
 #[test]
 fn wrap_index_wraps_both_ways_and_noops_when_small() {

@@ -2,9 +2,9 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use tokio::process::Command as ProcessCommand;
 
-use almux::cli::{parse_args, Command};
-use almux_mux::ipc::IpcServer;
-use almux_mux::workspace::WorkspaceManager;
+use locus::cli::{parse_args, Command};
+use locus_mux::ipc::IpcServer;
+use locus_mux::workspace::WorkspaceManager;
 use tempfile::tempdir;
 
 fn args(items: &[&str]) -> Vec<String> {
@@ -76,7 +76,7 @@ fn parse_board_set_preserves_flag_like_tokens_in_value() {
             "--workspace",
             "1",
             "mail-help",
-            "almux",
+            "locus",
             "mail",
             "inbox",
             "--pane",
@@ -87,7 +87,7 @@ fn parse_board_set_preserves_flag_like_tokens_in_value() {
             author_pane: None,
             pinned: false,
             key: "mail-help".into(),
-            value: "almux mail inbox --pane 2".into(),
+            value: "locus mail inbox --pane 2".into(),
         })
     );
 
@@ -133,14 +133,14 @@ async fn board_set_cross_workspace_ignores_caller_pane_env_and_preserves_same_wo
         (w1, pane1, w2, pane2)
     };
     let server = IpcServer::start(home.path(), mgr.clone()).await.unwrap();
-    let bin = env!("CARGO_BIN_EXE_almux");
+    let bin = env!("CARGO_BIN_EXE_locus");
 
-    // 1. Same-workspace via ALMUX_WORKSPACE + ALMUX_PANE attributes author_pane to caller pane.
+    // 1. Same-workspace via LOCUS_WORKSPACE + LOCUS_PANE attributes author_pane to caller pane.
     let out = ProcessCommand::new(bin)
         .args(["board", "set", "local", "hello"])
-        .env("ALMUX_HOME", home.path())
-        .env("ALMUX_WORKSPACE", ws1.to_string())
-        .env("ALMUX_PANE", p1.to_string())
+        .env("LOCUS_HOME", home.path())
+        .env("LOCUS_WORKSPACE", ws1.to_string())
+        .env("LOCUS_PANE", p1.to_string())
         .output()
         .await
         .unwrap();
@@ -159,7 +159,7 @@ async fn board_set_cross_workspace_ignores_caller_pane_env_and_preserves_same_wo
         Some(p1)
     );
 
-    // 2. Explicit --workspace matching ALMUX_WORKSPACE still preserves ALMUX_PANE.
+    // 2. Explicit --workspace matching LOCUS_WORKSPACE still preserves LOCUS_PANE.
     let out = ProcessCommand::new(bin)
         .args([
             "board",
@@ -169,9 +169,9 @@ async fn board_set_cross_workspace_ignores_caller_pane_env_and_preserves_same_wo
             "explicit-same",
             "hello",
         ])
-        .env("ALMUX_HOME", home.path())
-        .env("ALMUX_WORKSPACE", ws1.to_string())
-        .env("ALMUX_PANE", p1.to_string())
+        .env("LOCUS_HOME", home.path())
+        .env("LOCUS_WORKSPACE", ws1.to_string())
+        .env("LOCUS_PANE", p1.to_string())
         .output()
         .await
         .unwrap();
@@ -191,7 +191,7 @@ async fn board_set_cross_workspace_ignores_caller_pane_env_and_preserves_same_wo
     );
 
     // 3. Cross-workspace --workspace 2 from inside ws1/p1 must succeed with author_pane = None,
-    //    not fail by sending ws1's ALMUX_PANE to ws2.
+    //    not fail by sending ws1's LOCUS_PANE to ws2.
     let out = ProcessCommand::new(bin)
         .args([
             "board",
@@ -201,9 +201,9 @@ async fn board_set_cross_workspace_ignores_caller_pane_env_and_preserves_same_wo
             "handoff",
             "ready for review",
         ])
-        .env("ALMUX_HOME", home.path())
-        .env("ALMUX_WORKSPACE", ws1.to_string())
-        .env("ALMUX_PANE", p1.to_string())
+        .env("LOCUS_HOME", home.path())
+        .env("LOCUS_WORKSPACE", ws1.to_string())
+        .env("LOCUS_PANE", p1.to_string())
         .output()
         .await
         .unwrap();
@@ -221,7 +221,7 @@ async fn board_set_cross_workspace_ignores_caller_pane_env_and_preserves_same_wo
     assert_eq!(entry.value, "ready for review");
     assert_eq!(entry.author_pane, None);
 
-    // 4. Explicit --workspace 2 with ALMUX_WORKSPACE unset but ALMUX_PANE=p1 in env must not
+    // 4. Explicit --workspace 2 with LOCUS_WORKSPACE unset but LOCUS_PANE=p1 in env must not
     //    blindly attach p1 to ws2.
     let out = ProcessCommand::new(bin)
         .args([
@@ -232,15 +232,15 @@ async fn board_set_cross_workspace_ignores_caller_pane_env_and_preserves_same_wo
             "orphan-env",
             "note",
         ])
-        .env("ALMUX_HOME", home.path())
-        .env_remove("ALMUX_WORKSPACE")
-        .env("ALMUX_PANE", p1.to_string())
+        .env("LOCUS_HOME", home.path())
+        .env_remove("LOCUS_WORKSPACE")
+        .env("LOCUS_PANE", p1.to_string())
         .output()
         .await
         .unwrap();
     assert!(
         out.status.success(),
-        "board set with explicit --workspace and orphan ALMUX_PANE failed: {}",
+        "board set with explicit --workspace and orphan LOCUS_PANE failed: {}",
         String::from_utf8_lossy(&out.stderr)
     );
     assert_eq!(
@@ -265,9 +265,9 @@ async fn board_set_cross_workspace_ignores_caller_pane_env_and_preserves_same_wo
             "bad-pane",
             "nope",
         ])
-        .env("ALMUX_HOME", home.path())
-        .env("ALMUX_WORKSPACE", ws1.to_string())
-        .env("ALMUX_PANE", p1.to_string())
+        .env("LOCUS_HOME", home.path())
+        .env("LOCUS_WORKSPACE", ws1.to_string())
+        .env("LOCUS_PANE", p1.to_string())
         .output()
         .await
         .unwrap();
@@ -288,9 +288,9 @@ async fn board_set_cross_workspace_ignores_caller_pane_env_and_preserves_same_wo
             "explicit-valid",
             "ok",
         ])
-        .env("ALMUX_HOME", home.path())
-        .env("ALMUX_WORKSPACE", ws1.to_string())
-        .env("ALMUX_PANE", p1.to_string())
+        .env("LOCUS_HOME", home.path())
+        .env("LOCUS_WORKSPACE", ws1.to_string())
+        .env("LOCUS_PANE", p1.to_string())
         .output()
         .await
         .unwrap();
@@ -321,7 +321,7 @@ async fn board_set_cli_end_to_end_roundtrips_flag_like_values() {
         guard.create_workspace("alpha", PathBuf::from("."))
     };
     let server = IpcServer::start(home.path(), mgr.clone()).await.unwrap();
-    let bin = env!("CARGO_BIN_EXE_almux");
+    let bin = env!("CARGO_BIN_EXE_locus");
 
     let out = ProcessCommand::new(bin)
         .args([
@@ -334,9 +334,9 @@ async fn board_set_cli_end_to_end_roundtrips_flag_like_values() {
             "test",
             "--workspace",
         ])
-        .env("ALMUX_HOME", home.path())
-        .env_remove("ALMUX_WORKSPACE")
-        .env_remove("ALMUX_PANE")
+        .env("LOCUS_HOME", home.path())
+        .env_remove("LOCUS_WORKSPACE")
+        .env_remove("LOCUS_PANE")
         .output()
         .await
         .unwrap();
@@ -348,7 +348,7 @@ async fn board_set_cli_end_to_end_roundtrips_flag_like_values() {
 
     let ls = ProcessCommand::new(bin)
         .args(["board", "ls", "--workspace", &ws1.to_string(), "--json"])
-        .env("ALMUX_HOME", home.path())
+        .env("LOCUS_HOME", home.path())
         .output()
         .await
         .unwrap();

@@ -1,12 +1,12 @@
-# almux
+# locus
 
 Pure-Rust, MIT-licensed native **GPUI** terminal multiplexer for agentic work â€” vertical workspaces, split panes, live git worktree & diff inspection, OSC notification rings, and automatic per-agent account switching (`claude` login pool + `agy` profiles).
 
 ## Features
 
-- **Native GPUI shell**: Pure black & neutral gray aesthetic with a live **frosted/transparent glass** toggle (`frost: on/off` or `Ctrl+Shift+T`, persisted in `$ALMUX_HOME/ui.json`).
+- **Native GPUI shell**: Pure black & neutral gray aesthetic with a live **frosted/transparent glass** toggle (`frost: on/off` or `Ctrl+Shift+T`, persisted in `$LOCUS_HOME/ui.json`).
 - **Automatic agent account switching**:
-  - Auto-starts an embedded `claude` account-pool proxy when `$ALMUX_HOME/config.toml` exists (or reuses a running `almux serve` instance) and injects `ANTHROPIC_BASE_URL` into every pane.
+  - Auto-starts an embedded `claude` account-pool proxy when `$LOCUS_HOME/config.toml` exists (or reuses a running `locus serve` instance) and injects `ANTHROPIC_BASE_URL` into every pane.
   - Configures `agy` profile routing per pane automatically.
 - **Vertical workspaces & split panes**:
   - Horizontally and vertically scrollable split canvas with readable pane minimum dimensions so opening many sessions stays usable.
@@ -38,25 +38,33 @@ Pure-Rust, MIT-licensed native **GPUI** terminal multiplexer for agentic work â€
 ## CLI Commands
 
 ```bash
-almux                                                              # Launch native GPUI multiplexer
-almux new [name] [--worktree <slug>] [--cwd <dir>]                 # Create a workspace (optionally in a git worktree)
-almux split [--right|--down]                                       # Split the active pane
-almux ls [--json]                                                  # List workspaces & panes
-almux focus <ws> <pane>                                            # Focus a workspace and pane
-almux close <ws> <pane>                                            # Close a pane
-almux notify [--workspace <ws>] [--pane <pane>] [--title <t>] <body>
-almux mail send [--workspace <ws>] [--from <pane>] --to <pane> [--subject <t>] <body>
-almux mail inbox [--workspace <ws>] [--pane <pane>] [--unread] [--json]
-almux mail ack [--workspace <ws>] [--pane <pane>] ID
-almux board set [--workspace <ws>] [--pane <pane>] [--pin] <key> <body>
-almux board ls [--workspace <ws>] [--json]
-almux board rm [--workspace <ws>] <key>
-almux board clear [--workspace <ws>]
-almux diff [path]                                                  # Inspect git diff without requiring GUI
-almux skill                                                        # Print agent-ready SKILL.md for mail & whiteboard tools
-almux serve [--port N]                                             # Run standalone Claude login-pool proxy
-almux status [--json]                                              # Inspect proxy login pool status
+locus                                                              # Launch native GPUI multiplexer
+locus new [name] [--worktree <slug>] [--cwd <dir>]                 # Create a workspace (optionally in a git worktree)
+locus split [--right|--down]                                       # Split the active pane
+locus ls [--json]                                                  # List workspaces & panes
+locus focus <ws> <pane>                                            # Focus a workspace and pane
+locus close <ws> <pane>                                            # Close a pane
+locus notify [--workspace <ws>] [--pane <pane>] [--title <t>] <body>
+locus mail send [--workspace <ws>] [--from <pane>] --to <pane> [--subject <t>] <body>
+locus mail inbox [--workspace <ws>] [--pane <pane>] [--unread] [--json]
+locus mail ack [--workspace <ws>] [--pane <pane>] ID
+locus board set [--workspace <ws>] [--pane <pane>] [--pin] <key> <body>
+locus board ls [--workspace <ws>] [--json]
+locus board rm [--workspace <ws>] <key>
+locus board clear [--workspace <ws>]
+locus diff [path]                                                  # Inspect git diff without requiring GUI
+locus skill                                                        # Print agent-ready SKILL.md for mail & whiteboard tools
+locus serve [--port N]                                             # Run standalone Claude login-pool proxy
+locus status [--json]                                              # Inspect proxy login pool status
 ```
+
+## Migrating from almux
+
+Nothing is copied or deleted; existing data keeps working.
+
+- Home: `LOCUS_HOME` wins, then the legacy `ALMUX_HOME`, then `~/.locus`. If only `~/.almux` exists, it is used as a whole (config, UI state, serve info and usage database).
+- Database: `locus.db` is used; an existing `almux.db` in the same home is opened when `locus.db` is absent.
+- Env vars: `ALMUX_WORKSPACE`, `ALMUX_PANE` and the `ALMUX_*_ACCOUNT` variables are now `LOCUS_*`. Plugin-facing variables (`ALMUX_UPSTREAM`, `ALMUX_MAILBOX_DIR` and similar) are unchanged.
 
 ## Development
 

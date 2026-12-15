@@ -214,7 +214,7 @@ async fn fresh_authorization(app: &Arc<App>, name: &str, dir: PathBuf) -> Option
         return None;
     }
     let runner = app.runner.clone();
-    // Pass the real environment so refresh children lose every ALMNC_/ALMUX_ variable,
+    // Pass the real environment so refresh children lose every ALMNC_/LOCUS_ variable,
     // not just the fixed routing names; otherwise a child can route back into this proxy.
     let env_names: Vec<String> = std::env::vars_os()
         .map(|(k, _)| k.to_string_lossy().into_owned())
@@ -357,7 +357,7 @@ impl Attempt {
             now(),
             Some((&self.request_id, self.number, self.http_status)),
         ) {
-            eprintln!("almux: recording usage failed: {err}");
+            eprintln!("locus: recording usage failed: {err}");
         }
     }
 }
@@ -593,7 +593,7 @@ where
         match app.startup.apply(&app.home, &parts.headers, body).await {
             Ok(body) => body,
             Err(error) => {
-                eprintln!("almux startup: {error}");
+                eprintln!("locus startup: {error}");
                 return StatusCode::SERVICE_UNAVAILABLE.into_response();
             }
         }
@@ -792,7 +792,7 @@ async fn compact(
         at: now(),
     };
     if let Err(err) = app.store.record_compaction(&record) {
-        eprintln!("almux: recording compaction failed: {err}");
+        eprintln!("locus: recording compaction failed: {err}");
     }
     result
 }
@@ -855,7 +855,8 @@ async fn dispatch_pane(app: &App, request: &PaneRequest) -> std::io::Result<std:
     let mut child = tokio::process::Command::new("node")
         .arg(plugin.join("mailbox.mjs"))
         .arg("pane-dispatch")
-        .env("ALMUX_HOME", &app.home)
+        .env("LOCUS_HOME", &app.home)
+        .env("ALMUX_HOME", &app.home) // legacy wire name: shared with out-of-repo plugin
         .env("NODE_NO_WARNINGS", "1")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -1006,7 +1007,8 @@ fn write_private(path: &std::path::Path, text: &str) -> std::io::Result<()> {
 }
 
 pub async fn start(options: Options) -> std::io::Result<Running> {
-    let store = Store::open(&options.home.join("almux.db")).map_err(std::io::Error::other)?;
+    let store =
+        Store::open(&pool::config::db_path(&options.home)).map_err(std::io::Error::other)?;
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", options.port)).await?;
     let addr = listener.local_addr()?;
     let key = random_key()?;
@@ -1073,7 +1075,7 @@ mod pane_tests {
             home: home.path().to_owned(),
             upstream: String::new(),
             runner: Arc::new(creds::SystemRunner::default()),
-            store: Store::open(&home.path().join("almux.db")).unwrap(),
+            store: Store::open(&home.path().join("locus.db")).unwrap(),
             key: "test-key".into(),
             client: reqwest::Client::new(),
             port: 7878,
@@ -1169,7 +1171,7 @@ mod relay_tests {
             home: home.path().into(),
             upstream: "http://upstream.invalid".into(),
             runner: Arc::new(creds::SystemRunner::default()),
-            store: Store::open(&home.path().join("almux.db")).unwrap(),
+            store: Store::open(&home.path().join("locus.db")).unwrap(),
             key: "local".into(),
             client: reqwest::Client::new(),
             port: 7878,

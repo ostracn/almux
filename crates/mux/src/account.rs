@@ -139,12 +139,12 @@ impl AccountRouter {
         pane_id: Option<&str>,
     ) -> BTreeMap<String, String> {
         let mut env = BTreeMap::new();
-        env.insert("ALMUX_HOME".to_string(), self.home.display().to_string());
+        env.insert("LOCUS_HOME".to_string(), self.home.display().to_string());
         if let Some(ws) = workspace_id {
-            env.insert("ALMUX_WORKSPACE".to_string(), ws.to_string());
+            env.insert("LOCUS_WORKSPACE".to_string(), ws.to_string());
         }
         if let Some(pane) = pane_id {
-            env.insert("ALMUX_PANE".to_string(), pane.to_string());
+            env.insert("LOCUS_PANE".to_string(), pane.to_string());
         }
 
         let parsed_pane_id = pane_id.and_then(|s| s.parse::<PaneId>().ok());
@@ -178,7 +178,7 @@ impl AccountRouter {
                 _ => None,
             };
             if let Some(name) = claude_acct {
-                env.insert("ALMUX_CLAUDE_ACCOUNT".to_string(), name.to_string());
+                env.insert("LOCUS_CLAUDE_ACCOUNT".to_string(), name.to_string());
             }
         }
 
@@ -200,7 +200,7 @@ impl AccountRouter {
                 _ => None,
             };
             if let Some(name) = codex_acct {
-                env.insert("ALMUX_CODEX_ACCOUNT".to_string(), name.to_string());
+                env.insert("LOCUS_CODEX_ACCOUNT".to_string(), name.to_string());
                 if let Some(profile) = self.codex_profiles.get(name) {
                     env.insert(
                         "CODEX_HOME".to_string(),
@@ -234,7 +234,7 @@ impl AccountRouter {
                 _ => None,
             };
             if let Some(name) = agy_acct {
-                env.insert("ALMUX_AGY_ACCOUNT".to_string(), name.to_string());
+                env.insert("LOCUS_AGY_ACCOUNT".to_string(), name.to_string());
                 if let Some(profile) = self.agy_profiles.get(name) {
                     env.insert(
                         "GEMINI_CLI_HOME".to_string(),

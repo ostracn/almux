@@ -1,10 +1,10 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use almux::cli::{parse_args, run_ipc_command, Command};
-use almux_mux::ipc::IpcServer;
-use almux_mux::mailbox::MailRecipient;
-use almux_mux::workspace::{SplitAxis, WorkspaceManager};
+use locus::cli::{parse_args, run_ipc_command, Command};
+use locus_mux::ipc::IpcServer;
+use locus_mux::mailbox::MailRecipient;
+use locus_mux::workspace::{SplitAxis, WorkspaceManager};
 use tempfile::tempdir;
 
 fn args(items: &[&str]) -> Vec<String> {
@@ -176,8 +176,8 @@ async fn diff_does_not_require_ipc_server() {
     assert!(out.contains("0 files"));
 
     let skill_out = run_ipc_command(home.path(), &Command::Skill).await.unwrap();
-    assert!(skill_out.contains("almux board set"));
-    assert!(skill_out.contains("almux mail send"));
+    assert!(skill_out.contains("locus board set"));
+    assert!(skill_out.contains("locus mail send"));
 }
 
 #[test]

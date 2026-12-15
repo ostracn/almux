@@ -139,46 +139,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "57b212daf2e827b1ccdd778b7eb48ba433e58cb0e4f27b43cd6b7a608425a014"
 
 [[package]]
-name = "almux"
-version = "0.1.0"
-dependencies = [
- "almux-mux",
- "almux-pty",
- "creds",
- "embed-resource",
- "gpui",
- "gpui_platform",
- "pool",
- "proxy",
- "reqwest",
- "serde",
- "serde_json",
- "tempfile",
- "tokio",
-]
-
-[[package]]
-name = "almux-mux"
-version = "0.1.0"
-dependencies = [
- "getrandom 0.2.17",
- "serde",
- "serde_json",
- "tempfile",
- "tokio",
-]
-
-[[package]]
-name = "almux-pty"
-version = "0.1.0"
-dependencies = [
- "almux-mux",
- "portable-pty",
- "tempfile",
- "vt100",
-]
-
-[[package]]
 name = "android_system_properties"
 version = "0.1.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2924,6 +2884,46 @@ dependencies = [
 ]
 
 [[package]]
+name = "locus"
+version = "0.1.0"
+dependencies = [
+ "creds",
+ "embed-resource",
+ "gpui",
+ "gpui_platform",
+ "locus-mux",
+ "locus-pty",
+ "pool",
+ "proxy",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
+name = "locus-mux"
+version = "0.1.0"
+dependencies = [
+ "getrandom 0.2.17",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
+name = "locus-pty"
+version = "0.1.0"
+dependencies = [
+ "locus-mux",
+ "portable-pty",
+ "tempfile",
+ "vt100",
+]
+
+[[package]]
 name = "log"
 version = "0.4.35"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3892,6 +3892,7 @@ dependencies = [
  "chrono",
  "chrono-tz",
  "serde",
+ "tempfile",
  "toml 0.8.23",
 ]
 

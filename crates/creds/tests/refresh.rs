@@ -36,7 +36,7 @@ fn env() -> Vec<String> {
         "HOME",
         "ANTHROPIC_BASE_URL",
         "ALMNC_UPSTREAM",
-        "ALMUX_HOME",
+        "LOCUS_HOME",
         "https_proxy",
     ]
     .map(String::from)
@@ -90,7 +90,7 @@ fn the_haiku_call_is_the_fallback() {
 }
 
 #[test]
-fn still_expired_after_both_calls_is_an_error_and_the_file_is_never_written_by_almux() {
+fn still_expired_after_both_calls_is_an_error_and_the_file_is_never_written_by_locus() {
     let dir = tempfile::tempdir().unwrap();
     write_creds(dir.path(), "old", NOW_MS - 1);
     let before = fs::read(dir.path().join(".credentials.json")).unwrap();
@@ -140,7 +140,7 @@ fn specs_point_claude_at_the_login_folder_and_strip_routing_env() {
             "HTTPS_PROXY",
             "https_proxy",
             "ALMNC_UPSTREAM",
-            "ALMUX_HOME",
+            "LOCUS_HOME",
         ] {
             assert!(
                 spec.env_remove.iter().any(|n| n == name),
@@ -152,20 +152,20 @@ fn specs_point_claude_at_the_login_folder_and_strip_routing_env() {
 }
 
 #[test]
-fn specs_also_strip_every_almnc_and_almux_prefixed_name_case_insensitively() {
+fn specs_also_strip_every_almnc_and_locus_prefixed_name_case_insensitively() {
     let dir = Path::new("/logins/work");
     let names: Vec<String> = [
         "PATH",
         "ALMNC_PROXY",
-        "ALMUX_HOME",
-        "almux_extra",
+        "LOCUS_HOME",
+        "locus_extra",
         "Almnc_x",
     ]
     .iter()
     .map(|n| n.to_string())
     .collect();
     for spec in [auth_status_spec(dir, &names), haiku_spec(dir, &names)] {
-        for name in ["ALMNC_PROXY", "ALMUX_HOME", "almux_extra", "Almnc_x"] {
+        for name in ["ALMNC_PROXY", "LOCUS_HOME", "locus_extra", "Almnc_x"] {
             assert!(
                 spec.env_remove.iter().any(|n| n == name),
                 "{name} should be removed"

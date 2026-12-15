@@ -104,10 +104,30 @@ pub fn parse(text: &str) -> Result<Config, ConfigError> {
     })
 }
 
-pub fn almux_home(env_value: Option<&str>, user_home: &Path) -> PathBuf {
-    match env_value {
-        Some(value) if !value.is_empty() => PathBuf::from(value),
-        _ => user_home.join(".almux"),
+/// Home directory precedence: `LOCUS_HOME` > legacy `ALMUX_HOME` > `~/.locus` if present >
+/// legacy `~/.almux` if present (used as a whole, never copied) > `~/.locus`.
+pub fn locus_home(locus_env: Option<&str>, legacy_env: Option<&str>, user_home: &Path) -> PathBuf {
+    let set = |v: Option<&str>| v.filter(|v| !v.is_empty()).map(PathBuf::from);
+    if let Some(dir) = set(locus_env).or_else(|| set(legacy_env)) {
+        return dir;
+    }
+    let new = user_home.join(".locus");
+    let legacy = user_home.join(".almux");
+    if !new.exists() && legacy.exists() {
+        legacy
+    } else {
+        new
+    }
+}
+
+/// Usage database path: `locus.db`, or an existing legacy `almux.db` when `locus.db` is absent.
+pub fn db_path(home: &Path) -> PathBuf {
+    let new = home.join("locus.db");
+    let legacy = home.join("almux.db");
+    if !new.exists() && legacy.exists() {
+        legacy
+    } else {
+        new
     }
 }
 

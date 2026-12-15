@@ -6,19 +6,19 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use almux_mux::account::{detect_agent_from_hint, AccountRouter};
-use almux_mux::git::{allocate_worktree, inspect_git};
-use almux_mux::ipc::IpcServer;
-use almux_mux::osc::OscEvent;
-use almux_mux::workspace::{
-    AgentKind, PaneId, SplitAxis, SplitNode, WorkspaceId, WorkspaceManager,
-};
-use almux_pty::{CellColor, PtyConfig, PtySession, ScreenSnapshot};
 use gpui::{
     div, prelude::*, px, rgba, size, App, Application, Bounds, ClipboardItem, Context, FocusHandle,
     IntoElement, KeyDownEvent, MouseButton, Render, Rgba, TitlebarOptions, Window, WindowBounds,
     WindowOptions,
 };
+use locus_mux::account::{detect_agent_from_hint, AccountRouter};
+use locus_mux::git::{allocate_worktree, inspect_git};
+use locus_mux::ipc::IpcServer;
+use locus_mux::osc::OscEvent;
+use locus_mux::workspace::{
+    AgentKind, PaneId, SplitAxis, SplitNode, WorkspaceId, WorkspaceManager,
+};
+use locus_pty::{CellColor, PtyConfig, PtySession, ScreenSnapshot};
 
 use crate::embedded_proxy::{resolve_or_start_proxy, ProxyHandle};
 use crate::layout::compute_pane_grid_sizes;
@@ -30,7 +30,7 @@ use crate::palette::{
 use crate::terminal_input::{insert_cursor_marker, map_keystroke, AppShortcut, InputAction};
 use crate::theme::{load_ui_prefs, save_ui_prefs, Radius, Space, Theme, UiPrefs};
 
-pub(super) struct AlmuxView {
+pub(super) struct LocusView {
     home: PathBuf,
     pub(super) manager: Arc<Mutex<WorkspaceManager>>,
     pub(super) ptys: Arc<Mutex<BTreeMap<PaneId, PtySession>>>,
@@ -61,7 +61,7 @@ pub(super) struct AlmuxView {
     _runtime: Arc<tokio::runtime::Runtime>,
 }
 
-impl AlmuxView {
+impl LocusView {
     fn new(
         home: PathBuf,
         proxy_port: Option<u16>,
@@ -290,7 +290,7 @@ impl AlmuxView {
                                     }
                                     OscEvent::Notification { title, body } => {
                                         pane.notification =
-                                            Some(almux_mux::workspace::Notification {
+                                            Some(locus_mux::workspace::Notification {
                                                 title,
                                                 body,
                                             });
@@ -1279,7 +1279,7 @@ fn cell_color_to_rgba(color: CellColor, fallback: Rgba) -> Rgba {
     }
 }
 
-impl Render for AlmuxView {
+impl Render for LocusView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
         let (workspaces, active_ws_id, unread_total) = {
@@ -1450,7 +1450,7 @@ pub fn launch_gui(home: PathBuf, proxy_port: Option<u16>) -> Result<(), String> 
                         ..Default::default()
                     },
                     move |window, cx| {
-                        cx.new(|cx| AlmuxView::new(h, proxy_port, frosted, window, cx))
+                        cx.new(|cx| LocusView::new(h, proxy_port, frosted, window, cx))
                     },
                 )
                 .await;

@@ -78,6 +78,7 @@ pub fn allocate_worktree(repo_dir: &Path, slug: &str) -> Result<WorktreeAllocati
     let repo_name = root.file_name().and_then(|n| n.to_str()).unwrap_or("repo");
     let parent = root.parent().unwrap_or(&root);
     let clean = sanitize_slug(slug);
+    // legacy wire name: shared with out-of-repo plugin (existing worktrees keep this prefix)
     let branch = format!("almux/{clean}");
     let wt_dir = parent
         .join(format!("{repo_name}-wt"))

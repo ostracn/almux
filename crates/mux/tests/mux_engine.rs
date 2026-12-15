@@ -2,11 +2,11 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::sync::{Arc, Mutex};
 
-use almux_mux::account::{detect_agent_from_hint, AccountRouter, AgyProfile};
-use almux_mux::git::{allocate_worktree, inspect_git};
-use almux_mux::ipc::{IpcClient, IpcCommand, IpcResponse, IpcServer};
-use almux_mux::osc::{OscEvent, OscParser};
-use almux_mux::workspace::{AgentKind, SplitAxis, WorkspaceManager};
+use locus_mux::account::{detect_agent_from_hint, AccountRouter, AgyProfile};
+use locus_mux::git::{allocate_worktree, inspect_git};
+use locus_mux::ipc::{IpcClient, IpcCommand, IpcResponse, IpcServer};
+use locus_mux::osc::{OscEvent, OscParser};
+use locus_mux::workspace::{AgentKind, SplitAxis, WorkspaceManager};
 use tempfile::tempdir;
 
 #[test]
@@ -68,7 +68,7 @@ fn account_router_injects_claude_proxy_and_agy_profile_env_automatically() {
         Some("http://127.0.0.1:7878")
     );
     assert_eq!(
-        env.get("ALMUX_AGY_ACCOUNT").map(String::as_str),
+        env.get("LOCUS_AGY_ACCOUNT").map(String::as_str),
         Some("pro-work")
     );
     assert_eq!(
@@ -132,9 +132,9 @@ fn git_inspector_reports_branch_diff_stats_and_allocates_isolated_worktree() {
             .arg(cwd)
             .args([
                 "-c",
-                "user.name=almux",
+                "user.name=locus",
                 "-c",
-                "user.email=almux@example.com",
+                "user.email=locus@example.com",
             ])
             .args(args)
             .output()
