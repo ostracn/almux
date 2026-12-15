@@ -468,6 +468,22 @@ fn shaped_secret(w: &str) -> bool {
         })
 }
 
+/// Whole `-----BEGIN ...-----` through `-----END ...-----` blocks (or to the end if unterminated).
+fn pem_ranges(c: &[char], out: &mut Vec<(usize, usize)>) {
+    let find = |from: usize, pat: &str| -> Option<usize> {
+        let p: Vec<char> = pat.chars().collect();
+        (from..c.len().saturating_sub(p.len() - 1)).find(|&i| c[i..i + p.len()] == p[..])
+    };
+    let mut i = 0;
+    while let Some(b) = find(i, "-----BEGIN ") {
+        let end = find(b + 11, "-----END ")
+            .and_then(|e| find(e + 9, "-----").map(|t| t + 5))
+            .unwrap_or(c.len());
+        out.push((b, end));
+        i = end.max(b + 1);
+    }
+}
+
 /// Replace credential values in `input` with `[redacted]`.
 pub fn redact(input: &str) -> String {
     let lower = input.to_lowercase();
@@ -476,6 +492,7 @@ pub fn redact(input: &str) -> String {
     }
     let c: Vec<char> = input.chars().collect();
     let mut ranges = Vec::new();
+    pem_ranges(&c, &mut ranges);
     assignment_ranges(&c, &mut ranges);
     flag_ranges(&c, &mut ranges);
     userinfo_ranges(&c, &mut ranges);
@@ -519,6 +536,33 @@ fn first<'a>(v: &'a Value, keys: &[&str]) -> Option<&'a Value> {
 
 const NOISE_ARGS: [&str; 2] = ["toolSummary", "WaitMsBeforeAsync"];
 
+/// Arg keys that carry file or message bodies: only their size is ever shown.
+const FREE_TEXT_KEYS: [&str; 16] = [
+    "content",
+    "contents",
+    "new_string",
+    "old_string",
+    "newstring",
+    "oldstring",
+    "text",
+    "body",
+    "data",
+    "file_text",
+    "patch",
+    "diff",
+    "stdin",
+    "input_text",
+    "prompt",
+    "message",
+];
+
+/// String values longer than this are shown as a size, never as a prefix.
+const MAX_ARG_VALUE_BYTES: usize = 200;
+
+fn size_only(t: &str) -> String {
+    format!("<{} bytes>", t.len())
+}
+
 /// Decoded `key=value` text for args with no known summary key. Secret-named keys are masked
 /// here by structure; the text is redacted again by `FeedEvent::new`.
 fn render_args(prefix: &str, v: &Value, out: &mut Vec<String>) {
@@ -532,12 +576,22 @@ fn render_args(prefix: &str, v: &Value, out: &mut Vec<String>) {
                 };
                 if sensitive_name(&k.chars().collect::<Vec<_>>()) {
                     out.push(format!("{name}={REDACTED}"));
+                } else if FREE_TEXT_KEYS.contains(&k.to_lowercase().as_str()) {
+                    if let Value::String(t) = x {
+                        out.push(format!("{name}={}", size_only(t)));
+                    }
                 } else {
                     render_args(&name, x, out);
                 }
             }
         }
         Value::Array(a) => a.iter().for_each(|x| render_args(prefix, x, out)),
+        Value::String(t) if t.len() > MAX_ARG_VALUE_BYTES && prefix.is_empty() => {
+            out.push(size_only(t));
+        }
+        Value::String(t) if t.len() > MAX_ARG_VALUE_BYTES => {
+            out.push(format!("{prefix}={}", size_only(t)));
+        }
         Value::String(t) if prefix.is_empty() => out.push(t.clone()),
         Value::String(t) => out.push(format!("{prefix}={t}")),
         Value::Null => {}
