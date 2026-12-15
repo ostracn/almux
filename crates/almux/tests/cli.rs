@@ -330,5 +330,118 @@ async fn cli_mail_commands_roundtrip_over_live_ipc() {
     let msgs_after: serde_json::Value = serde_json::from_str(&after_ack).unwrap();
     assert!(msgs_after.as_array().unwrap().is_empty());
 
+    // Whiteboard CLI roundtrip over live IPC
+    let set_out = run_ipc_command(
+        dir.path(),
+        &Command::BoardSet {
+            workspace_id: Some(1),
+            author_pane: Some(1),
+            pinned: true,
+            key: "plan".into(),
+            value: "ship whiteboard".into(),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(set_out.contains("plan") && set_out.contains("r1"));
+
+    let board_json = run_ipc_command(
+        dir.path(),
+        &Command::BoardLs {
+            workspace_id: Some(1),
+            json: true,
+        },
+    )
+    .await
+    .unwrap();
+    let entries: serde_json::Value = serde_json::from_str(&board_json).unwrap();
+    assert_eq!(entries.as_array().unwrap().len(), 1);
+    assert_eq!(entries[0]["key"], "plan");
+    assert_eq!(entries[0]["pinned"], true);
+
+    run_ipc_command(
+        dir.path(),
+        &Command::BoardRm {
+            workspace_id: Some(1),
+            key: "plan".into(),
+        },
+    )
+    .await
+    .unwrap();
+
+    let cleared = run_ipc_command(
+        dir.path(),
+        &Command::BoardClear {
+            workspace_id: Some(1),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(cleared.contains("cleared 0"));
+
     server.shutdown();
+}
+
+#[test]
+fn cli_parses_board_set_ls_rm_and_clear_commands() {
+    assert_eq!(
+        parse_args(&args(&[
+            "board",
+            "set",
+            "--workspace",
+            "1",
+            "--pane",
+            "2",
+            "--pin",
+            "plan",
+            "ship",
+            "fast"
+        ])),
+        Ok(Command::BoardSet {
+            workspace_id: Some(1),
+            author_pane: Some(2),
+            pinned: true,
+            key: "plan".into(),
+            value: "ship fast".into(),
+        })
+    );
+    assert_eq!(
+        parse_args(&args(&["board", "ls", "--workspace", "1", "--json"])),
+        Ok(Command::BoardLs {
+            workspace_id: Some(1),
+            json: true,
+        })
+    );
+    assert_eq!(
+        parse_args(&args(&["board", "rm", "--workspace", "1", "plan"])),
+        Ok(Command::BoardRm {
+            workspace_id: Some(1),
+            key: "plan".into(),
+        })
+    );
+    assert_eq!(
+        parse_args(&args(&["board", "clear", "--workspace", "1"])),
+        Ok(Command::BoardClear {
+            workspace_id: Some(1),
+        })
+    );
+    assert!(parse_args(&args(&["board", "set", "only-key"])).is_err());
+    assert!(parse_args(&args(&["board", "rm"])).is_err());
+    assert_eq!(
+        parse_args(&args(&[
+            "board",
+            "set",
+            "cmd",
+            "cargo",
+            "test",
+            "--workspace"
+        ])),
+        Ok(Command::BoardSet {
+            workspace_id: None,
+            author_pane: None,
+            pinned: false,
+            key: "cmd".into(),
+            value: "cargo test --workspace".into(),
+        })
+    );
 }

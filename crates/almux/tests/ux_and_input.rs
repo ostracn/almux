@@ -92,6 +92,10 @@ fn terminal_input_maps_printable_special_ctrl_and_app_shortcuts() {
         InputAction::Shortcut(AppShortcut::ToggleDiff)
     );
     assert_eq!(
+        map_keystroke("b", None, true, true, false),
+        InputAction::Shortcut(AppShortcut::ToggleBoard)
+    );
+    assert_eq!(
         map_keystroke("i", None, true, true, false),
         InputAction::Shortcut(AppShortcut::NextUnread)
     );

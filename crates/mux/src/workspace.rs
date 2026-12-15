@@ -7,6 +7,9 @@ use crate::git::GitSummary;
 use crate::mailbox::{
     cap_utf8, MailMessage, MailRecipient, MessageId, MAX_BODY_BYTES, MAX_MESSAGES_PER_WORKSPACE,
 };
+use crate::whiteboard::{
+    WhiteboardEntry, MAX_WHITEBOARD_ENTRIES, MAX_WHITEBOARD_KEY_BYTES, MAX_WHITEBOARD_VALUE_BYTES,
+};
 
 pub type WorkspaceId = u64;
 pub type PaneId = u64;
@@ -144,6 +147,8 @@ pub struct Workspace {
     pub git: Option<GitSummary>,
     #[serde(default)]
     pub mailbox: VecDeque<MailMessage>,
+    #[serde(default)]
+    pub whiteboard: BTreeMap<String, WhiteboardEntry>,
 }
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
@@ -151,6 +156,7 @@ pub struct WorkspaceManager {
     next_workspace_id: WorkspaceId,
     next_pane_id: PaneId,
     next_message_id: MessageId,
+    next_board_seq: u64,
     active_workspace: Option<WorkspaceId>,
     order: Vec<WorkspaceId>,
     workspaces: BTreeMap<WorkspaceId, Workspace>,
@@ -214,6 +220,7 @@ impl WorkspaceManager {
             panes,
             git: None,
             mailbox: VecDeque::new(),
+            whiteboard: BTreeMap::new(),
         };
         self.order.push(ws_id);
         self.workspaces.insert(ws_id, ws);
@@ -494,5 +501,106 @@ impl WorkspaceManager {
                     .count()
             })
             .unwrap_or(0)
+    }
+
+    pub fn whiteboard_set(
+        &mut self,
+        ws_id: WorkspaceId,
+        key: String,
+        value: String,
+        author_pane: Option<PaneId>,
+        pinned: bool,
+    ) -> Result<WhiteboardEntry, String> {
+        let trimmed_key = key.trim();
+        if trimmed_key.is_empty() {
+            return Err("whiteboard key must not be empty".to_string());
+        }
+        if value.trim().is_empty() {
+            return Err("whiteboard value must not be empty".to_string());
+        }
+        let Some(ws) = self.workspaces.get_mut(&ws_id) else {
+            return Err(format!("workspace {ws_id} not found"));
+        };
+        if let Some(pid) = author_pane {
+            if !ws.panes.contains_key(&pid) {
+                return Err(format!("author pane {pid} not found in workspace {ws_id}"));
+            }
+        }
+
+        let norm_key = cap_utf8(trimmed_key.to_string(), MAX_WHITEBOARD_KEY_BYTES);
+        let norm_val = cap_utf8(value, MAX_WHITEBOARD_VALUE_BYTES);
+
+        if !ws.whiteboard.contains_key(&norm_key) && ws.whiteboard.len() >= MAX_WHITEBOARD_ENTRIES {
+            let victim = ws
+                .whiteboard
+                .values()
+                .filter(|e| !e.pinned)
+                .min_by_key(|e| (e.order_seq, e.key.clone()))
+                .map(|e| e.key.clone());
+            match victim {
+                Some(old_key) => {
+                    ws.whiteboard.remove(&old_key);
+                }
+                None => {
+                    return Err(format!(
+                        "whiteboard in workspace {ws_id} is full ({MAX_WHITEBOARD_ENTRIES} pinned entries)"
+                    ));
+                }
+            }
+        }
+
+        self.next_board_seq += 1;
+        let revision = ws
+            .whiteboard
+            .get(&norm_key)
+            .map_or(1, |prev| prev.revision + 1);
+        let entry = WhiteboardEntry {
+            key: norm_key.clone(),
+            value: norm_val,
+            author_pane,
+            pinned,
+            revision,
+            order_seq: self.next_board_seq,
+        };
+        ws.whiteboard.insert(norm_key, entry.clone());
+        Ok(entry)
+    }
+
+    pub fn whiteboard_get(
+        &self,
+        ws_id: WorkspaceId,
+        key: &str,
+    ) -> Result<Option<WhiteboardEntry>, String> {
+        let Some(ws) = self.workspaces.get(&ws_id) else {
+            return Err(format!("workspace {ws_id} not found"));
+        };
+        let norm_key = cap_utf8(key.trim().to_string(), MAX_WHITEBOARD_KEY_BYTES);
+        Ok(ws.whiteboard.get(&norm_key).cloned())
+    }
+
+    pub fn whiteboard_list(&self, ws_id: WorkspaceId) -> Result<Vec<WhiteboardEntry>, String> {
+        let Some(ws) = self.workspaces.get(&ws_id) else {
+            return Err(format!("workspace {ws_id} not found"));
+        };
+        let mut entries: Vec<WhiteboardEntry> = ws.whiteboard.values().cloned().collect();
+        entries.sort_by(|a, b| b.pinned.cmp(&a.pinned).then_with(|| a.key.cmp(&b.key)));
+        Ok(entries)
+    }
+
+    pub fn whiteboard_delete(&mut self, ws_id: WorkspaceId, key: &str) -> Result<bool, String> {
+        let Some(ws) = self.workspaces.get_mut(&ws_id) else {
+            return Err(format!("workspace {ws_id} not found"));
+        };
+        let norm_key = cap_utf8(key.trim().to_string(), MAX_WHITEBOARD_KEY_BYTES);
+        Ok(ws.whiteboard.remove(&norm_key).is_some())
+    }
+
+    pub fn whiteboard_clear(&mut self, ws_id: WorkspaceId) -> Result<usize, String> {
+        let Some(ws) = self.workspaces.get_mut(&ws_id) else {
+            return Err(format!("workspace {ws_id} not found"));
+        };
+        let removed = ws.whiteboard.len();
+        ws.whiteboard.clear();
+        Ok(removed)
     }
 }
