@@ -23,7 +23,9 @@ Pure-Rust, MIT-licensed native **GPUI** terminal multiplexer for agentic work â€
 | `Ctrl+Shift+W` | Close active pane (or workspace if last pane) |
 | `Ctrl+Shift+G` | Toggle Git Diff drawer |
 | `Ctrl+Shift+B` | Toggle Workspace Whiteboard drawer |
+| `Ctrl+Shift+O` | Toggle Overview & Account Switcher panel |
 | `Ctrl+Shift+T` | Toggle frosted/transparent glass mode |
+| `Ctrl+Shift+H` / `L` | Shrink / grow split ratio |
 | `Ctrl+Shift+I` | Jump to next unread notification pane |
 | `Ctrl+Shift+V` | Paste clipboard into active terminal |
 

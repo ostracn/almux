@@ -7,7 +7,9 @@ use almux_mux::account::{detect_agent_from_hint, AccountRouter};
 use almux_mux::git::{allocate_worktree, inspect_git};
 use almux_mux::ipc::IpcServer;
 use almux_mux::osc::OscEvent;
-use almux_mux::workspace::{PaneId, SplitAxis, SplitNode, WorkspaceId, WorkspaceManager};
+use almux_mux::workspace::{
+    AgentKind, PaneId, SplitAxis, SplitNode, Workspace, WorkspaceId, WorkspaceManager,
+};
 use almux_pty::{PtyConfig, PtySession};
 use gpui::{
     div, prelude::*, px, size, App, Application, Bounds, Context, FocusHandle, IntoElement,
@@ -17,7 +19,7 @@ use gpui::{
 use crate::embedded_proxy::{resolve_or_start_proxy, ProxyHandle};
 use crate::layout::compute_pane_grid_sizes;
 use crate::terminal_input::{insert_cursor_marker, map_keystroke, AppShortcut, InputAction};
-use crate::theme::{load_ui_prefs, save_ui_prefs, Theme, UiPrefs};
+use crate::theme::{load_ui_prefs, save_ui_prefs, Radius, Space, Theme, UiPrefs};
 
 struct AlmuxView {
     home: PathBuf,
@@ -25,8 +27,9 @@ struct AlmuxView {
     ptys: Arc<Mutex<BTreeMap<PaneId, PtySession>>>,
     router: AccountRouter,
     proxy_port: Option<u16>,
-    show_diff: bool,
+    show_overview: bool,
     show_board: bool,
+    show_diff: bool,
     theme: Theme,
     focus_handle: FocusHandle,
     last_git_refresh: Instant,
@@ -54,7 +57,14 @@ impl AlmuxView {
 
         let proxy = resolve_or_start_proxy(&home, proxy_port, &runtime);
         let resolved_port = proxy.port();
-        let router = AccountRouter::new(home.clone(), resolved_port);
+        let mut router = AccountRouter::new(home.clone(), resolved_port);
+        if let Ok(text) = std::fs::read_to_string(home.join("config.toml")) {
+            if let Ok(cfg) = pool::config::parse(&text) {
+                for login in cfg.logins {
+                    router.add_claude_account(login.name);
+                }
+            }
+        }
 
         let mut mgr = WorkspaceManager::new();
         let ws_name = cwd
@@ -90,7 +100,6 @@ impl AlmuxView {
             .ok();
 
         let focus_handle = cx.focus_handle();
-        // Immediately focus the terminal surface so the user can type on launch.
         window.focus(&focus_handle, cx);
         let theme = Theme::from_frosted(frosted);
         window.set_background_appearance(theme.window_background());
@@ -117,8 +126,9 @@ impl AlmuxView {
             ptys,
             router,
             proxy_port: resolved_port,
-            show_diff: false,
+            show_overview: false,
             show_board: false,
+            show_diff: false,
             theme,
             focus_handle,
             last_git_refresh: Instant::now(),
@@ -133,7 +143,6 @@ impl AlmuxView {
         let mut mgr = self.manager.lock().unwrap_or_else(|e| e.into_inner());
         let mut ptys = self.ptys.lock().unwrap_or_else(|e| e.into_inner());
 
-        // Spawn PTYs for any panes created via CLI IPC or UI actions.
         let mut missing = Vec::new();
         let mut live_ids = std::collections::HashSet::new();
         for ws in mgr.workspaces() {
@@ -144,7 +153,7 @@ impl AlmuxView {
                 }
             }
         }
-        // Cleanly drop PTYs and reclaim account pins for closed panes/workspaces.
+
         let closed_pids: Vec<PaneId> = ptys
             .keys()
             .copied()
@@ -174,7 +183,6 @@ impl AlmuxView {
             }
         }
 
-        // Drain OSC notifications & title updates from active PTYs.
         let ws_ids: Vec<WorkspaceId> = mgr.workspaces().iter().map(|w| w.id).collect();
         for ws_id in &ws_ids {
             let pane_ids: Vec<PaneId> = mgr
@@ -211,7 +219,6 @@ impl AlmuxView {
             }
         }
 
-        // Refresh active workspace git diff every 2.5s.
         if self.last_git_refresh.elapsed() >= Duration::from_millis(2500) {
             self.last_git_refresh = Instant::now();
             if let Some(active_id) = mgr.active_workspace_id() {
@@ -303,6 +310,51 @@ impl AlmuxView {
         drop(mgr);
         self.poll_pty_events();
         window.focus(&self.focus_handle, cx);
+        cx.notify();
+    }
+
+    fn adjust_root_ratio(&mut self, delta: f32, cx: &mut Context<Self>) {
+        let mut mgr = self.manager.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(ws_id) = mgr.active_workspace_id() {
+            if let Some(cur) = mgr.workspace(ws_id).and_then(|w| w.layout.ratio()) {
+                let _ = mgr.resize_root(ws_id, (cur + delta).clamp(0.15, 0.85));
+            }
+        }
+        drop(mgr);
+        cx.notify();
+    }
+
+    fn ack_all_pane_mail(&mut self, ws_id: WorkspaceId, pid: PaneId, cx: &mut Context<Self>) {
+        let mut mgr = self.manager.lock().unwrap_or_else(|e| e.into_inner());
+        if let Ok(unread) = mgr.inbox(ws_id, pid, true) {
+            for msg in unread {
+                let _ = mgr.ack_mail(ws_id, pid, msg.id);
+            }
+        }
+        if let Some(ws) = mgr.workspace_mut(ws_id) {
+            if let Some(pane) = ws.panes.get_mut(&pid) {
+                pane.notification = None;
+            }
+        }
+        drop(mgr);
+        cx.notify();
+    }
+
+    fn rotate_pane_agent_account(
+        &mut self,
+        ws_id: WorkspaceId,
+        pid: PaneId,
+        agent: AgentKind,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(next) = self.router.rotate_pane_account(pid, agent) {
+            let mut mgr = self.manager.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(ws) = mgr.workspace_mut(ws_id) {
+                if let Some(pane) = ws.panes.get_mut(&pid) {
+                    pane.account = Some(next);
+                }
+            }
+        }
         cx.notify();
     }
 
@@ -411,7 +463,13 @@ impl AlmuxView {
                     self.show_board = !self.show_board;
                     cx.notify();
                 }
+                AppShortcut::ToggleOverview => {
+                    self.show_overview = !self.show_overview;
+                    cx.notify();
+                }
                 AppShortcut::ToggleFrost => self.toggle_frosted(window, cx),
+                AppShortcut::ResizeShrink => self.adjust_root_ratio(-0.05, cx),
+                AppShortcut::ResizeGrow => self.adjust_root_ratio(0.05, cx),
                 AppShortcut::NextUnread => self.jump_next_unread(window, cx),
                 AppShortcut::PasteClipboard => {
                     if let Some(item) = cx.read_from_clipboard() {
@@ -424,6 +482,398 @@ impl AlmuxView {
             },
             InputAction::Ignore => {}
         }
+    }
+
+    fn sync_pty_sizes(&mut self, window: &Window, layout: &SplitNode) {
+        let vp = window.viewport_size();
+        let mut canvas_w = f32::from(vp.width) - 248.0 - 16.0;
+        if self.show_overview {
+            canvas_w -= 360.0;
+        }
+        if self.show_board {
+            canvas_w -= 340.0;
+        }
+        if self.show_diff {
+            canvas_w -= 360.0;
+        }
+        let canvas_h = f32::from(vp.height) - 36.0 - 24.0 - 16.0;
+        let desired = compute_pane_grid_sizes(layout, canvas_w, canvas_h);
+        let ptys = self.ptys.lock().unwrap_or_else(|e| e.into_inner());
+        for (pid, (cols, rows)) in desired {
+            if self.last_pty_sizes.get(&pid) != Some(&(cols, rows)) {
+                if let Some(session) = ptys.get(&pid) {
+                    if session.resize(cols, rows).is_ok() {
+                        self.last_pty_sizes.insert(pid, (cols, rows));
+                    }
+                }
+            }
+        }
+    }
+
+    fn render_menubar(
+        &self,
+        active_ws: Option<&Workspace>,
+        unread_total: usize,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let t = self.theme;
+        let ws_badge = active_ws.map_or_else(
+            || "no workspace".to_string(),
+            |w| {
+                let branch = w
+                    .git
+                    .as_ref()
+                    .and_then(|g| g.branch.as_deref())
+                    .or(w.worktree_branch.as_deref())
+                    .unwrap_or("local");
+                format!("{} · {branch}", w.name)
+            },
+        );
+        let board_count = active_ws.map_or(0, |w| w.whiteboard.len());
+        let glass_label = if t.frosted { "Glass: ON" } else { "Solid" };
+
+        let pill = |label: String, active: bool| {
+            div()
+                .px(Space::sm())
+                .py(px(3.))
+                .rounded(Radius::sm())
+                .bg(if active {
+                    t.bg_card_active()
+                } else {
+                    t.bg_card()
+                })
+                .border_1()
+                .border_color(if active { t.border_focus() } else { t.border() })
+                .text_xs()
+                .text_color(if active {
+                    t.text_primary()
+                } else {
+                    t.text_secondary()
+                })
+                .cursor_pointer()
+                .child(label)
+        };
+
+        div()
+            .h(px(36.))
+            .w_full()
+            .flex_shrink_0()
+            .px(Space::md())
+            .bg(t.bg_menubar())
+            .border_b_1()
+            .border_color(t.border())
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(Space::sm())
+                    .child(
+                        div()
+                            .px(Space::sm())
+                            .py(px(2.))
+                            .rounded(Radius::sm())
+                            .bg(t.bg_card_active())
+                            .border_1()
+                            .border_color(t.border_focus())
+                            .text_xs()
+                            .text_color(t.text_primary())
+                            .child("almux"),
+                    )
+                    .child(div().text_xs().text_color(t.text_muted()).child(ws_badge))
+                    .child(pill("+ Workspace".into(), false).on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, window, cx| {
+                            this.spawn_new_workspace(window, cx);
+                        }),
+                    ))
+                    .child(pill("+ Worktree".into(), false).on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, window, cx| {
+                            this.spawn_worktree_workspace(window, cx);
+                        }),
+                    ))
+                    .child(pill("Split |".into(), false).on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, window, cx| {
+                            this.split_active(SplitAxis::Horizontal, window, cx);
+                        }),
+                    ))
+                    .child(pill("Split -".into(), false).on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, window, cx| {
+                            this.split_active(SplitAxis::Vertical, window, cx);
+                        }),
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(Space::xs())
+                    .child(pill("Overview".into(), self.show_overview).on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            this.show_overview = !this.show_overview;
+                            cx.notify();
+                        }),
+                    ))
+                    .child(
+                        pill(
+                            if board_count > 0 {
+                                format!("Board ({board_count})")
+                            } else {
+                                "Board".to_string()
+                            },
+                            self.show_board,
+                        )
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, cx| {
+                                this.show_board = !this.show_board;
+                                cx.notify();
+                            }),
+                        ),
+                    )
+                    .child(pill("Diff".into(), self.show_diff).on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            this.show_diff = !this.show_diff;
+                            cx.notify();
+                        }),
+                    ))
+                    .child(pill(glass_label.into(), t.frosted).on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, window, cx| {
+                            this.toggle_frosted(window, cx);
+                        }),
+                    ))
+                    .child(
+                        div()
+                            .px(Space::sm())
+                            .py(px(3.))
+                            .rounded(Radius::pill())
+                            .bg(if unread_total > 0 {
+                                t.notify()
+                            } else {
+                                t.bg_card()
+                            })
+                            .text_xs()
+                            .text_color(if unread_total > 0 {
+                                t.bg_base()
+                            } else {
+                                t.text_muted()
+                            })
+                            .cursor_pointer()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, window, cx| {
+                                    this.jump_next_unread(window, cx);
+                                }),
+                            )
+                            .child(format!("{unread_total}")),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    fn render_overview_drawer(
+        &self,
+        workspaces: &[Workspace],
+        active_ws: Option<&Workspace>,
+        unread_total: usize,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let t = self.theme;
+        let proxy_label = match self.proxy_port {
+            Some(p) => format!("Active · 127.0.0.1:{p}"),
+            None => "Standby (add config.toml for Claude pool)".to_string(),
+        };
+
+        let pane_rows: Vec<(WorkspaceId, PaneId, String, Option<AgentKind>, String)> = active_ws
+            .map(|ws| {
+                ws.panes
+                    .values()
+                    .map(|p| {
+                        let acct = p
+                            .agent
+                            .and_then(|a| self.router.pane_account(p.id, a).map(str::to_string))
+                            .or_else(|| p.account.clone())
+                            .unwrap_or_else(|| "auto".to_string());
+                        (ws.id, p.id, p.title.clone(), p.agent, acct)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        div()
+            .id("overview-scroll")
+            .w(px(360.))
+            .flex_shrink_0()
+            .h_full()
+            .overflow_y_scroll()
+            .bg(t.bg_panel())
+            .border_l_1()
+            .border_color(t.border())
+            .p(Space::md())
+            .flex()
+            .flex_col()
+            .gap(Space::md())
+            .text_xs()
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .justify_between()
+                    .items_center()
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(t.text_primary())
+                            .child("Overview & Accounts"),
+                    )
+                    .child(
+                        div()
+                            .px(Space::xs())
+                            .cursor_pointer()
+                            .text_color(t.text_muted())
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _, cx| {
+                                    this.show_overview = false;
+                                    cx.notify();
+                                }),
+                            )
+                            .child("x"),
+                    ),
+            )
+            .child(
+                div()
+                    .p(Space::sm())
+                    .rounded(Radius::md())
+                    .bg(t.bg_card())
+                    .border_1()
+                    .border_color(t.border())
+                    .flex()
+                    .flex_col()
+                    .gap(Space::xs())
+                    .child(
+                        div()
+                            .text_color(t.text_muted())
+                            .child("ACCOUNT POOLS (PANE-SCOPED)"),
+                    )
+                    .child(
+                        div()
+                            .text_color(t.text_primary())
+                            .child(format!("Claude Proxy: {proxy_label}")),
+                    )
+                    .child(div().text_color(t.text_secondary()).child(format!(
+                        "Codex Profiles: {}",
+                        self.router.codex_profiles().len()
+                    )))
+                    .child(div().text_color(t.text_secondary()).child(format!(
+                        "Agy Profiles: {}",
+                        self.router.agy_profiles().len()
+                    ))),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(Space::xs())
+                    .child(
+                        div()
+                            .text_color(t.text_muted())
+                            .child(format!("ACTIVE WORKSPACE PANES ({})", pane_rows.len())),
+                    )
+                    .children(
+                        pane_rows
+                            .into_iter()
+                            .map(|(ws_id, pid, title, agent, acct)| {
+                                let agent_str = match agent {
+                                    Some(AgentKind::Claude) => "claude",
+                                    Some(AgentKind::Codex) => "codex",
+                                    Some(AgentKind::Agy) => "agy",
+                                    None => "shell",
+                                };
+                                let rot_agent = agent.unwrap_or(AgentKind::Claude);
+                                div()
+                                    .p(Space::sm())
+                                    .rounded(Radius::md())
+                                    .bg(t.bg_card())
+                                    .border_1()
+                                    .border_color(t.border())
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .gap(px(2.))
+                                            .child(
+                                                div()
+                                                    .text_color(t.text_primary())
+                                                    .child(format!("pane {pid} · {title}")),
+                                            )
+                                            .child(
+                                                div().text_color(t.text_muted()).child(format!(
+                                                    "{agent_str} · account: {acct}"
+                                                )),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .px(Space::sm())
+                                            .py(px(2.))
+                                            .rounded(Radius::sm())
+                                            .bg(t.bg_card_active())
+                                            .border_1()
+                                            .border_color(t.border())
+                                            .text_color(t.text_primary())
+                                            .cursor_pointer()
+                                            .on_mouse_down(
+                                                MouseButton::Left,
+                                                cx.listener(move |this, _, _, cx| {
+                                                    cx.stop_propagation();
+                                                    this.rotate_pane_agent_account(
+                                                        ws_id, pid, rot_agent, cx,
+                                                    );
+                                                }),
+                                            )
+                                            .child("Switch"),
+                                    )
+                            }),
+                    ),
+            )
+            .child(
+                div()
+                    .p(Space::sm())
+                    .rounded(Radius::md())
+                    .bg(t.bg_card())
+                    .border_1()
+                    .border_color(t.border())
+                    .flex()
+                    .flex_col()
+                    .gap(Space::xs())
+                    .child(div().text_color(t.text_muted()).child("WORKSPACE SUMMARY"))
+                    .child(div().text_color(t.text_primary()).child(format!(
+                        "Workspaces: {} · Unread alerts: {unread_total}",
+                        workspaces.len()
+                    )))
+                    .child(
+                        div().text_color(t.text_muted()).child(
+                            "Agents can run `almux skill` to learn mail & whiteboard tools.",
+                        ),
+                    ),
+            )
+            .into_any_element()
     }
 
     fn render_split(
@@ -444,9 +894,9 @@ impl AlmuxView {
                         .and_then(|w| w.panes.get(&pid))
                         .map(|p| {
                             let agent = match p.agent {
-                                Some(almux_mux::workspace::AgentKind::Claude) => "claude",
-                                Some(almux_mux::workspace::AgentKind::Codex) => "codex",
-                                Some(almux_mux::workspace::AgentKind::Agy) => "agy",
+                                Some(AgentKind::Claude) => "claude",
+                                Some(AgentKind::Codex) => "codex",
+                                Some(AgentKind::Agy) => "agy",
                                 None => "shell",
                             };
                             (
@@ -495,10 +945,10 @@ impl AlmuxView {
                     .flex_col()
                     .min_w(px(380.))
                     .min_h(px(220.))
-                    .bg(t.bg_base())
+                    .bg(t.bg_pane())
                     .border_1()
                     .border_color(border_color)
-                    .rounded(px(6.))
+                    .rounded(Radius::md())
                     .overflow_hidden()
                     .on_mouse_down(
                         MouseButton::Left,
@@ -513,7 +963,7 @@ impl AlmuxView {
                     .child(
                         div()
                             .h(px(28.))
-                            .px(px(10.))
+                            .px(Space::sm())
                             .bg(t.bg_header())
                             .border_b_1()
                             .border_color(t.border())
@@ -526,16 +976,16 @@ impl AlmuxView {
                                 div()
                                     .flex()
                                     .flex_row()
-                                    .gap(px(8.))
+                                    .gap(Space::sm())
                                     .items_center()
                                     .child(div().text_color(t.text_primary()).child(title))
                                     .child(
                                         div()
                                             .px(px(6.))
                                             .py(px(1.))
-                                            .rounded(px(4.))
+                                            .rounded(Radius::sm())
                                             .bg(t.bg_card_active())
-                                            .text_color(t.text_muted())
+                                            .text_color(t.text_secondary())
                                             .child(agent_label),
                                     )
                                     .when(unread_mail > 0, |el| {
@@ -543,10 +993,18 @@ impl AlmuxView {
                                             div()
                                                 .px(px(6.))
                                                 .py(px(1.))
-                                                .rounded(px(4.))
+                                                .rounded(Radius::pill())
                                                 .bg(t.notify())
                                                 .text_color(t.bg_base())
-                                                .child(format!("mail:{unread_mail}")),
+                                                .cursor_pointer()
+                                                .on_mouse_down(
+                                                    MouseButton::Left,
+                                                    cx.listener(move |this, _, _, cx| {
+                                                        cx.stop_propagation();
+                                                        this.ack_all_pane_mail(ws_id, pid, cx);
+                                                    }),
+                                                )
+                                                .child(format!("mail:{unread_mail} · ack")),
                                         )
                                     }),
                             )
@@ -554,11 +1012,11 @@ impl AlmuxView {
                                 div()
                                     .flex()
                                     .flex_row()
-                                    .gap(px(6.))
+                                    .gap(Space::xs())
                                     .text_color(t.text_muted())
                                     .child(
                                         div()
-                                            .px(px(4.))
+                                            .px(Space::xs())
                                             .cursor_pointer()
                                             .on_mouse_down(
                                                 MouseButton::Left,
@@ -577,7 +1035,7 @@ impl AlmuxView {
                                     )
                                     .child(
                                         div()
-                                            .px(px(4.))
+                                            .px(Space::xs())
                                             .cursor_pointer()
                                             .on_mouse_down(
                                                 MouseButton::Left,
@@ -596,7 +1054,7 @@ impl AlmuxView {
                                     )
                                     .child(
                                         div()
-                                            .px(px(4.))
+                                            .px(Space::xs())
                                             .cursor_pointer()
                                             .on_mouse_down(
                                                 MouseButton::Left,
@@ -616,7 +1074,7 @@ impl AlmuxView {
                             .id(("pane-scroll", pid))
                             .flex_1()
                             .overflow_scroll()
-                            .p(px(8.))
+                            .p(Space::sm())
                             .flex()
                             .flex_col()
                             .font_family("Consolas")
@@ -650,28 +1108,6 @@ impl AlmuxView {
             }
         }
     }
-    fn sync_pty_sizes(&mut self, window: &Window, layout: &SplitNode) {
-        let vp = window.viewport_size();
-        let mut canvas_w = f32::from(vp.width) - 256.0 - 16.0;
-        if self.show_board {
-            canvas_w -= 340.0;
-        }
-        if self.show_diff {
-            canvas_w -= 360.0;
-        }
-        let canvas_h = f32::from(vp.height) - 24.0 - 16.0;
-        let desired = compute_pane_grid_sizes(layout, canvas_w, canvas_h);
-        let ptys = self.ptys.lock().unwrap_or_else(|e| e.into_inner());
-        for (pid, (cols, rows)) in desired {
-            if self.last_pty_sizes.get(&pid) != Some(&(cols, rows)) {
-                if let Some(session) = ptys.get(&pid) {
-                    if session.resize(cols, rows).is_ok() {
-                        self.last_pty_sizes.insert(pid, (cols, rows));
-                    }
-                }
-            }
-        }
-    }
 }
 
 impl Render for AlmuxView {
@@ -701,10 +1137,10 @@ impl Render for AlmuxView {
             None => "claude · local".to_string(),
         };
 
-        let frost_label = if t.frosted { "frost: on" } else { "frost: off" };
+        let menubar = self.render_menubar(active_ws.as_ref(), unread_total, cx);
 
         let sidebar = div()
-            .w(px(256.))
+            .w(px(248.))
             .flex_shrink_0()
             .h_full()
             .bg(t.bg_sidebar())
@@ -719,130 +1155,19 @@ impl Render for AlmuxView {
                     .min_h(px(0.))
                     .flex()
                     .flex_col()
-                    .p(px(10.))
-                    .gap(px(8.))
+                    .p(Space::sm())
+                    .gap(Space::sm())
                     .child(
                         div()
+                            .px(Space::xs())
                             .flex()
                             .flex_row()
                             .items_center()
                             .justify_between()
-                            .pb(px(4.))
-                            .child(div().text_sm().text_color(t.text_primary()).child("almux"))
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_row()
-                                    .gap(px(6.))
-                                    .child(
-                                        div()
-                                            .px(px(6.))
-                                            .py(px(2.))
-                                            .rounded(px(4.))
-                                            .bg(if self.show_board {
-                                                t.bg_card_active()
-                                            } else {
-                                                t.bg_card()
-                                            })
-                                            .border_1()
-                                            .border_color(t.border())
-                                            .text_xs()
-                                            .text_color(if self.show_board {
-                                                t.text_primary()
-                                            } else {
-                                                t.text_muted()
-                                            })
-                                            .cursor_pointer()
-                                            .on_mouse_down(
-                                                MouseButton::Left,
-                                                cx.listener(|this, _, _, cx| {
-                                                    this.show_board = !this.show_board;
-                                                    cx.notify();
-                                                }),
-                                            )
-                                            .child("board"),
-                                    )
-                                    .child(
-                                        div()
-                                            .px(px(6.))
-                                            .py(px(2.))
-                                            .rounded(px(4.))
-                                            .bg(t.bg_card())
-                                            .border_1()
-                                            .border_color(t.border())
-                                            .text_xs()
-                                            .text_color(t.text_muted())
-                                            .cursor_pointer()
-                                            .on_mouse_down(
-                                                MouseButton::Left,
-                                                cx.listener(|this, _, window, cx| {
-                                                    this.toggle_frosted(window, cx);
-                                                }),
-                                            )
-                                            .child(frost_label),
-                                    )
-                                    .child(
-                                        div()
-                                            .px(px(6.))
-                                            .py(px(2.))
-                                            .rounded(px(4.))
-                                            .bg(if unread_total > 0 {
-                                                t.notify()
-                                            } else {
-                                                t.bg_card()
-                                            })
-                                            .text_xs()
-                                            .text_color(if unread_total > 0 {
-                                                t.bg_base()
-                                            } else {
-                                                t.text_muted()
-                                            })
-                                            .cursor_pointer()
-                                            .on_mouse_down(
-                                                MouseButton::Left,
-                                                cx.listener(|this, _, window, cx| {
-                                                    this.jump_next_unread(window, cx);
-                                                }),
-                                            )
-                                            .child(format!("{unread_total}")),
-                                    )
-                                    .child(
-                                        div()
-                                            .px(px(6.))
-                                            .py(px(2.))
-                                            .rounded(px(4.))
-                                            .bg(t.bg_card())
-                                            .border_1()
-                                            .border_color(t.border())
-                                            .text_xs()
-                                            .text_color(t.text_muted())
-                                            .cursor_pointer()
-                                            .on_mouse_down(
-                                                MouseButton::Left,
-                                                cx.listener(|this, _, window, cx| {
-                                                    this.spawn_worktree_workspace(window, cx);
-                                                }),
-                                            )
-                                            .child("+wt"),
-                                    )
-                                    .child(
-                                        div()
-                                            .px(px(8.))
-                                            .py(px(2.))
-                                            .rounded(px(4.))
-                                            .bg(t.bg_card_active())
-                                            .text_xs()
-                                            .text_color(t.text_primary())
-                                            .cursor_pointer()
-                                            .on_mouse_down(
-                                                MouseButton::Left,
-                                                cx.listener(|this, _, window, cx| {
-                                                    this.spawn_new_workspace(window, cx);
-                                                }),
-                                            )
-                                            .child("+"),
-                                    ),
-                            ),
+                            .text_xs()
+                            .text_color(t.text_muted())
+                            .child("WORKSPACES")
+                            .child(format!("{}", workspaces.len())),
                     )
                     .child(
                         div()
@@ -851,7 +1176,7 @@ impl Render for AlmuxView {
                             .overflow_y_scroll()
                             .flex()
                             .flex_col()
-                            .gap(px(6.))
+                            .gap(Space::xs())
                             .children(workspaces.iter().map(|ws| {
                                 let ws_id = ws.id;
                                 let is_active = Some(ws_id) == active_ws_id;
@@ -869,8 +1194,8 @@ impl Render for AlmuxView {
                                 );
 
                                 div()
-                                    .p(px(8.))
-                                    .rounded(px(6.))
+                                    .p(Space::sm())
+                                    .rounded(Radius::md())
                                     .bg(if is_active {
                                         t.bg_card_active()
                                     } else {
@@ -900,7 +1225,7 @@ impl Render for AlmuxView {
                                     )
                                     .flex()
                                     .flex_col()
-                                    .gap(px(4.))
+                                    .gap(Space::xs())
                                     .child(
                                         div()
                                             .flex()
@@ -913,7 +1238,7 @@ impl Render for AlmuxView {
                                                 div()
                                                     .flex()
                                                     .flex_row()
-                                                    .gap(px(6.))
+                                                    .gap(Space::xs())
                                                     .text_color(t.text_muted())
                                                     .child(format!("{}p", ws.panes.len()))
                                                     .child(
@@ -962,20 +1287,27 @@ impl Render for AlmuxView {
             )
             .child(
                 div()
-                    .p(px(10.))
+                    .p(Space::sm())
                     .border_t_1()
                     .border_color(t.border())
+                    .cursor_pointer()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            this.show_overview = !this.show_overview;
+                            cx.notify();
+                        }),
+                    )
                     .flex()
                     .flex_col()
-                    .gap(px(4.))
+                    .gap(px(3.))
                     .text_xs()
                     .child(div().text_color(t.text_primary()).child(proxy_label))
                     .child(
                         div()
                             .text_color(t.text_muted())
-                            .child("codex · pane-scoped"),
-                    )
-                    .child(div().text_color(t.text_muted()).child("agy · pane-scoped")),
+                            .child("codex · agy · click for Overview"),
+                    ),
             );
 
         let canvas = match &active_ws {
@@ -986,16 +1318,15 @@ impl Render for AlmuxView {
                 .items_center()
                 .justify_center()
                 .text_color(t.text_muted())
-                .child("No active workspace — click + or press Ctrl+Shift+N.")
+                .child("No active workspace — click + Workspace or press Ctrl+Shift+N.")
                 .into_any_element(),
         };
 
         let active_pane_count = active_ws.as_ref().map_or(0, |w| w.panes.len());
-        let mut root = div()
-            .track_focus(&self.focus_handle)
-            .on_key_down(cx.listener(Self::handle_key_down))
-            .size_full()
-            .bg(t.bg_base())
+        let mut body = div()
+            .flex_1()
+            .min_h(px(0.))
+            .w_full()
             .flex()
             .flex_row()
             .child(sidebar)
@@ -1012,14 +1343,14 @@ impl Render for AlmuxView {
                             .flex_1()
                             .min_h(px(0.))
                             .overflow_scroll()
-                            .p(px(8.))
+                            .p(Space::sm())
                             .flex()
                             .child(canvas),
                     )
                     .child(
                         div()
                             .h(px(24.))
-                            .px(px(10.))
+                            .px(Space::md())
                             .bg(t.bg_header())
                             .border_t_1()
                             .border_color(t.border())
@@ -1030,83 +1361,190 @@ impl Render for AlmuxView {
                             .text_xs()
                             .text_color(t.text_muted())
                             .child(format!("{active_pane_count} pane(s)"))
-                            .child("^⇧D split-r · ^⇧E split-d · ^⇧N new · ^⇧T frost · ^⇧G diff · ^⇧B board · ^⇧V paste"),
+                            .child("^⇧D/E split · ^⇧H/L ratio · ^⇧O overview · ^⇧B board · ^⇧G diff · ^⇧T glass"),
                     ),
             );
 
+        if self.show_overview {
+            body = body.child(self.render_overview_drawer(
+                &workspaces,
+                active_ws.as_ref(),
+                unread_total,
+                cx,
+            ));
+        }
+
         if self.show_board {
+            let board_ws_id = active_ws.as_ref().map(|w| w.id);
             let mut entries: Vec<_> = active_ws
                 .as_ref()
                 .map(|w| w.whiteboard.values().cloned().collect())
                 .unwrap_or_default();
             entries.sort_by(|a, b| b.pinned.cmp(&a.pinned).then_with(|| a.key.cmp(&b.key)));
 
-            root =
-                root.child(
-                    div()
-                        .id("board-scroll")
-                        .w(px(340.))
-                        .flex_shrink_0()
-                        .h_full()
-                        .overflow_y_scroll()
-                        .bg(t.bg_sidebar())
-                        .border_l_1()
-                        .border_color(t.border())
-                        .p(px(10.))
-                        .flex()
-                        .flex_col()
-                        .gap(px(8.))
-                        .text_xs()
-                        .child(
-                            div()
-                                .pb(px(4.))
-                                .text_color(t.text_primary())
-                                .child(format!("Whiteboard ({})", entries.len())),
-                        )
-                        .when(entries.is_empty(), |el| {
-                            el.child(div().text_color(t.text_muted()).child(
-                                "Empty — run `almux board set <key> <value>` from any pane.",
-                            ))
-                        })
-                        .children(entries.into_iter().map(|entry| {
-                            let pin = if entry.pinned { "[pin] " } else { "" };
-                            let meta = match entry.author_pane {
-                                Some(pid) => format!("r{} · pane {pid}", entry.revision),
-                                None => format!("r{}", entry.revision),
-                            };
-                            div()
-                                .p(px(8.))
-                                .rounded(px(6.))
-                                .bg(t.bg_card())
-                                .border_1()
-                                .border_color(if entry.pinned {
-                                    t.border_focus()
-                                } else {
-                                    t.border()
-                                })
-                                .flex()
-                                .flex_col()
-                                .gap(px(4.))
-                                .child(
+            body = body.child(
+                div()
+                    .id("board-scroll")
+                    .w(px(340.))
+                    .flex_shrink_0()
+                    .h_full()
+                    .overflow_y_scroll()
+                    .bg(t.bg_panel())
+                    .border_l_1()
+                    .border_color(t.border())
+                    .p(Space::md())
+                    .flex()
+                    .flex_col()
+                    .gap(Space::sm())
+                    .text_xs()
+                    .child(
+                        div()
+                            .pb(Space::xs())
+                            .flex()
+                            .flex_row()
+                            .justify_between()
+                            .items_center()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(t.text_primary())
+                                    .child(format!("Whiteboard ({})", entries.len())),
+                            )
+                            .when_some(board_ws_id, |el, ws_id| {
+                                el.child(
                                     div()
-                                        .flex()
-                                        .flex_row()
-                                        .justify_between()
-                                        .child(
-                                            div()
-                                                .text_color(t.text_primary())
-                                                .child(format!("{pin}{}", entry.key)),
-                                        )
-                                        .child(div().text_color(t.text_muted()).child(meta)),
-                                )
-                                .child(
-                                    div()
-                                        .font_family("Consolas")
+                                        .px(Space::sm())
+                                        .py(px(2.))
+                                        .rounded(Radius::sm())
+                                        .bg(t.bg_card())
+                                        .border_1()
+                                        .border_color(t.border())
                                         .text_color(t.text_muted())
-                                        .child(entry.value),
+                                        .cursor_pointer()
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(move |this, _, _, cx| {
+                                                let mut mgr = this
+                                                    .manager
+                                                    .lock()
+                                                    .unwrap_or_else(|e| e.into_inner());
+                                                let _ = mgr.whiteboard_clear(ws_id);
+                                                drop(mgr);
+                                                cx.notify();
+                                            }),
+                                        )
+                                        .child("Clear"),
                                 )
-                        })),
-                );
+                            }),
+                    )
+                    .when(entries.is_empty(), |el| {
+                        el.child(
+                            div().text_color(t.text_muted()).child(
+                                "Empty — run `almux board set <key> <value>` from any pane.",
+                            ),
+                        )
+                    })
+                    .children(entries.into_iter().map(|entry| {
+                        let pin_label = if entry.pinned { "unpin" } else { "pin" };
+                        let key_for_pin = entry.key.clone();
+                        let val_for_pin = entry.value.clone();
+                        let author_for_pin = entry.author_pane;
+                        let next_pinned = !entry.pinned;
+                        let key_for_rm = entry.key.clone();
+                        let meta = match entry.author_pane {
+                            Some(pid) => format!("r{} · p{pid}", entry.revision),
+                            None => format!("r{}", entry.revision),
+                        };
+                        div()
+                            .p(Space::sm())
+                            .rounded(Radius::md())
+                            .bg(t.bg_card())
+                            .border_1()
+                            .border_color(if entry.pinned {
+                                t.border_focus()
+                            } else {
+                                t.border()
+                            })
+                            .flex()
+                            .flex_col()
+                            .gap(Space::xs())
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .justify_between()
+                                    .items_center()
+                                    .child(div().text_color(t.text_primary()).child(entry.key))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_row()
+                                            .gap(Space::xs())
+                                            .text_color(t.text_muted())
+                                            .child(meta)
+                                            .when_some(board_ws_id, |el, ws_id| {
+                                                el.child(
+                                                    div()
+                                                        .px(Space::xs())
+                                                        .cursor_pointer()
+                                                        .on_mouse_down(
+                                                            MouseButton::Left,
+                                                            cx.listener(move |this, _, _, cx| {
+                                                                cx.stop_propagation();
+                                                                let mut mgr = this
+                                                                    .manager
+                                                                    .lock()
+                                                                    .unwrap_or_else(|e| {
+                                                                        e.into_inner()
+                                                                    });
+                                                                let _ = mgr.whiteboard_set(
+                                                                    ws_id,
+                                                                    key_for_pin.clone(),
+                                                                    val_for_pin.clone(),
+                                                                    author_for_pin,
+                                                                    next_pinned,
+                                                                );
+                                                                drop(mgr);
+                                                                cx.notify();
+                                                            }),
+                                                        )
+                                                        .child(pin_label),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .px(Space::xs())
+                                                        .cursor_pointer()
+                                                        .on_mouse_down(
+                                                            MouseButton::Left,
+                                                            cx.listener(move |this, _, _, cx| {
+                                                                cx.stop_propagation();
+                                                                let mut mgr = this
+                                                                    .manager
+                                                                    .lock()
+                                                                    .unwrap_or_else(|e| {
+                                                                        e.into_inner()
+                                                                    });
+                                                                let _ = mgr.whiteboard_delete(
+                                                                    ws_id,
+                                                                    &key_for_rm,
+                                                                );
+                                                                drop(mgr);
+                                                                cx.notify();
+                                                            }),
+                                                        )
+                                                        .child("x"),
+                                                )
+                                            }),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .font_family("Consolas")
+                                    .text_color(t.text_secondary())
+                                    .child(entry.value),
+                            )
+                    })),
+            );
         }
 
         if self.show_diff {
@@ -1122,17 +1560,17 @@ impl Render for AlmuxView {
                 })
                 .unwrap_or_default();
 
-            root = root.child(
+            body = body.child(
                 div()
                     .id("diff-scroll")
                     .w(px(360.))
                     .flex_shrink_0()
                     .h_full()
                     .overflow_y_scroll()
-                    .bg(t.bg_sidebar())
+                    .bg(t.bg_panel())
                     .border_l_1()
                     .border_color(t.border())
-                    .p(px(10.))
+                    .p(Space::md())
                     .flex()
                     .flex_col()
                     .gap(px(3.))
@@ -1140,7 +1578,8 @@ impl Render for AlmuxView {
                     .text_xs()
                     .child(
                         div()
-                            .pb(px(6.))
+                            .pb(Space::xs())
+                            .text_sm()
                             .text_color(t.text_primary())
                             .child("Git Diff"),
                     )
@@ -1159,7 +1598,15 @@ impl Render for AlmuxView {
             );
         }
 
-        root
+        div()
+            .track_focus(&self.focus_handle)
+            .on_key_down(cx.listener(Self::handle_key_down))
+            .size_full()
+            .bg(t.bg_base())
+            .flex()
+            .flex_col()
+            .child(menubar)
+            .child(body)
     }
 }
 
@@ -1167,7 +1614,7 @@ pub fn launch_gui(home: PathBuf, proxy_port: Option<u16>) -> Result<(), String> 
     let prefs = load_ui_prefs(&home);
     let initial_bg = Theme::from_frosted(prefs.frosted).window_background();
     Application::with_platform(gpui_platform::current_platform(false)).run(move |cx: &mut App| {
-        let bounds = Bounds::centered(None, size(px(1280.), px(820.)), cx);
+        let bounds = Bounds::centered(None, size(px(1360.), px(860.)), cx);
         let h = home.clone();
         let frosted = prefs.frosted;
         cx.spawn(async move |cx| {
