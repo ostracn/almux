@@ -79,6 +79,10 @@ const TEXT_MUTED_HEX: u32 = 0x808080;
 
 // Semantic accents (used strictly for notifications & git diff lines).
 const NOTIFY_HEX: u32 = 0xe5e5e5;
+
+/// Warm accents (deliberately outside the neutral surface set).
+pub const WARM_ORANGE_HEX: u32 = 0xfb923c;
+pub const WARM_YELLOW_HEX: u32 = 0xfacc15;
 const DIFF_ADD_HEX: u32 = 0x73c991;
 const DIFF_DEL_HEX: u32 = 0xe06c75;
 const DIFF_HUNK_HEX: u32 = 0xa3a3a3;
@@ -214,6 +218,16 @@ impl Theme {
             ("text_muted", TEXT_MUTED_HEX),
         ]
     }
+}
+
+/// Warm orange (unread, sync) at the given alpha.
+pub fn warm_orange(alpha: u8) -> Rgba {
+    with_alpha(WARM_ORANGE_HEX, alpha)
+}
+
+/// Warm yellow (activity pulse) at the given alpha.
+pub fn warm_yellow(alpha: u8) -> Rgba {
+    with_alpha(WARM_YELLOW_HEX, alpha)
 }
 
 fn with_alpha(rgb_hex: u32, alpha: u8) -> Rgba {
