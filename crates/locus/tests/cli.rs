@@ -450,3 +450,13 @@ fn cli_parses_board_set_ls_rm_and_clear_commands() {
         })
     );
 }
+
+#[test]
+fn skill_text_says_state_is_partly_persisted() {
+    use locus::cli::AGENT_SKILL_MARKDOWN as s;
+    assert!(!s.contains("purely in-memory"));
+    assert!(s.contains("locus.db"));
+    for cmd in ["locus board set", "locus board ls", "locus mail send", "locus mail inbox"] {
+        assert!(s.contains(cmd), "{cmd}");
+    }
+}

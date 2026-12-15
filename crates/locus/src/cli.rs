@@ -11,12 +11,12 @@ const USAGE: &str = "usage: locus | locus new [name] [--worktree <slug>] [--cwd 
 
 pub const AGENT_SKILL_MARKDOWN: &str = r#"---
 name: locus-tools
-description: Coordinate multi-pane agent work inside locus using the in-memory workspace whiteboard, pane mailbox, split controls, and git diff tools.
+description: Coordinate multi-pane agent work inside locus using the workspace whiteboard, pane mailbox, split controls, and git diff tools.
 ---
 
 # locus Agent Tools
 
-Every pane spawned by `locus` receives `LOCUS_HOME`, `LOCUS_WORKSPACE`, and `LOCUS_PANE`. Use the `locus` CLI directly from your shell to coordinate with sibling panes in the same workspace (all state is purely in-memory).
+Every pane spawned by `locus` receives `LOCUS_HOME`, `LOCUS_WORKSPACE`, and `LOCUS_PANE`. Use the `locus` CLI directly from your shell to coordinate with sibling panes in the same workspace (the whiteboard and mailbox are in-memory and are lost when locus exits; the proxy keeps login usage and session accounting in locus.db under the Locus home).
 
 ## Workspace Whiteboard (shared scratchpad & context)
 - Read shared workspace context: `locus board ls --json`
