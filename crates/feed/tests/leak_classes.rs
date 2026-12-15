@@ -211,3 +211,85 @@ fn unknown_args_are_rendered_as_decoded_text_not_json() {
     assert!(!e.summary.contains(&S[6..]), "{}", e.summary);
     assert!(e.summary.contains("n=1"), "{}", e.summary);
 }
+
+fn pem() -> String {
+    let b = ["-----BEGIN RSA PRIV", "ATE KEY-----"].concat();
+    let e = ["-----END RSA PRIV", "ATE KEY-----"].concat();
+    format!("{b}\nMIIEowIBAAKCAQEA9x8y7\nQWERTYbody123\n{e}")
+}
+
+fn assert_clean(v: &str) {
+    for leak in ["MIIEow", "QWERTYbody", "BEGIN RSA"] {
+        assert!(!v.contains(leak), "{leak} in {v}");
+    }
+}
+
+#[test]
+fn write_content_is_size_only_with_or_without_file_path() {
+    for input in [
+        json!({"content": pem()}),
+        json!({"file_path": "/k.pem", "content": pem()}),
+        json!({"file_path": "/k.pem", "new_string": pem(), "old_string": pem()}),
+    ] {
+        let p = json!({"tool_name": "Write", "tool_input": input});
+        let e = parse_hook(&p.to_string()).unwrap();
+        assert_clean(&to_value(&e));
+    }
+    let p = json!({"tool_name": "Write", "tool_input": {"content": "hello world"}});
+    assert_eq!(
+        parse_hook(&p.to_string()).unwrap().summary,
+        "content=<11 bytes>"
+    );
+}
+
+#[test]
+fn free_text_keys_in_nested_edits_arrays_never_show_text() {
+    let p = json!({"tool_name": "MultiEdit", "tool_input": {"file_path": "/a",
+        "edits": [{"old_string": "plain old", "new_string": pem()},
+                  {"oldString": "x", "newString": "visible?"}]}});
+    let e = parse_hook(&p.to_string()).unwrap();
+    assert_clean(&e.summary);
+    assert!(
+        !e.summary.contains("plain old") && !e.summary.contains("visible"),
+        "{}",
+        e.summary
+    );
+}
+
+#[test]
+fn long_values_show_length_only_and_short_args_are_unchanged() {
+    let big = "A1".repeat(5000);
+    let p = json!({"tool_name": "X", "tool_input": {"blob": big, "n": 1}});
+    let e = parse_hook(&p.to_string()).unwrap();
+    assert!(
+        e.summary.contains("blob=<10000 bytes>") && e.summary.contains("n=1"),
+        "{}",
+        e.summary
+    );
+    assert!(!e.summary.contains("A1A1"));
+    let p = json!({"tool_name": "Custom", "tool_input": {"foo": 1, "bar": "x"}});
+    assert_eq!(parse_hook(&p.to_string()).unwrap().summary, "foo=1 bar=x");
+}
+
+#[test]
+fn pem_blocks_are_masked_in_any_text() {
+    let flat = pem().replace('\n', " ");
+    let unterminated = pem().split("-----END").next().unwrap().to_string();
+    for text in [
+        pem(),
+        flat,
+        unterminated,
+        format!("cat > k.pem <<EOF\n{}\nEOF\necho done", pem()),
+        format!("a {} b {} c", pem(), pem()),
+    ] {
+        assert_clean(&redact(&text));
+    }
+    let out = redact(&format!("before {} after", pem()));
+    assert!(
+        out.starts_with("before ") && out.ends_with(" after"),
+        "{out}"
+    );
+    let cmd = format!("cat > k.pem <<EOF\n{}\nEOF", pem());
+    let p = json!({"tool_name": "Bash", "tool_input": {"command": cmd}});
+    assert_clean(&to_value(&parse_hook(&p.to_string()).unwrap()));
+}
