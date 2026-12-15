@@ -87,7 +87,10 @@ const SHORTCUT_KEYS: &[(&str, AppShortcut)] = &[
     ("w", AppShortcut::ClosePane),
     ("g", AppShortcut::ToggleDiff),
     ("b", AppShortcut::ToggleBoard),
+    ("o", AppShortcut::ToggleOverview),
     ("t", AppShortcut::ToggleFrost),
+    ("h", AppShortcut::ResizeShrink),
+    ("l", AppShortcut::ResizeGrow),
     ("i", AppShortcut::NextUnread),
     ("v", AppShortcut::PasteClipboard),
 ];

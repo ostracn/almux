@@ -98,6 +98,18 @@ fn terminal_input_maps_printable_special_ctrl_and_app_shortcuts() {
         InputAction::Shortcut(AppShortcut::ToggleBoard)
     );
     assert_eq!(
+        map_keystroke("o", None, true, true, false),
+        InputAction::Shortcut(AppShortcut::ToggleOverview)
+    );
+    assert_eq!(
+        map_keystroke("h", None, true, true, false),
+        InputAction::Shortcut(AppShortcut::ResizeShrink)
+    );
+    assert_eq!(
+        map_keystroke("l", None, true, true, false),
+        InputAction::Shortcut(AppShortcut::ResizeGrow)
+    );
+    assert_eq!(
         map_keystroke("i", None, true, true, false),
         InputAction::Shortcut(AppShortcut::NextUnread)
     );

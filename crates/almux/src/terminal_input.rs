@@ -6,7 +6,10 @@ pub enum AppShortcut {
     ClosePane,
     ToggleDiff,
     ToggleBoard,
+    ToggleOverview,
     ToggleFrost,
+    ResizeShrink,
+    ResizeGrow,
     NextUnread,
     PasteClipboard,
 }
@@ -37,7 +40,10 @@ pub fn map_keystroke(
             "w" => return InputAction::Shortcut(AppShortcut::ClosePane),
             "g" => return InputAction::Shortcut(AppShortcut::ToggleDiff),
             "b" => return InputAction::Shortcut(AppShortcut::ToggleBoard),
+            "o" => return InputAction::Shortcut(AppShortcut::ToggleOverview),
             "t" => return InputAction::Shortcut(AppShortcut::ToggleFrost),
+            "h" => return InputAction::Shortcut(AppShortcut::ResizeShrink),
+            "l" => return InputAction::Shortcut(AppShortcut::ResizeGrow),
             "i" => return InputAction::Shortcut(AppShortcut::NextUnread),
             "v" => return InputAction::Shortcut(AppShortcut::PasteClipboard),
             _ => {}
