@@ -36,18 +36,33 @@ fn is_quote(c: char) -> bool {
 
 fn sensitive_name(name: &[char]) -> bool {
     let lower: String = name.iter().collect::<String>().to_lowercase();
-    ["key", "token", "secret", "password", "passwd", "auth"]
-        .iter()
-        .any(|k| lower.contains(k))
+    if matches!(lower.trim_start_matches('-'), "pass" | "passphrase" | "pwd") {
+        return true;
+    }
+    [
+        "key",
+        "token",
+        "secret",
+        "password",
+        "passwd",
+        "auth",
+        "session",
+        "cookie",
+        "credential",
+        "private",
+    ]
+    .iter()
+    .any(|k| lower.contains(k))
 }
 
 fn sensitive_flag(name: &[char]) -> bool {
     let lower: String = name.iter().collect::<String>().to_lowercase();
-    lower == "auth"
-        || lower == "authorization"
-        || ["key", "token", "secret", "password", "passwd"]
-            .iter()
-            .any(|k| lower.contains(k))
+    matches!(
+        lower.as_str(),
+        "auth" | "authorization" | "pass" | "passphrase" | "pwd"
+    ) || ["key", "token", "secret", "password", "passwd"]
+        .iter()
+        .any(|k| lower.contains(k))
 }
 
 fn skip_spaces(c: &[char], mut i: usize) -> usize {
@@ -112,6 +127,19 @@ fn assignment_ranges(c: &[char], out: &mut Vec<(usize, usize)>) {
             continue;
         }
         let mut v = skip_spaces(c, i + 1);
+        let lname: String = c[start..end].iter().collect::<String>().to_lowercase();
+        if (lname == "cookie" || lname == "set-cookie")
+            && !is_quote(c.get(v).copied().unwrap_or(' '))
+        {
+            let e = c[v..]
+                .iter()
+                .position(|&x| is_quote(x) || x == '\n' || x == '\\')
+                .map_or(c.len(), |p| v + p);
+            if e > v {
+                out.push((v, e));
+            }
+            continue;
+        }
         while c.get(v) == Some(&'\\') {
             v += 1;
         }
@@ -155,6 +183,88 @@ fn flag_ranges(c: &[char], out: &mut Vec<(usize, usize)>) {
         } else {
             i += 1;
         }
+    }
+}
+
+/// `scheme://user:pass@host`: the whole userinfo pair goes.
+fn userinfo_ranges(c: &[char], out: &mut Vec<(usize, usize)>) {
+    let mut i = 0;
+    while i + 2 < c.len() {
+        if c[i] == ':' && c[i + 1] == '/' && c[i + 2] == '/' {
+            let s = i + 3;
+            let end = c[s..]
+                .iter()
+                .position(|&x| {
+                    x.is_whitespace() || is_quote(x) || matches!(x, '/' | '?' | '#' | '\\')
+                })
+                .map_or(c.len(), |p| s + p);
+            if let Some(at) = c[s..end].iter().rposition(|&x| x == '@') {
+                if c[s..s + at].contains(&':') && at > 0 {
+                    out.push((s, s + at));
+                }
+            }
+            i = end.max(i + 1);
+        } else {
+            i += 1;
+        }
+    }
+}
+
+fn words(c: &[char]) -> Vec<(usize, usize)> {
+    let mut w = Vec::new();
+    let mut i = 0;
+    while i < c.len() {
+        if c[i].is_whitespace() {
+            i += 1;
+            continue;
+        }
+        let s = i;
+        while i < c.len() && !c[i].is_whitespace() {
+            i += 1;
+        }
+        w.push((s, i));
+    }
+    w
+}
+
+/// Short flags that carry credentials only for specific programs, plus `-u user:pass`.
+fn short_flag_ranges(c: &[char], out: &mut Vec<(usize, usize)>) {
+    let mut seen: Vec<String> = Vec::new();
+    for (s, e) in words(c) {
+        let raw: String = c[s..e].iter().collect();
+        if matches!(raw.as_str(), "&&" | "||" | "|" | ";") {
+            seen.clear();
+            continue;
+        }
+        let word = raw.trim_start_matches(|x| is_quote(x) || x == '(' || x == '\\');
+        let has = |names: &[&str]| seen.iter().any(|w| names.contains(&w.as_str()));
+        let next = |from: usize| skip_spaces(c, from);
+        if word == "-u" || word == "--user" {
+            let (vs, ve) = value_range(c, next(e));
+            if c[vs..ve].contains(&':') {
+                out.push((vs, ve));
+            }
+        } else if word == "-p" && has(&["login"]) && has(&["docker", "podman"]) {
+            let (vs, ve) = value_range(c, next(e));
+            if ve > vs {
+                out.push((vs, ve));
+            }
+        } else if word.len() > 2
+            && word.starts_with("-p")
+            && !word.starts_with("--")
+            && has(&["mysql", "mysqldump", "mariadb", "mariadb-dump"])
+        {
+            let off = raw.len() - word.len() + 2;
+            let start = s + raw[..off].chars().count();
+            let (vs, ve) = value_range(c, start);
+            if ve > vs {
+                out.push((vs, ve));
+            }
+        }
+        seen.push(
+            word.trim_end_matches(|x| is_quote(x) || x == ';')
+                .to_string(),
+        );
     }
 }
 
@@ -203,6 +313,15 @@ fn shaped_secret(w: &str) -> bool {
             .any(|p| w.starts_with(p))
             && n >= 12)
         || (w.starts_with("AIza") && n >= 20)
+        || (["AKIA", "ASIA"].iter().any(|p| w.starts_with(p))
+            && n >= 20
+            && w.chars()
+                .take(20)
+                .all(|x| x.is_ascii_uppercase() || x.is_ascii_digit()))
+        || (w.starts_with("xox")
+            && w.chars().nth(3).is_some_and(|x| "baprs".contains(x))
+            && w.chars().nth(4) == Some('-')
+            && n >= 10)
         || (w.starts_with("eyJ") && n >= 20 && {
             let parts: Vec<&str> = w.split('.').collect();
             parts.len() >= 3 && parts.iter().take(3).all(|p| !p.is_empty())
@@ -219,6 +338,8 @@ pub fn redact(input: &str) -> String {
     let mut ranges = Vec::new();
     assignment_ranges(&c, &mut ranges);
     flag_ranges(&c, &mut ranges);
+    userinfo_ranges(&c, &mut ranges);
+    short_flag_ranges(&c, &mut ranges);
     token_ranges(&c, &mut ranges);
     ranges.sort_unstable();
     let mut out = String::with_capacity(input.len());
