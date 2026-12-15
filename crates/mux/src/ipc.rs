@@ -8,6 +8,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinHandle;
 
 use crate::git::allocate_worktree;
+use crate::mailbox::{MailMessage, MailRecipient, MessageId};
 use crate::workspace::{PaneId, SplitAxis, Workspace, WorkspaceId, WorkspaceManager};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -38,6 +39,23 @@ pub enum IpcCommand {
         title: Option<String>,
         body: String,
     },
+    SendMail {
+        workspace_id: WorkspaceId,
+        from_pane: PaneId,
+        to: MailRecipient,
+        subject: Option<String>,
+        body: String,
+    },
+    ReadInbox {
+        workspace_id: WorkspaceId,
+        pane_id: PaneId,
+        unread_only: bool,
+    },
+    AckMail {
+        workspace_id: WorkspaceId,
+        pane_id: PaneId,
+        message_id: MessageId,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -53,6 +71,12 @@ pub enum IpcResponse {
     },
     Workspaces {
         workspaces: Vec<Workspace>,
+    },
+    MailSent {
+        message: MailMessage,
+    },
+    MailInbox {
+        messages: Vec<MailMessage>,
     },
     Ok,
     Error {
@@ -253,6 +277,32 @@ fn dispatch(manager: &Arc<Mutex<WorkspaceManager>>, cmd: IpcCommand) -> IpcRespo
             title,
             body,
         } => match mgr.notify_pane(workspace_id, pane_id, title, body) {
+            Ok(()) => IpcResponse::Ok,
+            Err(message) => IpcResponse::Error { message },
+        },
+        IpcCommand::SendMail {
+            workspace_id,
+            from_pane,
+            to,
+            subject,
+            body,
+        } => match mgr.send_mail(workspace_id, from_pane, to, subject, body) {
+            Ok(message) => IpcResponse::MailSent { message },
+            Err(message) => IpcResponse::Error { message },
+        },
+        IpcCommand::ReadInbox {
+            workspace_id,
+            pane_id,
+            unread_only,
+        } => match mgr.inbox(workspace_id, pane_id, unread_only) {
+            Ok(messages) => IpcResponse::MailInbox { messages },
+            Err(message) => IpcResponse::Error { message },
+        },
+        IpcCommand::AckMail {
+            workspace_id,
+            pane_id,
+            message_id,
+        } => match mgr.ack_mail(workspace_id, pane_id, message_id) {
             Ok(()) => IpcResponse::Ok,
             Err(message) => IpcResponse::Error { message },
         },

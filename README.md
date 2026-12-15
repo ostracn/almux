@@ -36,6 +36,9 @@ almux ls [--json]                                                  # List worksp
 almux focus <ws> <pane>                                            # Focus a workspace and pane
 almux close <ws> <pane>                                            # Close a pane
 almux notify [--workspace <ws>] [--pane <pane>] [--title <t>] <body>
+almux mail send [--workspace <ws>] [--from <pane>] --to <pane> [--subject <t>] <body>
+almux mail inbox [--workspace <ws>] [--pane <pane>] [--unread] [--json]
+almux mail ack [--workspace <ws>] [--pane <pane>] ID
 almux diff [path]                                                  # Inspect git diff without requiring GUI
 almux serve [--port N]                                             # Run standalone Claude login-pool proxy
 almux status [--json]                                              # Inspect proxy login pool status

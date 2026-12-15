@@ -419,8 +419,9 @@ impl AlmuxView {
         match node {
             SplitNode::Leaf(pane_id) => {
                 let pid = *pane_id;
-                let (title, agent_label, has_notif) = {
+                let (title, agent_label, has_notif, unread_mail) = {
                     let mgr = self.manager.lock().unwrap_or_else(|e| e.into_inner());
+                    let mail_count = mgr.unread_mail_count(ws_id, pid);
                     mgr.workspace(ws_id)
                         .and_then(|w| w.panes.get(&pid))
                         .map(|p| {
@@ -429,9 +430,21 @@ impl AlmuxView {
                                 Some(almux_mux::workspace::AgentKind::Agy) => "agy",
                                 None => "shell",
                             };
-                            (p.title.clone(), agent.to_string(), p.notification.is_some())
+                            (
+                                p.title.clone(),
+                                agent.to_string(),
+                                p.notification.is_some(),
+                                mail_count,
+                            )
                         })
-                        .unwrap_or_else(|| (format!("pane-{pid}"), "shell".to_string(), false))
+                        .unwrap_or_else(|| {
+                            (
+                                format!("pane-{pid}"),
+                                "shell".to_string(),
+                                false,
+                                mail_count,
+                            )
+                        })
                 };
 
                 let (lines, cursor_row, cursor_col) = {
@@ -505,7 +518,18 @@ impl AlmuxView {
                                             .bg(t.bg_card_active())
                                             .text_color(t.text_muted())
                                             .child(agent_label),
-                                    ),
+                                    )
+                                    .when(unread_mail > 0, |el| {
+                                        el.child(
+                                            div()
+                                                .px(px(6.))
+                                                .py(px(1.))
+                                                .rounded(px(4.))
+                                                .bg(t.notify())
+                                                .text_color(t.bg_base())
+                                                .child(format!("mail:{unread_mail}")),
+                                        )
+                                    }),
                             )
                             .child(
                                 div()

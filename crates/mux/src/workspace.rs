@@ -1,9 +1,12 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
 use crate::git::GitSummary;
+use crate::mailbox::{
+    cap_utf8, MailMessage, MailRecipient, MessageId, MAX_BODY_BYTES, MAX_MESSAGES_PER_WORKSPACE,
+};
 
 pub type WorkspaceId = u64;
 pub type PaneId = u64;
@@ -138,12 +141,15 @@ pub struct Workspace {
     pub layout: SplitNode,
     pub panes: BTreeMap<PaneId, PaneState>,
     pub git: Option<GitSummary>,
+    #[serde(default)]
+    pub mailbox: VecDeque<MailMessage>,
 }
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct WorkspaceManager {
     next_workspace_id: WorkspaceId,
     next_pane_id: PaneId,
+    next_message_id: MessageId,
     active_workspace: Option<WorkspaceId>,
     order: Vec<WorkspaceId>,
     workspaces: BTreeMap<WorkspaceId, Workspace>,
@@ -206,6 +212,7 @@ impl WorkspaceManager {
             layout: SplitNode::Leaf(pane_id),
             panes,
             git: None,
+            mailbox: VecDeque::new(),
         };
         self.order.push(ws_id);
         self.workspaces.insert(ws_id, ws);
@@ -283,6 +290,11 @@ impl WorkspaceManager {
             return Err(format!("pane {pane_id} missing from layout"));
         }
         ws.panes.remove(&pane_id);
+        // Reclaim in-memory direct mail for the closed pane and drop its read receipts.
+        ws.mailbox.retain(|m| m.to != MailRecipient::Pane(pane_id));
+        for msg in &mut ws.mailbox {
+            msg.read_by.remove(&pane_id);
+        }
         if ws.active_pane == pane_id {
             ws.active_pane = ws.layout.first_leaf();
         }
@@ -343,5 +355,143 @@ impl WorkspaceManager {
             }
         }
         None
+    }
+
+    pub fn send_mail(
+        &mut self,
+        ws_id: WorkspaceId,
+        from_pane: PaneId,
+        to: MailRecipient,
+        subject: Option<String>,
+        body: String,
+    ) -> Result<MailMessage, String> {
+        if body.trim().is_empty() {
+            return Err("mail body must not be empty".to_string());
+        }
+        let Some(ws) = self.workspaces.get_mut(&ws_id) else {
+            return Err(format!("workspace {ws_id} not found"));
+        };
+        if !ws.panes.contains_key(&from_pane) {
+            return Err(format!(
+                "sender pane {from_pane} not found in workspace {ws_id}"
+            ));
+        }
+        if let MailRecipient::Pane(target) = to {
+            if !ws.panes.contains_key(&target) {
+                return Err(format!(
+                    "recipient pane {target} not found in workspace {ws_id}"
+                ));
+            }
+        }
+
+        self.next_message_id += 1;
+        let msg = MailMessage {
+            id: self.next_message_id,
+            workspace_id: ws_id,
+            from_pane,
+            to,
+            subject: subject.map(|s| cap_utf8(s, 256)),
+            body: cap_utf8(body, MAX_BODY_BYTES),
+            read_by: BTreeSet::new(),
+        };
+
+        ws.mailbox.push_back(msg.clone());
+        while ws.mailbox.len() > MAX_MESSAGES_PER_WORKSPACE {
+            ws.mailbox.pop_front();
+        }
+
+        // Surface unread ring on recipient pane(s) inside the same workspace.
+        let notif_title = msg
+            .subject
+            .clone()
+            .unwrap_or_else(|| format!("mail from pane {from_pane}"));
+        let notif_body = cap_utf8(msg.body.clone(), 160);
+        match to {
+            MailRecipient::Pane(target) => {
+                if let Some(pane) = ws.panes.get_mut(&target) {
+                    pane.notification = Some(Notification {
+                        title: Some(notif_title),
+                        body: notif_body,
+                    });
+                }
+            }
+            MailRecipient::All => {
+                for (&pid, pane) in &mut ws.panes {
+                    if pid != from_pane {
+                        pane.notification = Some(Notification {
+                            title: Some(notif_title.clone()),
+                            body: notif_body.clone(),
+                        });
+                    }
+                }
+            }
+        }
+
+        Ok(msg)
+    }
+
+    pub fn inbox(
+        &self,
+        ws_id: WorkspaceId,
+        pane_id: PaneId,
+        unread_only: bool,
+    ) -> Result<Vec<MailMessage>, String> {
+        let Some(ws) = self.workspaces.get(&ws_id) else {
+            return Err(format!("workspace {ws_id} not found"));
+        };
+        if !ws.panes.contains_key(&pane_id) {
+            return Err(format!("pane {pane_id} not found in workspace {ws_id}"));
+        }
+        let messages = ws
+            .mailbox
+            .iter()
+            .filter(|m| {
+                if unread_only {
+                    m.is_unread_for(pane_id)
+                } else {
+                    m.is_addressed_to(pane_id)
+                }
+            })
+            .cloned()
+            .collect();
+        Ok(messages)
+    }
+
+    pub fn ack_mail(
+        &mut self,
+        ws_id: WorkspaceId,
+        pane_id: PaneId,
+        message_id: MessageId,
+    ) -> Result<(), String> {
+        let Some(ws) = self.workspaces.get_mut(&ws_id) else {
+            return Err(format!("workspace {ws_id} not found"));
+        };
+        if !ws.panes.contains_key(&pane_id) {
+            return Err(format!("pane {pane_id} not found in workspace {ws_id}"));
+        }
+        let Some(msg) = ws.mailbox.iter_mut().find(|m| m.id == message_id) else {
+            return Err(format!(
+                "message {message_id} not found in workspace {ws_id}"
+            ));
+        };
+        if !msg.is_addressed_to(pane_id) {
+            return Err(format!(
+                "message {message_id} is not addressed to pane {pane_id}"
+            ));
+        }
+        msg.read_by.insert(pane_id);
+        Ok(())
+    }
+
+    pub fn unread_mail_count(&self, ws_id: WorkspaceId, pane_id: PaneId) -> usize {
+        self.workspaces
+            .get(&ws_id)
+            .map(|ws| {
+                ws.mailbox
+                    .iter()
+                    .filter(|m| m.is_unread_for(pane_id))
+                    .count()
+            })
+            .unwrap_or(0)
     }
 }

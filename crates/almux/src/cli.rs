@@ -2,11 +2,12 @@ use std::path::{Path, PathBuf};
 
 use almux_mux::git::inspect_git;
 use almux_mux::ipc::{IpcClient, IpcCommand, IpcResponse};
+use almux_mux::mailbox::{MailRecipient, MessageId};
 use almux_mux::workspace::{PaneId, SplitAxis, WorkspaceId};
 
 pub const DEFAULT_PORT: u16 = 7878;
 
-const USAGE: &str = "usage: almux | almux new [name] [--worktree <slug>] [--cwd <dir>] | almux split [--right|--down] | almux ls [--json] | almux focus <ws> <pane> | almux close <ws> <pane> | almux notify [--workspace <ws>] [--pane <pane>] [--title <t>] <body> | almux diff [path] | almux serve [--port N] | almux status [--json]";
+const USAGE: &str = "usage: almux | almux new [name] [--worktree <slug>] [--cwd <dir>] | almux split [--right|--down] | almux ls [--json] | almux focus <ws> <pane> | almux close <ws> <pane> | almux notify [--workspace <ws>] [--pane <pane>] [--title <t>] <body> | almux mail send [--workspace <ws>] [--from <pane>] --to <pane|all> [--subject <t>] <body> | almux mail inbox [--workspace <ws>] [--pane <pane>] [--unread] [--json] | almux mail ack [--workspace <ws>] [--pane <pane>] <id> | almux diff [path] | almux serve [--port N] | almux status [--json]";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
@@ -35,6 +36,24 @@ pub enum Command {
         pane_id: Option<PaneId>,
         title: Option<String>,
         body: String,
+    },
+    MailSend {
+        workspace_id: Option<WorkspaceId>,
+        from_pane: Option<PaneId>,
+        to: MailRecipient,
+        subject: Option<String>,
+        body: String,
+    },
+    MailInbox {
+        workspace_id: Option<WorkspaceId>,
+        pane_id: Option<PaneId>,
+        unread_only: bool,
+        json: bool,
+    },
+    MailAck {
+        workspace_id: Option<WorkspaceId>,
+        pane_id: Option<PaneId>,
+        message_id: MessageId,
     },
     Diff {
         path: Option<PathBuf>,
@@ -69,6 +88,9 @@ pub fn parse_args(args: &[String]) -> Result<Command, String> {
             pane_id: pane.parse().map_err(|_| USAGE.to_string())?,
         }),
         ["notify", rest @ ..] => parse_notify(rest),
+        ["mail", "send", rest @ ..] => parse_mail_send(rest),
+        ["mail", "inbox", rest @ ..] => parse_mail_inbox(rest),
+        ["mail", "ack", rest @ ..] => parse_mail_ack(rest),
         ["diff"] => Ok(Command::Diff { path: None }),
         ["diff", p] => Ok(Command::Diff {
             path: Some(PathBuf::from(p)),
@@ -156,6 +178,171 @@ fn parse_notify(rest: &[&str]) -> Result<Command, String> {
         title,
         body,
     })
+}
+
+fn parse_mail_send(rest: &[&str]) -> Result<Command, String> {
+    let mut workspace_id = None;
+    let mut from_pane = None;
+    let mut to = None;
+    let mut subject = None;
+    let mut body_parts = Vec::new();
+    let mut i = 0;
+    while i < rest.len() {
+        match rest[i] {
+            "--workspace" => {
+                i += 1;
+                workspace_id = Some(
+                    rest.get(i)
+                        .ok_or_else(|| USAGE.to_string())?
+                        .parse()
+                        .map_err(|_| USAGE.to_string())?,
+                );
+            }
+            "--from" => {
+                i += 1;
+                from_pane = Some(
+                    rest.get(i)
+                        .ok_or_else(|| USAGE.to_string())?
+                        .parse()
+                        .map_err(|_| USAGE.to_string())?,
+                );
+            }
+            "--to" => {
+                i += 1;
+                let raw = *rest.get(i).ok_or_else(|| USAGE.to_string())?;
+                to = Some(if raw.eq_ignore_ascii_case("all") {
+                    MailRecipient::All
+                } else {
+                    MailRecipient::Pane(raw.parse().map_err(|_| USAGE.to_string())?)
+                });
+            }
+            "--subject" => {
+                i += 1;
+                subject = Some(rest.get(i).ok_or_else(|| USAGE.to_string())?.to_string());
+            }
+            other if other.starts_with('-') => return Err(USAGE.to_string()),
+            word => body_parts.push(word),
+        }
+        i += 1;
+    }
+    let Some(to) = to else {
+        return Err(USAGE.to_string());
+    };
+    let body = body_parts.join(" ");
+    if body.trim().is_empty() {
+        return Err(USAGE.to_string());
+    }
+    Ok(Command::MailSend {
+        workspace_id,
+        from_pane,
+        to,
+        subject,
+        body,
+    })
+}
+
+fn parse_mail_inbox(rest: &[&str]) -> Result<Command, String> {
+    let mut workspace_id = None;
+    let mut pane_id = None;
+    let mut unread_only = false;
+    let mut json = false;
+    let mut i = 0;
+    while i < rest.len() {
+        match rest[i] {
+            "--workspace" => {
+                i += 1;
+                workspace_id = Some(
+                    rest.get(i)
+                        .ok_or_else(|| USAGE.to_string())?
+                        .parse()
+                        .map_err(|_| USAGE.to_string())?,
+                );
+            }
+            "--pane" => {
+                i += 1;
+                pane_id = Some(
+                    rest.get(i)
+                        .ok_or_else(|| USAGE.to_string())?
+                        .parse()
+                        .map_err(|_| USAGE.to_string())?,
+                );
+            }
+            "--unread" => unread_only = true,
+            "--json" => json = true,
+            _ => return Err(USAGE.to_string()),
+        }
+        i += 1;
+    }
+    Ok(Command::MailInbox {
+        workspace_id,
+        pane_id,
+        unread_only,
+        json,
+    })
+}
+
+fn parse_mail_ack(rest: &[&str]) -> Result<Command, String> {
+    let mut workspace_id = None;
+    let mut pane_id = None;
+    let mut message_id = None;
+    let mut i = 0;
+    while i < rest.len() {
+        match rest[i] {
+            "--workspace" => {
+                i += 1;
+                workspace_id = Some(
+                    rest.get(i)
+                        .ok_or_else(|| USAGE.to_string())?
+                        .parse()
+                        .map_err(|_| USAGE.to_string())?,
+                );
+            }
+            "--pane" => {
+                i += 1;
+                pane_id = Some(
+                    rest.get(i)
+                        .ok_or_else(|| USAGE.to_string())?
+                        .parse()
+                        .map_err(|_| USAGE.to_string())?,
+                );
+            }
+            other if other.starts_with('-') => return Err(USAGE.to_string()),
+            word if message_id.is_none() => {
+                message_id = Some(word.parse().map_err(|_| USAGE.to_string())?);
+            }
+            _ => return Err(USAGE.to_string()),
+        }
+        i += 1;
+    }
+    let Some(message_id) = message_id else {
+        return Err(USAGE.to_string());
+    };
+    Ok(Command::MailAck {
+        workspace_id,
+        pane_id,
+        message_id,
+    })
+}
+
+fn resolve_ws_pane(
+    workspace_id: Option<WorkspaceId>,
+    pane_id: Option<PaneId>,
+) -> Result<(WorkspaceId, PaneId), String> {
+    let ws_id = workspace_id
+        .or_else(|| {
+            std::env::var("ALMUX_WORKSPACE")
+                .ok()
+                .and_then(|s| s.parse().ok())
+        })
+        .ok_or_else(|| "specify --workspace or set ALMUX_WORKSPACE".to_string())?;
+    let p_id = pane_id
+        .or_else(|| {
+            std::env::var("ALMUX_PANE")
+                .ok()
+                .and_then(|s| s.parse().ok())
+        })
+        .ok_or_else(|| "specify --pane/--from or set ALMUX_PANE".to_string())?;
+    Ok((ws_id, p_id))
 }
 
 pub async fn run_ipc_command(home: &Path, cmd: &Command) -> Result<String, String> {
@@ -274,20 +461,7 @@ pub async fn run_ipc_command(home: &Path, cmd: &Command) -> Result<String, Strin
             title,
             body,
         } => {
-            let ws_id = workspace_id
-                .or_else(|| {
-                    std::env::var("ALMUX_WORKSPACE")
-                        .ok()
-                        .and_then(|s| s.parse().ok())
-                })
-                .ok_or_else(|| "specify --workspace or set ALMUX_WORKSPACE".to_string())?;
-            let p_id = pane_id
-                .or_else(|| {
-                    std::env::var("ALMUX_PANE")
-                        .ok()
-                        .and_then(|s| s.parse().ok())
-                })
-                .ok_or_else(|| "specify --pane or set ALMUX_PANE".to_string())?;
+            let (ws_id, p_id) = resolve_ws_pane(*workspace_id, *pane_id)?;
             client
                 .send(&IpcCommand::Notify {
                     workspace_id: ws_id,
@@ -297,6 +471,78 @@ pub async fn run_ipc_command(home: &Path, cmd: &Command) -> Result<String, Strin
                 })
                 .await?;
             Ok(format!("notified workspace {ws_id} pane {p_id}"))
+        }
+        Command::MailSend {
+            workspace_id,
+            from_pane,
+            to,
+            subject,
+            body,
+        } => {
+            let (ws_id, from_id) = resolve_ws_pane(*workspace_id, *from_pane)?;
+            match client
+                .send(&IpcCommand::SendMail {
+                    workspace_id: ws_id,
+                    from_pane: from_id,
+                    to: *to,
+                    subject: subject.clone(),
+                    body: body.clone(),
+                })
+                .await?
+            {
+                IpcResponse::MailSent { message } => {
+                    Ok(format!("sent mail #{} in workspace {ws_id}", message.id))
+                }
+                other => Err(format!("unexpected response: {other:?}")),
+            }
+        }
+        Command::MailInbox {
+            workspace_id,
+            pane_id,
+            unread_only,
+            json,
+        } => {
+            let (ws_id, p_id) = resolve_ws_pane(*workspace_id, *pane_id)?;
+            match client
+                .send(&IpcCommand::ReadInbox {
+                    workspace_id: ws_id,
+                    pane_id: p_id,
+                    unread_only: *unread_only,
+                })
+                .await?
+            {
+                IpcResponse::MailInbox { messages } => {
+                    if *json {
+                        serde_json::to_string_pretty(&messages).map_err(|e| e.to_string())
+                    } else {
+                        let mut out = String::new();
+                        for msg in messages {
+                            let subj = msg.subject.as_deref().unwrap_or("-");
+                            out.push_str(&format!(
+                                "#{} from:{} [{}] {}\n",
+                                msg.id, msg.from_pane, subj, msg.body
+                            ));
+                        }
+                        Ok(out)
+                    }
+                }
+                other => Err(format!("unexpected response: {other:?}")),
+            }
+        }
+        Command::MailAck {
+            workspace_id,
+            pane_id,
+            message_id,
+        } => {
+            let (ws_id, p_id) = resolve_ws_pane(*workspace_id, *pane_id)?;
+            client
+                .send(&IpcCommand::AckMail {
+                    workspace_id: ws_id,
+                    pane_id: p_id,
+                    message_id: *message_id,
+                })
+                .await?;
+            Ok(format!("acked mail #{message_id} for pane {p_id}"))
         }
         _ => Err("not an IPC command".to_string()),
     }
