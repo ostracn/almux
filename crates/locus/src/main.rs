@@ -9,7 +9,7 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = parse_args(&args).and_then(|cmd| match cmd {
         Command::Gui => locus::gui::launch_gui(home(), detect_proxy_port()),
-        Command::Hook => {
+        Command::Hook { json } => {
             let env = |k| std::env::var(k).ok();
             let note = locus::hook::run(
                 &home(),
@@ -19,6 +19,10 @@ fn main() {
             );
             if let Some(line) = note {
                 eprintln!("{line}");
+            }
+            if json {
+                // Some agents require a JSON object on stdout.
+                println!("{{}}");
             }
             // The agent must never be blocked: leave now, even if the reader thread is stuck.
             std::process::exit(0)

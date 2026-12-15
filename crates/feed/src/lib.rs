@@ -379,6 +379,23 @@ fn first<'a>(v: &'a Value, keys: &[&str]) -> Option<&'a Value> {
     keys.iter().find_map(|k| v.get(*k)).filter(|x| !x.is_null())
 }
 
+/// Args as compact JSON, minus keys that only carry UI noise.
+fn compact_args(input: &Value) -> String {
+    match input.as_object() {
+        Some(o) => {
+            let kept: serde_json::Map<String, Value> = o
+                .iter()
+                .filter(|(k, _)| !NOISE_ARGS.contains(&k.as_str()))
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect();
+            Value::Object(kept).to_string()
+        }
+        None => input.to_string(),
+    }
+}
+
+const NOISE_ARGS: [&str; 2] = ["toolSummary", "WaitMsBeforeAsync"];
+
 fn summarize(input: &Value) -> String {
     let known = [
         "command",
@@ -389,6 +406,15 @@ fn summarize(input: &Value) -> String {
         "url",
         "query",
         "description",
+        "CommandLine",
+        "TargetFile",
+        "AbsolutePath",
+        "SearchPath",
+        "Query",
+        "Url",
+        "File",
+        "DirectoryPath",
+        "Pattern",
     ];
     let raw = known
         .iter()
@@ -398,7 +424,7 @@ fn summarize(input: &Value) -> String {
                 .and_then(Value::as_str)
                 .filter(|s| !s.trim().is_empty())
         })
-        .map_or_else(|| input.to_string(), str::to_string);
+        .map_or_else(|| compact_args(input), str::to_string);
     let line = one_line(cut(&raw, MAX_RAW_BYTES));
     cut(&redact(&line), MAX_SUMMARY_BYTES).to_string()
 }
@@ -447,13 +473,16 @@ pub fn parse_hook(json: &str) -> Option<FeedEvent> {
     if !v.is_object() {
         return None;
     }
-    let tool = first(&v, &["tool_name", "toolName", "name"])?.as_str()?;
+    // Some agents nest the call as `toolCall: {name, id, args}`; top-level keys are the fallback.
+    let tc = v.get("toolCall").filter(|t| t.is_object());
+    let pick = |keys: &[&str]| tc.and_then(|t| first(t, keys)).or_else(|| first(&v, keys));
+    let tool = pick(&["tool_name", "toolName", "name"])?.as_str()?;
     let tool = one_line(cut(tool, MAX_RAW_BYTES));
     if tool.is_empty() {
         return None;
     }
     let tool = cut(&redact(&tool), MAX_TOOL_BYTES).to_string();
-    let summary = first(&v, &["tool_input", "toolInput", "input", "arguments"])
+    let summary = pick(&["tool_input", "toolInput", "input", "arguments", "args"])
         .map(summarize)
         .unwrap_or_default();
     let event = first(
@@ -462,10 +491,18 @@ pub fn parse_hook(json: &str) -> Option<FeedEvent> {
     )
     .and_then(Value::as_str)
     .unwrap_or("");
+    let nested = tc.is_some();
+    let error_text = v
+        .get("error")
+        .and_then(Value::as_str)
+        .is_some_and(|e| !e.trim().is_empty());
+    // A string response is never copied, only counted as success.
     let outcome = match first(&v, &["tool_response", "tool_result", "result"]) {
+        _ if nested && error_text => Outcome::Failed,
         Some(r) if failed(r) => Outcome::Failed,
         Some(_) => Outcome::Ok,
         None if event.contains("Pre") => Outcome::Requested,
+        None if nested && event.contains("Post") => Outcome::Ok,
         None => Outcome::Unknown,
     };
     let at_ms = std::time::SystemTime::now()
@@ -476,7 +513,7 @@ pub fn parse_hook(json: &str) -> Option<FeedEvent> {
         summary,
         outcome,
         at_ms,
-        call_id: call_id(&v),
+        call_id: tc.and_then(call_id).or_else(|| call_id(&v)),
     })
 }
 

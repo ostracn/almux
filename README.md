@@ -53,7 +53,7 @@ locus board ls [--workspace <ws>] [--json]
 locus board rm [--workspace <ws>] <key>
 locus board clear [--workspace <ws>]
 locus diff [path]                                                  # Inspect git diff without requiring GUI
-locus hook                                                         # Agent hook: post a tool use from stdin to the whiteboard (always exits 0)
+locus hook [--json]                                                # Agent hook: post a tool use from stdin to the whiteboard (always exits 0; --json prints {})
 locus skill                                                        # Print agent-ready SKILL.md for mail & whiteboard tools
 locus serve [--port N]                                             # Run standalone Claude login-pool proxy
 locus status [--json]                                              # Inspect proxy login pool status
@@ -64,6 +64,15 @@ locus status [--json]                                              # Inspect pro
 Install the opt-in Claude Code plugin in `plugins/locus-feed` (for example `claude plugin install` from a marketplace that lists it, or `claude --plugin-dir plugins/locus-feed`). It runs `locus hook` before and after every tool call.
 
 Each call is posted to the workspace whiteboard as `feed/<pane>/<seq>` with the tool name, a one-line summary, the outcome and a timestamp, and shows in the board drawer's Feed section, grouped by pane with a pane filter. Credentials in the summary (API keys, bearer tokens, cookies, `auth.json` contents, secret-named variables) are redacted before posting. Entries live only in memory and are gone when Locus exits. The hook never blocks the agent: it always exits 0.
+
+### Codex and agy
+
+The same hook works for other agents through template files in `plugins/locus-feed`.
+
+- Codex: copy `codex/hooks.json` to `$CODEX_HOME/hooks.json` (or `~/.codex/hooks.json`), merging it if one exists, then trust the hooks with `/hooks` inside Codex. The Codex PostToolUse payload is documented but has not been captured from a real session yet; only PreToolUse is verified.
+- agy: put `agy/hooks.json` at `.agents/hooks.json`. It runs `locus hook --json`, which prints `{}` on stdout because agy requires a JSON object from hook commands.
+
+`locus setup` will automate these steps later.
 
 ## Codex proxy
 

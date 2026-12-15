@@ -299,3 +299,130 @@ fn id_is_in_the_value_only_when_present() {
     let v: Value = serde_json::from_str(&to_value(&without)).unwrap();
     assert!(v.get("id").is_none());
 }
+
+const CODEX_PRE: &str = r#"{"session_id":"01a2","turn_id":"01a2-b","transcript_path":"C:\\x\\rollout.jsonl","cwd":"C:\\x","hook_event_name":"PreToolUse","model":"gpt-6.3-astra","permission_mode":"bypassPermissions","tool_name":"Bash","tool_input":{"command":"echo locus-probe"},"tool_use_id":"exec-d10e2935-b44d-43e8-9e1d-77f3a5f8ffe9"}"#;
+const AGY_PRE: &str = r#"{"conversationId":"73e2","cwd":"C:\\x","hookEventName":"PreToolUse","modelName":"gemini-4-neon-high","rootConversationId":"73e2","stepIdx":2,"toolCall":{"args":{"CommandLine":"echo locus-probe","WaitMsBeforeAsync":5000,"toolSummary":"Echo locus-probe"},"id":"call_12698742865729411551","name":"run_command"}}"#;
+const AGY_POST: &str = r#"{"conversationId":"73e2","cwd":"C:\\x","hookEventName":"PostToolUse","modelName":"gemini-4-neon-high","rootConversationId":"73e2","stepIdx":2,"toolCall":{"args":{"CommandLine":"echo locus-probe","WaitMsBeforeAsync":5000,"toolSummary":"Echo locus-probe"},"id":"call_12698742865729411551","name":"run_command"},"error":"","result":"Command exited with code 0.\n\nCommand output:\n...locus-probe\r\n"}"#;
+
+#[test]
+fn real_codex_pre_payload() {
+    let e = parse_hook(CODEX_PRE).unwrap();
+    assert_eq!(e.tool, "Bash");
+    assert_eq!(e.summary, "echo locus-probe");
+    assert_eq!(e.outcome, Outcome::Requested);
+    assert_eq!(
+        e.call_id.as_deref(),
+        Some("exec-d10e2935-b44d-43e8-9e1d-77f3a5f8ffe9")
+    );
+}
+
+#[test]
+fn codex_post_with_string_and_object_responses_is_ok() {
+    for resp in [json!("done: exit 0"), json!({"output": "x"}), json!([1, 2])] {
+        let v = json!({"hook_event_name":"PostToolUse","tool_name":"Bash",
+            "tool_input":{"command":"ls"},"tool_use_id":"t","tool_response":resp});
+        let e = parse_hook(&v.to_string()).unwrap();
+        assert_eq!(e.outcome, Outcome::Ok);
+        assert!(!to_value(&e).contains("done: exit"));
+    }
+}
+
+#[test]
+fn real_agy_pre_payload() {
+    let e = parse_hook(AGY_PRE).unwrap();
+    assert_eq!(e.tool, "run_command");
+    assert_eq!(e.summary, "echo locus-probe");
+    assert_eq!(e.outcome, Outcome::Requested);
+    assert_eq!(e.call_id.as_deref(), Some("call_12698742865729411551"));
+}
+
+#[test]
+fn real_agy_post_payload_is_ok_and_never_copies_result_text() {
+    let e = parse_hook(AGY_POST).unwrap();
+    assert_eq!(e.tool, "run_command");
+    assert_eq!(e.outcome, Outcome::Ok);
+    assert_eq!(e.call_id.as_deref(), Some("call_12698742865729411551"));
+    assert!(!to_value(&e).contains("Command output"));
+}
+
+#[test]
+fn agy_failure_is_a_non_empty_error_string() {
+    let mut v: Value = serde_json::from_str(AGY_POST).unwrap();
+    v["error"] = json!("exit status 1");
+    assert_eq!(parse_hook(&v.to_string()).unwrap().outcome, Outcome::Failed);
+    v.as_object_mut().unwrap().remove("error");
+    assert_eq!(parse_hook(&v.to_string()).unwrap().outcome, Outcome::Ok);
+}
+
+#[test]
+fn agy_secret_in_command_line_is_redacted() {
+    let key = ["sk-", "ant-api03-", "abcdefghijklmnop1234"].concat();
+    let mut v: Value = serde_json::from_str(AGY_PRE).unwrap();
+    v["toolCall"]["args"]["CommandLine"] =
+        json!(format!("curl -H 'x-api-key: {key}' https://e.test"));
+    let e = parse_hook(&v.to_string()).unwrap();
+    assert!(!to_value(&e).contains("abcdefghijklmnop"), "{}", e.summary);
+}
+
+#[test]
+fn agy_other_arg_names_summarize_and_generic_fallback_drops_noise() {
+    for (k, want) in [
+        ("TargetFile", "/a/b.rs"),
+        ("AbsolutePath", "/a/c.rs"),
+        ("SearchPath", "/s"),
+        ("Query", "needle"),
+        ("Url", "https://e.test"),
+        ("File", "f.txt"),
+        ("DirectoryPath", "/d"),
+        ("Pattern", "*.rs"),
+    ] {
+        let v =
+            json!({"hookEventName":"PreToolUse","toolCall":{"name":"t","id":"i","args":{k: want}}});
+        assert_eq!(parse_hook(&v.to_string()).unwrap().summary, want, "{k}");
+    }
+    let v = json!({"hookEventName":"PreToolUse","toolCall":{"name":"t","id":"i",
+        "args":{"Zed":"z","toolSummary":"NOISE","WaitMsBeforeAsync":5000}}});
+    let s = parse_hook(&v.to_string()).unwrap().summary;
+    assert!(
+        s.contains("Zed") && !s.contains("NOISE") && !s.contains("5000"),
+        "{s}"
+    );
+}
+
+#[test]
+fn malformed_tool_call_never_panics() {
+    for tc in [
+        json!([1]),
+        json!(null),
+        json!("x"),
+        json!(5),
+        json!({}),
+        json!({"id":"i"}),
+        json!({"name":5}),
+    ] {
+        let v = json!({"hookEventName":"PreToolUse","toolCall":tc});
+        assert!(parse_hook(&v.to_string()).is_none(), "{tc}");
+    }
+    let v = json!({"hookEventName":"PreToolUse","tool_name":"Bash","toolCall":[1]});
+    assert_eq!(parse_hook(&v.to_string()).unwrap().tool, "Bash");
+}
+
+#[test]
+fn claude_outcomes_are_unchanged() {
+    let pre =
+        json!({"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"ls"}});
+    assert_eq!(
+        parse_hook(&pre.to_string()).unwrap().outcome,
+        Outcome::Requested
+    );
+    let bad = json!({"hook_event_name":"PostToolUse","tool_name":"Bash","tool_response":{"is_error":true}});
+    assert_eq!(
+        parse_hook(&bad.to_string()).unwrap().outcome,
+        Outcome::Failed
+    );
+    let none = json!({"hook_event_name":"PostToolUse","tool_name":"Bash"});
+    assert_eq!(
+        parse_hook(&none.to_string()).unwrap().outcome,
+        Outcome::Unknown
+    );
+}

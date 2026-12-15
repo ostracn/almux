@@ -7,7 +7,7 @@ use locus_mux::workspace::{PaneId, SplitAxis, WorkspaceId};
 
 pub const DEFAULT_PORT: u16 = 7878;
 
-const USAGE: &str = "usage: locus | locus new [name] [--worktree <slug>] [--cwd <dir>] | locus split [--right|--down] | locus ls [--json] | locus focus <ws> <pane> | locus close <ws> <pane> | locus notify [--workspace <ws>] [--pane <pane>] [--title <t>] <body> | locus mail send [--workspace <ws>] [--from <pane>] --to <pane|all> [--subject <t>] <body> | locus mail inbox [--workspace <ws>] [--pane <pane>] [--unread] [--json] | locus mail ack [--workspace <ws>] [--pane <pane>] <id> | locus board set [--workspace <ws>] [--pane <pane>] [--pin] <key> <value> | locus board ls [--workspace <ws>] [--json] | locus board rm [--workspace <ws>] <key> | locus board clear [--workspace <ws>] | locus diff [path] | locus hook | locus skill | locus serve [--port N] | locus status [--json]";
+const USAGE: &str = "usage: locus | locus new [name] [--worktree <slug>] [--cwd <dir>] | locus split [--right|--down] | locus ls [--json] | locus focus <ws> <pane> | locus close <ws> <pane> | locus notify [--workspace <ws>] [--pane <pane>] [--title <t>] <body> | locus mail send [--workspace <ws>] [--from <pane>] --to <pane|all> [--subject <t>] <body> | locus mail inbox [--workspace <ws>] [--pane <pane>] [--unread] [--json] | locus mail ack [--workspace <ws>] [--pane <pane>] <id> | locus board set [--workspace <ws>] [--pane <pane>] [--pin] <key> <value> | locus board ls [--workspace <ws>] [--json] | locus board rm [--workspace <ws>] <key> | locus board clear [--workspace <ws>] | locus diff [path] | locus hook [--json] | locus skill | locus serve [--port N] | locus status [--json]";
 
 pub const AGENT_SKILL_MARKDOWN: &str = r#"---
 name: locus-tools
@@ -104,7 +104,9 @@ pub enum Command {
     Diff {
         path: Option<PathBuf>,
     },
-    Hook,
+    Hook {
+        json: bool,
+    },
     Skill,
     Serve {
         port: u16,
@@ -147,7 +149,9 @@ pub fn parse_args(args: &[String]) -> Result<Command, String> {
         ["diff", p] => Ok(Command::Diff {
             path: Some(PathBuf::from(p)),
         }),
-        ["hook", ..] => Ok(Command::Hook),
+        ["hook", rest @ ..] => Ok(Command::Hook {
+            json: rest.contains(&"--json"),
+        }),
         ["skill"] => Ok(Command::Skill),
         ["serve"] => Ok(Command::Serve { port: DEFAULT_PORT }),
         ["serve", "--port", p] => Ok(Command::Serve {

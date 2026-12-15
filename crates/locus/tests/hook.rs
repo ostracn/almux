@@ -88,9 +88,74 @@ fn stderr_lines(o: &Output) -> usize {
 
 #[test]
 fn hook_parses_with_any_arguments() {
-    assert_eq!(parse_args(&["hook".to_string()]).unwrap(), Command::Hook);
+    let plain = Command::Hook { json: false };
+    assert_eq!(parse_args(&["hook".to_string()]).unwrap(), plain);
     let args = ["hook".to_string(), "--whatever".to_string()];
-    assert_eq!(parse_args(&args).unwrap(), Command::Hook);
+    assert_eq!(parse_args(&args).unwrap(), plain);
+}
+
+#[test]
+fn hook_json_flag_is_parsed() {
+    let args = ["hook".to_string(), "--json".to_string()];
+    assert_eq!(parse_args(&args).unwrap(), Command::Hook { json: true });
+}
+
+const AGY_PRE: &str = r#"{"conversationId":"73e2","cwd":"C:\\x","hookEventName":"PreToolUse","modelName":"gemini-4-neon-high","rootConversationId":"73e2","stepIdx":2,"toolCall":{"args":{"CommandLine":"echo locus-probe","WaitMsBeforeAsync":5000,"toolSummary":"Echo locus-probe"},"id":"call_12698742865729411551","name":"run_command"}}"#;
+const AGY_POST: &str = r#"{"conversationId":"73e2","cwd":"C:\\x","hookEventName":"PostToolUse","modelName":"gemini-4-neon-high","rootConversationId":"73e2","stepIdx":2,"toolCall":{"args":{"CommandLine":"echo locus-probe","WaitMsBeforeAsync":5000,"toolSummary":"Echo locus-probe"},"id":"call_12698742865729411551","name":"run_command"},"error":"","result":"Command exited with code 0.\n\nCommand output:\n...locus-probe\r\n"}"#;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn json_flag_prints_only_an_empty_object_and_exits_zero() {
+    let f = fixture().await;
+    let (out, _) = run_locus(
+        f.home.path(),
+        &ids(f.ws, f.pane),
+        &["hook", "--json"],
+        AGY_PRE.as_bytes(),
+    );
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "{}");
+    // Also on bad input and with no Locus running.
+    let (bad, _) = run_locus(
+        f.home.path(),
+        &ids(f.ws, f.pane),
+        &["hook", "--json"],
+        b"nope",
+    );
+    assert_eq!(bad.status.code(), Some(0));
+    assert_eq!(String::from_utf8_lossy(&bad.stdout).trim(), "{}");
+    let other = tempdir().unwrap();
+    let (none, _) = run_locus(other.path(), &ids(1, 1), &["hook", "--json"], b"");
+    assert_eq!(none.status.code(), Some(0));
+    assert_eq!(String::from_utf8_lossy(&none.stdout).trim(), "{}");
+    let (plain, _) = run_locus(f.home.path(), &[], &["hook", "--json"], b"x");
+    assert_eq!(String::from_utf8_lossy(&plain.stdout).trim(), "{}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn agy_pre_then_post_collapse_into_one_ok_row() {
+    let f = fixture().await;
+    for payload in [AGY_PRE, AGY_POST] {
+        let (out, _) = run_locus(
+            f.home.path(),
+            &ids(f.ws, f.pane),
+            &["hook", "--json"],
+            payload.as_bytes(),
+        );
+        assert_eq!(out.status.code(), Some(0));
+        assert!(
+            out.stderr.is_empty(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    let rows = board(&f);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert!(rows[0].contains("run_command") && rows[0].contains("echo locus-probe"));
+    assert!(rows[0].contains(r#""outcome":"ok""#), "{rows:?}");
+    assert!(
+        !rows[0].contains("Command output"),
+        "result text must not be posted"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
