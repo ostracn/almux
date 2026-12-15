@@ -96,6 +96,7 @@ impl Rig {
             compaction: pool::config::Compaction { enabled: true },
             mode: Mode::Fallback,
             cooldown_minutes: 30.0,
+            codex_logins: vec![],
             keepalive: Default::default(),
             logins: vec![login("a", &dir_a), login("b", &dir_b)],
         };

@@ -152,3 +152,24 @@ fn expand_dir_also_expands_a_backslash_tilde() {
     let user = Path::new("/home/me");
     assert_eq!(expand_dir(r"~\.claude", user), user.join(".claude"));
 }
+
+#[test]
+fn codex_logins_parse_and_default_empty() {
+    assert!(parse("").unwrap().codex_logins.is_empty());
+    let text = "[[login]]\nname = \"a\"\ndir = \"/x\"\n[[codex_login]]\nname = \"a\"\ndir = \"~/.codex\"\n";
+    let c = parse(text).unwrap();
+    assert_eq!(c.logins.len(), 1);
+    assert_eq!(c.logins[0].name, "a");
+    assert_eq!(c.codex_logins[0].dir, "~/.codex");
+    assert_eq!(pool::config::codex_key("a"), "codex:a");
+}
+
+#[test]
+fn codex_login_rejects_bad_names_dups_and_unknown_fields() {
+    let cl = |n: &str| format!("[[codex_login]]\nname = \"{n}\"\ndir = \"/x\"\n");
+    assert!(parse(&cl("a:b")).unwrap_err().0.contains("':'"));
+    assert!(parse(&format!("{}{}", cl("a"), cl("a"))).unwrap_err().0.contains("duplicate"));
+    assert!(parse("[[login]]\nname = \"codex:x\"\ndir = \"/x\"\n").is_err());
+    assert!(parse("[[login]]\nname = \"a:b\"\ndir = \"/x\"\n").is_err());
+    assert!(parse("[[codex_login]]\nname = \"a\"\ndir = \"/x\"\nextra = 1\n").is_err());
+}

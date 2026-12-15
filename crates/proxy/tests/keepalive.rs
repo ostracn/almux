@@ -106,6 +106,7 @@ impl Rig {
             compaction: Default::default(),
             mode: Mode::Fallback,
             cooldown_minutes: 30.0,
+            codex_logins: vec![],
             keepalive,
             logins: vec![LoginConfig {
                 name: "a".into(),
