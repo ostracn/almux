@@ -2,8 +2,10 @@ use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use almux::embedded_proxy::resolve_or_start_proxy;
+use almux::layout::compute_pane_grid_sizes;
 use almux::terminal_input::{insert_cursor_marker, map_keystroke, AppShortcut, InputAction};
 use almux::theme::{load_ui_prefs, save_ui_prefs, Theme, UiPrefs};
+use almux_mux::workspace::{SplitAxis, SplitNode};
 use almux_pty::{PtyConfig, PtySession};
 use gpui::WindowBackgroundAppearance;
 use tempfile::tempdir;
@@ -232,4 +234,32 @@ fn embedded_proxy_reuses_live_port_or_starts_from_config() {
         std::net::TcpStream::connect(("127.0.0.1", port)).is_ok(),
         "embedded proxy port {port} should accept loopback connections"
     );
+}
+
+#[test]
+fn compute_pane_grid_sizes_splits_proportionally_and_handles_edge_bounds() {
+    let single = SplitNode::Leaf(1);
+    let full = compute_pane_grid_sizes(&single, 1000.0, 760.0);
+    let (c_full, r_full) = full[&1];
+    assert!(c_full >= 100 && r_full >= 35, "got ({c_full}, {r_full})");
+
+    // Shrinking canvas width (e.g. opening Whiteboard/Diff drawer) reduces cols.
+    let narrowed = compute_pane_grid_sizes(&single, 640.0, 760.0);
+    assert!(narrowed[&1].0 < c_full);
+
+    // Horizontal split with 0.3 / 0.7 ratio gives second pane wider cols.
+    let split = SplitNode::Split {
+        axis: SplitAxis::Horizontal,
+        ratio: 0.3,
+        first: Box::new(SplitNode::Leaf(1)),
+        second: Box::new(SplitNode::Leaf(2)),
+    };
+    let sizes = compute_pane_grid_sizes(&split, 1200.0, 760.0);
+    assert_eq!(sizes.len(), 2);
+    assert!(sizes[&2].0 > sizes[&1].0);
+
+    // NaN / zero / negative dimensions never panic and clamp safely.
+    let degenerate = compute_pane_grid_sizes(&single, f32::NAN, -50.0);
+    let (c_min, r_min) = degenerate[&1];
+    assert!(c_min >= 20 && r_min >= 6);
 }
