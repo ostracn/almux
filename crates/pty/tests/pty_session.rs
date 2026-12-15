@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use almux_mux::osc::OscEvent;
-use almux_pty::{PtyConfig, PtySession};
+use almux_pty::{render_ansi_spans, CellColor, PtyConfig, PtySession};
 use tempfile::tempdir;
 
 #[test]
@@ -115,4 +115,76 @@ fn pty_session_surfaces_osc_notifications_and_validates_resize() {
         std::thread::sleep(Duration::from_millis(50));
     }
     assert!(found, "expected OSC 9 notification event from PTY child");
+}
+
+#[test]
+fn ansi_span_extractor_coalesces_runs_and_decodes_16_256_and_truecolor() {
+    // Bold truecolor RGB + 256-color + plain text in one row.
+    let raw = b"\x1b[1;38;2;255;128;64mHELLO\x1b[0m \x1b[38;5;46mOK\x1b[0m";
+    let lines = render_ansi_spans(raw, 40, 4);
+    assert_eq!(lines.len(), 4);
+    let row0 = &lines[0];
+    // Expect coalesced runs: "HELLO" (bold RGB(255,128,64)), " " (default), "OK" (256-color green).
+    assert!(row0.len() >= 3, "got spans: {row0:?}");
+    assert_eq!(row0[0].text, "HELLO");
+    assert!(row0[0].bold);
+    assert_eq!(row0[0].fg, CellColor::Rgb(255, 128, 64));
+    assert_eq!(row0[1].text, " ");
+    assert_eq!(row0[1].fg, CellColor::Default);
+    assert_eq!(row0[2].text, "OK");
+    assert_eq!(row0[2].fg, CellColor::Rgb(0, 255, 0));
+}
+
+#[test]
+fn pty_session_tracks_dirty_generation_and_bounded_scrollback() {
+    let dir = tempdir().unwrap();
+    #[cfg(windows)]
+    let (program, args) = (
+        "node".to_string(),
+        vec![
+            "-e".to_string(),
+            "for (let i = 0; i < 60; i++) console.log('LINE_' + i); setTimeout(() => {}, 400);"
+                .to_string(),
+        ],
+    );
+    #[cfg(not(windows))]
+    let (program, args) = (
+        "sh".to_string(),
+        vec![
+            "-c".to_string(),
+            "for i in $(seq 0 59); do echo LINE_$i; done; sleep 0.4".to_string(),
+        ],
+    );
+
+    let session = PtySession::spawn(PtyConfig {
+        program: Some(program),
+        args,
+        cwd: dir.path().to_path_buf(),
+        cols: 80,
+        rows: 10,
+        env: BTreeMap::new(),
+    })
+    .unwrap();
+
+    let gen0 = session.generation();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline {
+        if session.snapshot().lines.join("\n").contains("LINE_59") {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    let gen1 = session.generation();
+    assert!(gen1 > gen0, "generation must advance when PTY emits output");
+
+    let offset = session.scroll_up(15);
+    assert!(offset > 0, "scroll_up must move into scrollback buffer");
+    assert_eq!(session.snapshot().scrollback_offset, offset);
+    assert!(session.generation() > gen1);
+
+    let after_down = session.scroll_down(5);
+    assert!(after_down < offset);
+
+    session.scroll_to_bottom();
+    assert_eq!(session.scrollback_offset(), 0);
 }

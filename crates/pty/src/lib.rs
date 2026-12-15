@@ -2,11 +2,42 @@ use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::num::NonZeroU16;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use almux_mux::osc::{OscEvent, OscParser};
 use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
+
+const MAX_SCROLLBACK_LINES: usize = 2000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CellColor {
+    Default,
+    Rgb(u8, u8, u8),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StyledSpan {
+    pub text: String,
+    pub fg: CellColor,
+    pub bg: CellColor,
+    pub bold: bool,
+    pub italic: bool,
+    pub underline: bool,
+    pub dim: bool,
+    pub inverse: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct CellStyle {
+    fg: CellColor,
+    bg: CellColor,
+    bold: bool,
+    italic: bool,
+    underline: bool,
+    dim: bool,
+    inverse: bool,
+}
 
 #[derive(Debug, Clone)]
 pub struct PtyConfig {
@@ -36,8 +67,10 @@ pub struct ScreenSnapshot {
     pub cols: u16,
     pub rows: u16,
     pub lines: Vec<String>,
+    pub styled_lines: Vec<Vec<StyledSpan>>,
     pub cursor_row: u16,
     pub cursor_col: u16,
+    pub scrollback_offset: usize,
     pub alive: bool,
 }
 
@@ -48,6 +81,7 @@ pub struct PtySession {
     parser: Arc<Mutex<vt100::Parser>>,
     events: Arc<Mutex<Vec<OscEvent>>>,
     alive: Arc<AtomicBool>,
+    generation: Arc<AtomicU64>,
 }
 
 impl PtySession {
@@ -92,14 +126,20 @@ impl PtySession {
                 .map_err(|e| format!("take pty writer: {e}"))?,
         ));
 
-        let parser = Arc::new(Mutex::new(vt100::Parser::new(nz_rows, nz_cols, 2000)));
+        let parser = Arc::new(Mutex::new(vt100::Parser::new(
+            nz_rows,
+            nz_cols,
+            MAX_SCROLLBACK_LINES,
+        )));
         let events = Arc::new(Mutex::new(Vec::new()));
         let alive = Arc::new(AtomicBool::new(true));
+        let generation = Arc::new(AtomicU64::new(1));
 
         let parser_bg = Arc::clone(&parser);
         let events_bg = Arc::clone(&events);
         let alive_bg = Arc::clone(&alive);
         let writer_bg = Arc::clone(&writer);
+        let gen_bg = Arc::clone(&generation);
 
         std::thread::spawn(move || {
             let mut osc = OscParser::new();
@@ -108,6 +148,7 @@ impl PtySession {
                 match reader.read(&mut buf) {
                     Ok(0) | Err(_) => {
                         alive_bg.store(false, Ordering::SeqCst);
+                        gen_bg.fetch_add(1, Ordering::Release);
                         break;
                     }
                     Ok(n) => {
@@ -122,6 +163,7 @@ impl PtySession {
                             vt.process(chunk);
                             vt.screen().cursor_position()
                         };
+                        gen_bg.fetch_add(1, Ordering::Release);
                         // Answer CSI 6 n (Device Status Report) so Windows ConPTY & shells don't stall.
                         if chunk.windows(4).any(|w| w == b"\x1b[6n") {
                             let reply = format!("\x1b[{};{}R", row + 1, col + 1);
@@ -141,7 +183,14 @@ impl PtySession {
             parser,
             events,
             alive,
+            generation,
         })
+    }
+
+    /// Monotonic dirty counter incremented whenever PTY output, resize, scrollback,
+    /// or liveness changes. Allows UI loops to skip repaints with ~0% idle CPU.
+    pub fn generation(&self) -> u64 {
+        self.generation.load(Ordering::Acquire)
     }
 
     pub fn write_input(&self, bytes: &[u8]) -> Result<(), String> {
@@ -165,7 +214,43 @@ impl PtySession {
             .map_err(|e| format!("resize pty: {e}"))?;
         let mut vt = self.parser.lock().unwrap_or_else(|e| e.into_inner());
         vt.screen_mut().set_size(nz_rows, nz_cols);
+        self.generation.fetch_add(1, Ordering::Release);
         Ok(())
+    }
+
+    pub fn scroll_up(&self, lines: usize) -> usize {
+        let mut vt = self.parser.lock().unwrap_or_else(|e| e.into_inner());
+        let next = vt
+            .screen()
+            .scrollback()
+            .saturating_add(lines)
+            .min(MAX_SCROLLBACK_LINES);
+        vt.screen_mut().set_scrollback(next);
+        let actual = vt.screen().scrollback();
+        self.generation.fetch_add(1, Ordering::Release);
+        actual
+    }
+
+    pub fn scroll_down(&self, lines: usize) -> usize {
+        let mut vt = self.parser.lock().unwrap_or_else(|e| e.into_inner());
+        let next = vt.screen().scrollback().saturating_sub(lines);
+        vt.screen_mut().set_scrollback(next);
+        let actual = vt.screen().scrollback();
+        self.generation.fetch_add(1, Ordering::Release);
+        actual
+    }
+
+    pub fn scroll_to_bottom(&self) {
+        let mut vt = self.parser.lock().unwrap_or_else(|e| e.into_inner());
+        if vt.screen().scrollback() != 0 {
+            vt.screen_mut().set_scrollback(0);
+            self.generation.fetch_add(1, Ordering::Release);
+        }
+    }
+
+    pub fn scrollback_offset(&self) -> usize {
+        let vt = self.parser.lock().unwrap_or_else(|e| e.into_inner());
+        vt.screen().scrollback()
     }
 
     pub fn snapshot(&self) -> ScreenSnapshot {
@@ -176,12 +261,16 @@ impl PtySession {
         let cols = nz_cols.get();
         let (cursor_row, cursor_col) = screen.cursor_position();
         let lines: Vec<String> = screen.rows(0, cols).collect();
+        let styled_lines = extract_styled_lines(screen);
+        let scrollback_offset = screen.scrollback();
         ScreenSnapshot {
             cols,
             rows,
             lines,
+            styled_lines,
             cursor_row,
             cursor_col,
+            scrollback_offset,
             alive: self.alive.load(Ordering::SeqCst),
         }
     }
@@ -201,6 +290,152 @@ impl Drop for PtySession {
         self.alive.store(false, Ordering::SeqCst);
         let mut child = self.child.lock().unwrap_or_else(|e| e.into_inner());
         let _ = child.kill();
+    }
+}
+
+/// Pure helper for deterministic ANSI-to-styled-span tests.
+pub fn render_ansi_spans(bytes: &[u8], cols: u16, rows: u16) -> Vec<Vec<StyledSpan>> {
+    let nz_rows = NonZeroU16::new(rows.max(1)).unwrap_or(NonZeroU16::MIN);
+    let nz_cols = NonZeroU16::new(cols.max(1)).unwrap_or(NonZeroU16::MIN);
+    let mut parser = vt100::Parser::new(nz_rows, nz_cols, 0);
+    parser.process(bytes);
+    extract_styled_lines(parser.screen())
+}
+
+fn extract_styled_lines(screen: &vt100::Screen) -> Vec<Vec<StyledSpan>> {
+    let (nz_rows, nz_cols) = screen.size();
+    let rows = nz_rows.get();
+    let cols = nz_cols.get();
+    let mut out = Vec::with_capacity(usize::from(rows));
+
+    for row in 0..rows {
+        let mut spans: Vec<StyledSpan> = Vec::new();
+        let mut cur_style: Option<CellStyle> = None;
+        let mut cur_text = String::new();
+
+        // Find last non-default cell so we don't emit trailing empty default spaces.
+        let mut last_col: Option<u16> = None;
+        for col in (0..cols).rev() {
+            if let Some(cell) = screen.cell(row, col) {
+                let has_content = cell.has_contents()
+                    || cell.bgcolor() != vt100::Color::Default
+                    || cell.inverse();
+                if has_content {
+                    last_col = Some(col);
+                    break;
+                }
+            }
+        }
+
+        if let Some(end_col) = last_col {
+            for col in 0..=end_col {
+                let Some(cell) = screen.cell(row, col) else {
+                    continue;
+                };
+                if cell.is_wide_continuation() {
+                    continue;
+                }
+                let style = CellStyle {
+                    fg: vt_color_to_cell(cell.fgcolor()),
+                    bg: vt_color_to_cell(cell.bgcolor()),
+                    bold: cell.bold(),
+                    italic: cell.italic(),
+                    underline: cell.underline(),
+                    dim: cell.dim(),
+                    inverse: cell.inverse(),
+                };
+                let glyph = if cell.has_contents() {
+                    cell.contents()
+                } else {
+                    " "
+                };
+
+                if cur_style == Some(style) {
+                    cur_text.push_str(glyph);
+                } else {
+                    if let Some(prev) = cur_style.take() {
+                        if !cur_text.is_empty() {
+                            spans.push(StyledSpan {
+                                text: std::mem::take(&mut cur_text),
+                                fg: prev.fg,
+                                bg: prev.bg,
+                                bold: prev.bold,
+                                italic: prev.italic,
+                                underline: prev.underline,
+                                dim: prev.dim,
+                                inverse: prev.inverse,
+                            });
+                        }
+                    }
+                    cur_style = Some(style);
+                    cur_text.push_str(glyph);
+                }
+            }
+            if let Some(prev) = cur_style {
+                if !cur_text.is_empty() {
+                    spans.push(StyledSpan {
+                        text: cur_text,
+                        fg: prev.fg,
+                        bg: prev.bg,
+                        bold: prev.bold,
+                        italic: prev.italic,
+                        underline: prev.underline,
+                        dim: prev.dim,
+                        inverse: prev.inverse,
+                    });
+                }
+            }
+        }
+        out.push(spans);
+    }
+    out
+}
+
+fn vt_color_to_cell(color: vt100::Color) -> CellColor {
+    match color {
+        vt100::Color::Default => CellColor::Default,
+        vt100::Color::Rgb(r, g, b) => CellColor::Rgb(r, g, b),
+        vt100::Color::Idx(idx) => {
+            let (r, g, b) = xterm256_to_rgb(idx);
+            CellColor::Rgb(r, g, b)
+        }
+    }
+}
+
+fn xterm256_to_rgb(idx: u8) -> (u8, u8, u8) {
+    // Crisp modern dark-terminal 16-color ANSI palette (0..16).
+    const ANSI16: [(u8, u8, u8); 16] = [
+        (0x18, 0x18, 0x18), // 0 black
+        (0xe0, 0x6c, 0x75), // 1 red
+        (0x73, 0xc9, 0x91), // 2 green
+        (0xe5, 0xc0, 0x7b), // 3 yellow
+        (0x61, 0xaf, 0xef), // 4 blue
+        (0xc6, 0x78, 0xdd), // 5 magenta
+        (0x56, 0xb6, 0xc2), // 6 cyan
+        (0xd4, 0xd4, 0xd4), // 7 white
+        (0x66, 0x66, 0x66), // 8 bright black
+        (0xf4, 0x87, 0x71), // 9 bright red
+        (0x89, 0xd1, 0x85), // 10 bright green
+        (0xf5, 0xd7, 0x8a), // 11 bright yellow
+        (0x7d, 0xc4, 0xff), // 12 bright blue
+        (0xd6, 0x99, 0xe8), // 13 bright magenta
+        (0x72, 0xd1, 0xdc), // 14 bright cyan
+        (0xff, 0xff, 0xff), // 15 bright white
+    ];
+    match idx {
+        0..=15 => ANSI16[usize::from(idx)],
+        16..=231 => {
+            let n = idx - 16;
+            let r = n / 36;
+            let g = (n % 36) / 6;
+            let b = n % 6;
+            let scale = |c: u8| if c == 0 { 0 } else { 55 + c * 40 };
+            (scale(r), scale(g), scale(b))
+        }
+        232..=255 => {
+            let v = 8 + (idx - 232) * 10;
+            (v, v, v)
+        }
     }
 }
 
