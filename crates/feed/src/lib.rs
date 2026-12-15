@@ -24,6 +24,9 @@ pub struct FeedEvent {
     pub summary: String,
     pub outcome: Outcome,
     pub at_ms: u64,
+    /// The agent's call id, shared by the Pre and Post events of one tool call.
+    #[serde(rename = "id", skip_serializing_if = "Option::is_none")]
+    pub call_id: Option<String>,
 }
 
 fn is_name(c: char) -> bool {
@@ -415,6 +418,29 @@ fn failed(resp: &Value) -> bool {
             .any(|k| o.get(*k).and_then(Value::as_i64).is_some_and(|n| n != 0))
 }
 
+const MAX_ID_BYTES: usize = 128;
+
+fn call_id(v: &Value) -> Option<String> {
+    let id = match first(
+        v,
+        &[
+            "tool_use_id",
+            "toolUseId",
+            "call_id",
+            "callId",
+            "tool_call_id",
+            "toolCallId",
+            "id",
+        ],
+    )? {
+        Value::String(s) => s.clone(),
+        Value::Number(n) => n.to_string(),
+        _ => return None,
+    };
+    let id = cut(&id, MAX_ID_BYTES);
+    (!id.is_empty()).then(|| id.to_string())
+}
+
 /// Parse an agent hook payload (Claude, Codex or Agy shaped) into a feed event.
 pub fn parse_hook(json: &str) -> Option<FeedEvent> {
     let v: Value = serde_json::from_str(json).ok()?;
@@ -450,6 +476,7 @@ pub fn parse_hook(json: &str) -> Option<FeedEvent> {
         summary,
         outcome,
         at_ms,
+        call_id: call_id(&v),
     })
 }
 

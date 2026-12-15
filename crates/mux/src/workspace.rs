@@ -617,6 +617,25 @@ impl WorkspaceManager {
         if value.trim().is_empty() {
             return Err("feed value must not be empty".to_string());
         }
+        if let Some(call) = FeedCall::parse(&value) {
+            let prefix = format!("feed/{pane}/");
+            // Only this pane's feed keys are scanned (the board caps them anyway).
+            let found = ws
+                .whiteboard
+                .range(prefix.clone()..)
+                .take_while(|(k, _)| k.starts_with(&prefix))
+                .find(|(_, e)| FeedCall::parse(&e.value).is_some_and(|c| c.id == call.id))
+                .map(|(k, e)| (k.clone(), e.pinned, FeedCall::parse(&e.value)));
+            if let Some((key, pinned, old)) = found {
+                // A late "requested" must not undo a finished outcome.
+                if old.is_some_and(|o| o.done) && !call.done {
+                    return Ok(ws.whiteboard.get(&key).cloned());
+                }
+                return self
+                    .whiteboard_set(ws_id, key, value, Some(pane), pinned)
+                    .map(Some);
+            }
+        }
         if ws.whiteboard.len() >= MAX_WHITEBOARD_ENTRIES {
             let victim = ws
                 .whiteboard
@@ -679,5 +698,20 @@ impl WorkspaceManager {
             self.revision += 1;
         }
         Ok(removed)
+    }
+}
+
+/// The call id and finished-ness of a feed value, when it carries an `id`.
+struct FeedCall {
+    id: String,
+    done: bool,
+}
+
+impl FeedCall {
+    fn parse(value: &str) -> Option<Self> {
+        let v: serde_json::Value = serde_json::from_str(value).ok()?;
+        let id = v.get("id")?.as_str()?.to_string();
+        let done = matches!(v.get("outcome")?.as_str(), Some("ok" | "failed"));
+        Some(Self { id, done })
     }
 }
