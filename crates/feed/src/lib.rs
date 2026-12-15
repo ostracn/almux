@@ -18,7 +18,10 @@ pub enum Outcome {
     Unknown,
 }
 
+/// Built only through [`FeedEvent::new`], which redacts and bounds every text field, so a
+/// field added later cannot reach the board unfiltered.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
 pub struct FeedEvent {
     pub tool: String,
     pub summary: String,
@@ -27,6 +30,34 @@ pub struct FeedEvent {
     /// The agent's call id, shared by the Pre and Post events of one tool call.
     #[serde(rename = "id", skip_serializing_if = "Option::is_none")]
     pub call_id: Option<String>,
+}
+
+impl FeedEvent {
+    /// The single finalizer: every text field is cut, redacted, one-lined and bounded here.
+    fn new(
+        tool: &str,
+        raw_summary: &str,
+        outcome: Outcome,
+        at_ms: u64,
+        raw_id: Option<&str>,
+    ) -> Self {
+        let clean = |raw: &str, max: usize| {
+            let text = one_line(&redact(cut(raw, MAX_RAW_BYTES)));
+            cut(&text, max).to_string()
+        };
+        // An id that needed redaction is dropped: a masked id could merge two calls.
+        let call_id = raw_id
+            .map(|id| cut(id, MAX_ID_BYTES))
+            .filter(|id| !id.is_empty() && redact(id) == *id && !id.contains(char::is_whitespace))
+            .map(str::to_string);
+        Self {
+            tool: clean(tool, MAX_TOOL_BYTES),
+            summary: clean(raw_summary, MAX_SUMMARY_BYTES),
+            outcome,
+            at_ms,
+            call_id,
+        }
+    }
 }
 
 fn is_name(c: char) -> bool {
@@ -63,7 +94,7 @@ fn sensitive_flag(name: &[char]) -> bool {
     matches!(
         lower.as_str(),
         "auth" | "authorization" | "pass" | "passphrase" | "pwd"
-    ) || ["key", "token", "secret", "password", "passwd"]
+    ) || ["key", "token", "secret", "password", "passwd", "bearer"]
         .iter()
         .any(|k| lower.contains(k))
 }
@@ -75,17 +106,44 @@ fn skip_spaces(c: &[char], mut i: usize) -> usize {
     i
 }
 
+/// Skip whitespace and literal `\n`/`\r`/`\t` escape sequences (JSON-escaped newlines).
+fn skip_ws_escapes(c: &[char], mut i: usize) -> usize {
+    loop {
+        match (c.get(i), c.get(i + 1)) {
+            (Some(x), _) if x.is_whitespace() => i += 1,
+            (Some('\\'), Some('n' | 'r' | 't')) => i += 2,
+            _ => return i,
+        }
+    }
+}
+
 /// End (exclusive) of a value starting at `v`: quoted, bracketed or a bare word.
 fn value_range(c: &[char], v: usize) -> (usize, usize) {
+    value_range_in(c, v, false)
+}
+
+/// `escaped` means the text is itself inside a JSON string, so its own quotes appear as `\"`.
+fn value_range_in(c: &[char], v: usize, escaped: bool) -> (usize, usize) {
     let Some(&first) = c.get(v) else {
         return (v, v);
     };
     if is_quote(first) {
-        let end = c[v + 1..]
-            .iter()
-            .position(|&x| x == first)
-            .map_or(c.len(), |p| v + 1 + p);
-        return (v + 1, end);
+        let mut k = v + 1;
+        while k < c.len() {
+            if c[k] == first {
+                if !escaped {
+                    return (v + 1, k);
+                }
+                let slashes = c[v + 1..k].iter().rev().take_while(|&&x| x == '\\').count();
+                if slashes == 1 {
+                    return (v + 1, k - 1);
+                }
+            } else if c[k] == '\\' && !escaped {
+                k += 1;
+            }
+            k += 1;
+        }
+        return (v + 1, c.len());
     }
     if first == '{' || first == '[' {
         let mut depth = 0usize;
@@ -93,7 +151,7 @@ fn value_range(c: &[char], v: usize) -> (usize, usize) {
             if x == '{' || x == '[' {
                 depth += 1;
             } else if x == '}' || x == ']' {
-                depth -= 1;
+                depth = depth.saturating_sub(1);
                 if depth == 0 {
                     return (v, k + 1);
                 }
@@ -101,11 +159,21 @@ fn value_range(c: &[char], v: usize) -> (usize, usize) {
         }
         return (v, c.len());
     }
-    let end = c[v..]
-        .iter()
-        .position(|&x| x.is_whitespace() || is_quote(x) || matches!(x, '&' | ';' | '\\'))
-        .map_or(c.len(), |p| v + p);
-    (v, end)
+    let mut k = v;
+    while k < c.len() {
+        let x = c[k];
+        if x.is_whitespace() || is_quote(x) || matches!(x, '&' | ';') {
+            break;
+        }
+        if x == '\\' {
+            match c.get(k + 1) {
+                None | Some('n' | 'r' | 't' | '"' | '\'') => break,
+                Some(_) => k += 1,
+            }
+        }
+        k += 1;
+    }
+    (v, k)
 }
 
 fn word_eq(c: &[char], s: usize, e: usize, w: &str) -> bool {
@@ -129,7 +197,7 @@ fn assignment_ranges(c: &[char], out: &mut Vec<(usize, usize)>) {
         if start == end || !sensitive_name(&c[start..end]) {
             continue;
         }
-        let mut v = skip_spaces(c, i + 1);
+        let mut v = skip_ws_escapes(c, i + 1);
         let lname: String = c[start..end].iter().collect::<String>().to_lowercase();
         if (lname == "cookie" || lname == "set-cookie")
             && !is_quote(c.get(v).copied().unwrap_or(' '))
@@ -143,15 +211,17 @@ fn assignment_ranges(c: &[char], out: &mut Vec<(usize, usize)>) {
             }
             continue;
         }
+        let mut escaped = false;
         while c.get(v) == Some(&'\\') {
             v += 1;
+            escaped = true;
         }
-        let (mut s, mut e) = value_range(c, v);
+        let (mut s, mut e) = value_range_in(c, v, escaped);
         if !is_quote(c.get(v).copied().unwrap_or(' ')) && e > s {
             for scheme in ["bearer", "basic", "token"] {
                 if word_eq(c, s, e, scheme) {
-                    v = skip_spaces(c, e);
-                    (s, e) = value_range(c, v);
+                    v = skip_ws_escapes(c, e);
+                    (s, e) = value_range_in(c, v, escaped);
                     break;
                 }
             }
@@ -202,7 +272,8 @@ fn userinfo_ranges(c: &[char], out: &mut Vec<(usize, usize)>) {
                 })
                 .map_or(c.len(), |p| s + p);
             if let Some(at) = c[s..end].iter().rposition(|&x| x == '@') {
-                if c[s..s + at].contains(&':') && at > 0 {
+                let info: String = c[s..s + at].iter().collect();
+                if at > 0 && (info.contains(':') || shaped_secret(&info) || tokenish(&info)) {
                     out.push((s, s + at));
                 }
             }
@@ -247,7 +318,9 @@ fn short_flag_ranges(c: &[char], out: &mut Vec<(usize, usize)>) {
             if c[vs..ve].contains(&':') {
                 out.push((vs, ve));
             }
-        } else if word == "-p" && has(&["login"]) && has(&["docker", "podman"]) {
+        } else if word == "-p"
+            && ((has(&["login"]) && has(&["docker", "podman"])) || has(&["sshpass"]))
+        {
             let (vs, ve) = value_range(c, next(e));
             if ve > vs {
                 out.push((vs, ve));
@@ -255,7 +328,7 @@ fn short_flag_ranges(c: &[char], out: &mut Vec<(usize, usize)>) {
         } else if word.len() > 2
             && word.starts_with("-p")
             && !word.starts_with("--")
-            && has(&["mysql", "mysqldump", "mariadb", "mariadb-dump"])
+            && has(&["mysql", "mysqldump", "mariadb", "mariadb-dump", "sshpass"])
         {
             let off = raw.len() - word.len() + 2;
             let start = s + raw[..off].chars().count();
@@ -264,10 +337,45 @@ fn short_flag_ranges(c: &[char], out: &mut Vec<(usize, usize)>) {
                 out.push((vs, ve));
             }
         }
+        if has(&["configure"]) && has(&["set"]) && sensitive_name(&word.chars().collect::<Vec<_>>())
+        {
+            let (vs, ve) = value_range(c, next(e));
+            if ve > vs {
+                out.push((vs, ve));
+            }
+        }
         seen.push(
             word.trim_end_matches(|x| is_quote(x) || x == ';')
                 .to_string(),
         );
+    }
+}
+
+/// A long key-looking word: URL-safe characters, with both letters and digits.
+fn tokenish(w: &str) -> bool {
+    w.chars().count() >= 32
+        && w.chars()
+            .all(|x| x.is_ascii_alphanumeric() || matches!(x, '_' | '-' | '+' | '/' | '=' | '.'))
+        && w.chars().any(|x| x.is_ascii_digit())
+        && w.chars().any(|x| x.is_ascii_alphabetic())
+}
+
+/// A long token-looking word right after an auth-ish word (`authorization <hex>`).
+fn long_after_auth_ranges(c: &[char], out: &mut Vec<(usize, usize)>) {
+    let mut prev_auth = false;
+    for (s, e) in words(c) {
+        let raw: String = c[s..e].iter().collect();
+        let word = raw.trim_matches(|x: char| is_quote(x) || matches!(x, ',' | ';' | ')' | '('));
+        if prev_auth && tokenish(word) {
+            out.push((s, e));
+        }
+        let lower = word.trim_end_matches(':').to_lowercase();
+        prev_auth = [
+            "auth", "bearer", "token", "apikey", "api-key", "secret", "password", "passwd",
+            "basic", "key",
+        ]
+        .iter()
+        .any(|k| lower.contains(k));
     }
 }
 
@@ -308,9 +416,38 @@ fn token_ranges(c: &[char], out: &mut Vec<(usize, usize)>) {
     }
 }
 
+/// `prefix` followed by a URL-safe body of at least `min_body` characters with a digit.
+fn body_secret(w: &str, prefix: &str, min_body: usize) -> bool {
+    w.strip_prefix(prefix).is_some_and(|b| {
+        b.chars().count() >= min_body
+            && b.chars()
+                .all(|x| x.is_ascii_alphanumeric() || matches!(x, '_' | '-' | '.' | '='))
+            && b.chars().any(|x| x.is_ascii_digit())
+    })
+}
+
 fn shaped_secret(w: &str) -> bool {
     let n = w.chars().count();
-    (w.starts_with("sk-") && n >= 10)
+    [
+        ("github_pat_", 20),
+        ("glpat-", 16),
+        ("npm_", 30),
+        ("pypi-", 30),
+        ("sk_", 24),
+        ("SG.", 30),
+        ("xapp-", 10),
+        ("hf_", 30),
+        ("dop_v1_", 30),
+        ("ya29.", 30),
+    ]
+    .iter()
+    .any(|(p, m)| body_secret(w, p, *m))
+        || [
+            "sk_live_", "sk_test_", "pk_live_", "pk_test_", "rk_live_", "rk_test_",
+        ]
+        .iter()
+        .any(|p| body_secret(w, p, 10))
+        || (w.starts_with("sk-") && n >= 10)
         || (["ghp_", "gho_", "ghu_", "ghs_", "ghr_"]
             .iter()
             .any(|p| w.starts_with(p))
@@ -344,6 +481,7 @@ pub fn redact(input: &str) -> String {
     userinfo_ranges(&c, &mut ranges);
     short_flag_ranges(&c, &mut ranges);
     token_ranges(&c, &mut ranges);
+    long_after_auth_ranges(&c, &mut ranges);
     ranges.sort_unstable();
     let mut out = String::with_capacity(input.len());
     let mut pos = 0;
@@ -379,23 +517,36 @@ fn first<'a>(v: &'a Value, keys: &[&str]) -> Option<&'a Value> {
     keys.iter().find_map(|k| v.get(*k)).filter(|x| !x.is_null())
 }
 
-/// Args as compact JSON, minus keys that only carry UI noise.
-fn compact_args(input: &Value) -> String {
-    match input.as_object() {
-        Some(o) => {
-            let kept: serde_json::Map<String, Value> = o
-                .iter()
-                .filter(|(k, _)| !NOISE_ARGS.contains(&k.as_str()))
-                .map(|(k, v)| (k.clone(), v.clone()))
-                .collect();
-            Value::Object(kept).to_string()
+const NOISE_ARGS: [&str; 2] = ["toolSummary", "WaitMsBeforeAsync"];
+
+/// Decoded `key=value` text for args with no known summary key. Secret-named keys are masked
+/// here by structure; the text is redacted again by `FeedEvent::new`.
+fn render_args(prefix: &str, v: &Value, out: &mut Vec<String>) {
+    match v {
+        Value::Object(o) => {
+            for (k, x) in o.iter().filter(|(k, _)| !NOISE_ARGS.contains(&k.as_str())) {
+                let name = if prefix.is_empty() {
+                    k.clone()
+                } else {
+                    format!("{prefix}.{k}")
+                };
+                if sensitive_name(&k.chars().collect::<Vec<_>>()) {
+                    out.push(format!("{name}={REDACTED}"));
+                } else {
+                    render_args(&name, x, out);
+                }
+            }
         }
-        None => input.to_string(),
+        Value::Array(a) => a.iter().for_each(|x| render_args(prefix, x, out)),
+        Value::String(t) if prefix.is_empty() => out.push(t.clone()),
+        Value::String(t) => out.push(format!("{prefix}={t}")),
+        Value::Null => {}
+        other if prefix.is_empty() => out.push(other.to_string()),
+        other => out.push(format!("{prefix}={other}")),
     }
 }
 
-const NOISE_ARGS: [&str; 2] = ["toolSummary", "WaitMsBeforeAsync"];
-
+/// Raw (unredacted) summary text; `FeedEvent::new` is the only place it is cleaned.
 fn summarize(input: &Value) -> String {
     let known = [
         "command",
@@ -424,9 +575,15 @@ fn summarize(input: &Value) -> String {
                 .and_then(Value::as_str)
                 .filter(|s| !s.trim().is_empty())
         })
-        .map_or_else(|| compact_args(input), str::to_string);
-    let line = one_line(cut(&raw, MAX_RAW_BYTES));
-    cut(&redact(&line), MAX_SUMMARY_BYTES).to_string()
+        .map_or_else(
+            || {
+                let mut parts = Vec::new();
+                render_args("", input, &mut parts);
+                parts.join(" ")
+            },
+            str::to_string,
+        );
+    raw
 }
 
 fn failed(resp: &Value) -> bool {
@@ -477,11 +634,9 @@ pub fn parse_hook(json: &str) -> Option<FeedEvent> {
     let tc = v.get("toolCall").filter(|t| t.is_object());
     let pick = |keys: &[&str]| tc.and_then(|t| first(t, keys)).or_else(|| first(&v, keys));
     let tool = pick(&["tool_name", "toolName", "name"])?.as_str()?;
-    let tool = one_line(cut(tool, MAX_RAW_BYTES));
-    if tool.is_empty() {
+    if tool.trim().is_empty() {
         return None;
     }
-    let tool = cut(&redact(&tool), MAX_TOOL_BYTES).to_string();
     let summary = pick(&["tool_input", "toolInput", "input", "arguments", "args"])
         .map(summarize)
         .unwrap_or_default();
@@ -508,13 +663,14 @@ pub fn parse_hook(json: &str) -> Option<FeedEvent> {
     let at_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
-    Some(FeedEvent {
+    let id = tc.and_then(call_id).or_else(|| call_id(&v));
+    Some(FeedEvent::new(
         tool,
-        summary,
+        &summary,
         outcome,
         at_ms,
-        call_id: tc.and_then(call_id).or_else(|| call_id(&v)),
-    })
+        id.as_deref(),
+    ))
 }
 
 /// Compact JSON for the whiteboard value; fields are pre-bounded so it stays under 4 KiB.

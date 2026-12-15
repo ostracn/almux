@@ -436,6 +436,9 @@ fn parse_board_set(rest: &[&str]) -> Result<Command, String> {
     if key.trim().is_empty() || value.trim().is_empty() {
         return Err(USAGE.to_string());
     }
+    if locus_mux::workspace::is_reserved_key(&key) {
+        return Err("keys starting with `feed/` are reserved for the tool-use feed".to_string());
+    }
     Ok(Command::BoardSet {
         workspace_id,
         author_pane,

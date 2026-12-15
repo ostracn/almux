@@ -159,6 +159,9 @@ pub struct WorkspaceManager {
     next_board_seq: u64,
     #[serde(skip)]
     feed_seq: BTreeMap<(WorkspaceId, PaneId), u64>,
+    /// Keys created by `feed_post`; only these are ever replaced or evicted by the feed.
+    #[serde(skip)]
+    feed_owned: BTreeSet<(WorkspaceId, String)>,
     #[serde(default)]
     revision: u64,
     active_workspace: Option<WorkspaceId>,
@@ -534,7 +537,21 @@ impl WorkspaceManager {
             .unwrap_or(0)
     }
 
+    /// Write a board entry. The entry is hand-written from now on, even under a `feed/` key.
     pub fn whiteboard_set(
+        &mut self,
+        ws_id: WorkspaceId,
+        key: String,
+        value: String,
+        author_pane: Option<PaneId>,
+        pinned: bool,
+    ) -> Result<WhiteboardEntry, String> {
+        let entry = self.whiteboard_put(ws_id, key, value, author_pane, pinned)?;
+        self.feed_owned.remove(&(ws_id, entry.key.clone()));
+        Ok(entry)
+    }
+
+    fn whiteboard_put(
         &mut self,
         ws_id: WorkspaceId,
         key: String,
@@ -571,6 +588,7 @@ impl WorkspaceManager {
             match victim {
                 Some(old_key) => {
                     ws.whiteboard.remove(&old_key);
+                    self.feed_owned.remove(&(ws_id, old_key));
                 }
                 None => {
                     return Err(format!(
@@ -600,8 +618,10 @@ impl WorkspaceManager {
 
     /// Post a tool-use feed entry for `pane`. Returns `None` when the entry was dropped.
     ///
-    /// A full board evicts only the oldest `feed/` entry; if there is none the new
-    /// entry is dropped and nothing else changes. Counters live in memory only.
+    /// Feed entries are tracked as owned: only they are replaced (same call id) or evicted
+    /// (oldest unpinned first when the board is full). A hand-written entry under a `feed/`
+    /// key is never overwritten, unpinned or evicted; a taken key is skipped. Counters live
+    /// in memory only and are re-derived from existing keys.
     pub fn feed_post(
         &mut self,
         ws_id: WorkspaceId,
@@ -617,13 +637,15 @@ impl WorkspaceManager {
         if value.trim().is_empty() {
             return Err("feed value must not be empty".to_string());
         }
+        let prefix = format!("feed/{pane}/");
+        let owned = &self.feed_owned;
         if let Some(call) = FeedCall::parse(&value) {
-            let prefix = format!("feed/{pane}/");
             // Only this pane's feed keys are scanned (the board caps them anyway).
             let found = ws
                 .whiteboard
                 .range(prefix.clone()..)
                 .take_while(|(k, _)| k.starts_with(&prefix))
+                .filter(|(k, _)| owned.contains(&(ws_id, (*k).clone())))
                 .find(|(_, e)| FeedCall::parse(&e.value).is_some_and(|c| c.id == call.id))
                 .map(|(k, e)| (k.clone(), e.pinned, FeedCall::parse(&e.value)));
             if let Some((key, pinned, old)) = found {
@@ -632,7 +654,7 @@ impl WorkspaceManager {
                     return Ok(ws.whiteboard.get(&key).cloned());
                 }
                 return self
-                    .whiteboard_set(ws_id, key, value, Some(pane), pinned)
+                    .whiteboard_put(ws_id, key, value, Some(pane), pinned)
                     .map(Some);
             }
         }
@@ -640,19 +662,36 @@ impl WorkspaceManager {
             let victim = ws
                 .whiteboard
                 .values()
-                .filter(|e| !e.pinned && e.key.starts_with("feed/"))
+                .filter(|e| !e.pinned && owned.contains(&(ws_id, e.key.clone())))
                 .min_by_key(|e| (e.order_seq, e.key.clone()))
                 .map(|e| e.key.clone());
             let Some(old_key) = victim else {
                 return Ok(None);
             };
             ws.whiteboard.remove(&old_key);
+            self.feed_owned.remove(&(ws_id, old_key));
         }
-        let seq = self.feed_seq.entry((ws_id, pane)).or_insert(0);
-        *seq += 1;
-        let key = format!("feed/{pane}/{:010}", *seq);
-        self.whiteboard_set(ws_id, key, value, Some(pane), false)
-            .map(Some)
+        let seq = match self.feed_seq.get(&(ws_id, pane)) {
+            Some(n) => *n,
+            None => ws
+                .whiteboard
+                .range(prefix.clone()..)
+                .take_while(|(k, _)| k.starts_with(&prefix))
+                .filter_map(|(k, _)| k[prefix.len()..].parse::<u64>().ok())
+                .max()
+                .unwrap_or(0),
+        };
+        // Skip keys somebody else holds; bounded so a hostile board cannot loop forever.
+        let free = (1..=MAX_FEED_KEY_SKIPS)
+            .map(|d| (seq + d, format!("{prefix}{:010}", seq + d)))
+            .find(|(_, k)| !ws.whiteboard.contains_key(k));
+        let Some((next, key)) = free else {
+            return Ok(None);
+        };
+        self.feed_seq.insert((ws_id, pane), next);
+        let entry = self.whiteboard_put(ws_id, key.clone(), value, Some(pane), false)?;
+        self.feed_owned.insert((ws_id, key));
+        Ok(Some(entry))
     }
 
     pub fn whiteboard_get(
@@ -682,6 +721,7 @@ impl WorkspaceManager {
         };
         let norm_key = cap_utf8(key.trim().to_string(), MAX_WHITEBOARD_KEY_BYTES);
         let removed = ws.whiteboard.remove(&norm_key).is_some();
+        self.feed_owned.remove(&(ws_id, norm_key));
         if removed {
             self.revision += 1;
         }
@@ -694,12 +734,15 @@ impl WorkspaceManager {
         };
         let removed = ws.whiteboard.len();
         ws.whiteboard.clear();
+        self.feed_owned.retain(|(w, _)| *w != ws_id);
         if removed > 0 {
             self.revision += 1;
         }
         Ok(removed)
     }
 }
+
+const MAX_FEED_KEY_SKIPS: u64 = 1024;
 
 /// The call id and finished-ness of a feed value, when it carries an `id`.
 struct FeedCall {
@@ -714,4 +757,11 @@ impl FeedCall {
         let done = matches!(v.get("outcome")?.as_str(), Some("ok" | "failed"));
         Some(Self { id, done })
     }
+}
+
+/// Keys under this prefix belong to the tool-use feed and are refused from user writes.
+pub const FEED_KEY_PREFIX: &str = "feed/";
+
+pub fn is_reserved_key(key: &str) -> bool {
+    key.trim().starts_with(FEED_KEY_PREFIX)
 }
