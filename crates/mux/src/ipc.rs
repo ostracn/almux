@@ -74,6 +74,11 @@ pub enum IpcCommand {
     WhiteboardClear {
         workspace_id: WorkspaceId,
     },
+    FeedPost {
+        workspace_id: WorkspaceId,
+        pane_id: PaneId,
+        value: String,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -355,6 +360,15 @@ fn dispatch(manager: &Arc<Mutex<WorkspaceManager>>, cmd: IpcCommand) -> IpcRespo
         }
         IpcCommand::WhiteboardClear { workspace_id } => match mgr.whiteboard_clear(workspace_id) {
             Ok(removed) => IpcResponse::WhiteboardCleared { removed },
+            Err(message) => IpcResponse::Error { message },
+        },
+        IpcCommand::FeedPost {
+            workspace_id,
+            pane_id,
+            value,
+        } => match mgr.feed_post(workspace_id, pane_id, value) {
+            Ok(Some(entry)) => IpcResponse::WhiteboardEntry { entry },
+            Ok(None) => IpcResponse::Ok,
             Err(message) => IpcResponse::Error { message },
         },
     }
