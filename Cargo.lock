@@ -2891,6 +2891,7 @@ dependencies = [
  "embed-resource",
  "gpui",
  "gpui_platform",
+ "locus-feed",
  "locus-mux",
  "locus-pty",
  "pool",
