@@ -140,6 +140,11 @@ impl Theme {
         with_alpha(BG_PANEL_HEX, if self.frosted { 0xa8 } else { 0xff })
     }
 
+    /// Dropdown menus stay opaque even when frosted so text behind never shows through.
+    pub fn bg_dropdown(&self) -> Rgba {
+        with_alpha(BG_PANEL_HEX, 0xff)
+    }
+
     pub fn bg_pane(&self) -> Rgba {
         with_alpha(BG_PANE_HEX, self.bg_pane_alpha())
     }

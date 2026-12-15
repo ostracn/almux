@@ -281,7 +281,7 @@ impl AlmuxView {
             .w(px(280.))
             .py(Space::xs())
             .rounded(Radius::md())
-            .bg(t.bg_panel())
+            .bg(t.bg_dropdown())
             .border_1()
             .border_color(t.border_focus())
             .flex()
