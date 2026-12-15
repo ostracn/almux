@@ -6,6 +6,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+locus-feed = { path = "../feed" }
 locus-mux = { path = "../mux" }
 locus-pty = { path = "../pty" }
 creds = { path = "../creds" }
