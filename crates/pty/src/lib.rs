@@ -6,7 +6,11 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use locus_mux::osc::{OscEvent, OscParser};
+use locus_mux::workspace::AgentKind;
 use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
+
+mod agent;
+pub use agent::{detect_agent_in_tree, snapshot_processes, ProcInfo};
 
 pub const DEFAULT_SCROLLBACK_LINES: usize = 500;
 
@@ -283,6 +287,19 @@ impl PtySession {
     pub fn drain_events(&self) -> Vec<OscEvent> {
         let mut q = self.events.lock().unwrap_or_else(|e| e.into_inner());
         std::mem::take(&mut *q)
+    }
+
+    /// OS pid of the pane's root process.
+    pub fn root_pid(&self) -> Option<u32> {
+        self.child
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .process_id()
+    }
+
+    /// Agent running below this pane's shell, from a fresh process-table snapshot.
+    pub fn detect_agent(&self) -> Option<AgentKind> {
+        detect_agent_in_tree(self.root_pid()?, &snapshot_processes())
     }
 
     pub fn is_alive(&self) -> bool {

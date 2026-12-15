@@ -11,6 +11,7 @@ Pure-Rust, MIT-licensed native **GPUI** terminal multiplexer for agentic work â€
 - **Vertical workspaces & split panes**:
   - Horizontally and vertically scrollable split canvas with readable pane minimum dimensions so opening many sessions stays usable.
   - One-click isolated git worktree workspaces (`+wt`), live branch & `+insertions / -deletions` counters, and a toggleable `Git Diff` drawer (`Ctrl+Shift+G`).
+- **Process-based agent detection**: panes running `claude`, `codex` or `agy` show their agent badge even when the CLI sets no terminal title (the pane's process tree is scanned about every 2s; a terminal title hint always wins).
 - **CLI & loopback IPC**: Control live workspaces, splits, focus, notifications, and git diffs from any shell or agent script.
 
 ## Keyboard Shortcuts

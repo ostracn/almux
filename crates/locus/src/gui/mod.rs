@@ -1,3 +1,4 @@
+mod agent_poll;
 mod menu;
 mod panels;
 
@@ -47,6 +48,8 @@ pub(super) struct LocusView {
     pub(super) zoomed_pane: Option<PaneId>,
     pub(super) rss_label: String,
     last_rss_refresh: Instant,
+    proc_agents: agent_poll::Detected,
+    title_agents: std::collections::HashSet<PaneId>,
     pub(super) last_activity: BTreeMap<PaneId, Instant>,
     pub(super) cached_snapshots: BTreeMap<PaneId, (u64, Arc<ScreenSnapshot>)>,
     pub(super) palette_query: String,
@@ -165,6 +168,8 @@ impl LocusView {
         })
         .detach();
 
+        let proc_agents = agent_poll::spawn_poller(Arc::downgrade(&ptys));
+
         Self {
             home,
             manager,
@@ -184,6 +189,8 @@ impl LocusView {
                 .map(format_mib)
                 .unwrap_or_else(|| "n/a".to_string()),
             last_rss_refresh: Instant::now(),
+            proc_agents,
+            title_agents: std::collections::HashSet::new(),
             last_activity: BTreeMap::new(),
             cached_snapshots: BTreeMap::new(),
             palette_query: String::new(),
@@ -231,6 +238,7 @@ impl LocusView {
             self.last_pty_gens.remove(&pid);
             self.last_pty_sizes.remove(&pid);
             self.last_activity.remove(&pid);
+            self.title_agents.remove(&pid);
             self.cached_snapshots.remove(&pid);
             if self.zoomed_pane == Some(pid) {
                 self.zoomed_pane = None;
@@ -258,6 +266,11 @@ impl LocusView {
             }
         }
 
+        let proc_detected = self
+            .proc_agents
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         let ws_ids: Vec<WorkspaceId> = mgr.workspaces().iter().map(|w| w.id).collect();
         for ws_id in &ws_ids {
             let pane_ids: Vec<PaneId> = mgr
@@ -283,11 +296,23 @@ impl LocusView {
                                 pane.alive = alive;
                                 dirty = true;
                             }
+                            if let Some(det) = proc_detected.get(&pid) {
+                                let next = agent_poll::resolve_agent(
+                                    pane.agent,
+                                    self.title_agents.contains(&pid),
+                                    *det,
+                                );
+                                if pane.agent != next {
+                                    pane.agent = next;
+                                    dirty = true;
+                                }
+                            }
                             for ev in events {
                                 match ev {
                                     OscEvent::Title(title) => {
                                         if let Some(agent) = detect_agent_from_hint(&title) {
                                             pane.agent = Some(agent);
+                                            self.title_agents.insert(pid);
                                         }
                                         pane.title = title;
                                     }

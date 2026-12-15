@@ -9,6 +9,7 @@ publish.workspace = true
 locus-mux = { path = "../mux" }
 portable-pty.workspace = true
 vt100.workspace = true
+sysinfo.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
