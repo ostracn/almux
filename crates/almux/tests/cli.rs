@@ -427,4 +427,21 @@ fn cli_parses_board_set_ls_rm_and_clear_commands() {
     );
     assert!(parse_args(&args(&["board", "set", "only-key"])).is_err());
     assert!(parse_args(&args(&["board", "rm"])).is_err());
+    assert_eq!(
+        parse_args(&args(&[
+            "board",
+            "set",
+            "cmd",
+            "cargo",
+            "test",
+            "--workspace"
+        ])),
+        Ok(Command::BoardSet {
+            workspace_id: None,
+            author_pane: None,
+            pinned: false,
+            key: "cmd".into(),
+            value: "cargo test --workspace".into(),
+        })
+    );
 }

@@ -364,29 +364,32 @@ fn parse_board_set(rest: &[&str]) -> Result<Command, String> {
     let mut value_parts = Vec::new();
     let mut i = 0;
     while i < rest.len() {
-        match rest[i] {
-            "--workspace" => {
-                i += 1;
-                workspace_id = Some(
-                    rest.get(i)
-                        .ok_or_else(|| USAGE.to_string())?
-                        .parse()
-                        .map_err(|_| USAGE.to_string())?,
-                );
+        if key.is_none() {
+            match rest[i] {
+                "--workspace" => {
+                    i += 1;
+                    workspace_id = Some(
+                        rest.get(i)
+                            .ok_or_else(|| USAGE.to_string())?
+                            .parse()
+                            .map_err(|_| USAGE.to_string())?,
+                    );
+                }
+                "--pane" => {
+                    i += 1;
+                    author_pane = Some(
+                        rest.get(i)
+                            .ok_or_else(|| USAGE.to_string())?
+                            .parse()
+                            .map_err(|_| USAGE.to_string())?,
+                    );
+                }
+                "--pin" => pinned = true,
+                other if other.starts_with('-') => return Err(USAGE.to_string()),
+                word => key = Some(word.to_string()),
             }
-            "--pane" => {
-                i += 1;
-                author_pane = Some(
-                    rest.get(i)
-                        .ok_or_else(|| USAGE.to_string())?
-                        .parse()
-                        .map_err(|_| USAGE.to_string())?,
-                );
-            }
-            "--pin" => pinned = true,
-            other if other.starts_with('-') && key.is_none() => return Err(USAGE.to_string()),
-            word if key.is_none() => key = Some(word.to_string()),
-            word => value_parts.push(word),
+        } else {
+            value_parts.push(rest[i]);
         }
         i += 1;
     }
@@ -699,10 +702,17 @@ pub async fn run_ipc_command(home: &Path, cmd: &Command) -> Result<String, Strin
             value,
         } => {
             let ws_id = resolve_ws(*workspace_id)?;
+            let env_ws = std::env::var("ALMUX_WORKSPACE")
+                .ok()
+                .and_then(|s| s.parse::<WorkspaceId>().ok());
             let author = (*author_pane).or_else(|| {
-                std::env::var("ALMUX_PANE")
-                    .ok()
-                    .and_then(|s| s.parse().ok())
+                if env_ws == Some(ws_id) {
+                    std::env::var("ALMUX_PANE")
+                        .ok()
+                        .and_then(|s| s.parse().ok())
+                } else {
+                    None
+                }
             });
             match client
                 .send(&IpcCommand::WhiteboardSet {
