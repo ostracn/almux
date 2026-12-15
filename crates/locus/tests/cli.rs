@@ -465,3 +465,18 @@ fn skill_text_says_state_is_partly_persisted() {
         assert!(s.contains(cmd), "{cmd}");
     }
 }
+
+#[test]
+fn board_set_rejects_the_reserved_feed_prefix_with_a_clear_error() {
+    let args: Vec<String> = ["board", "set", "feed/1/0000000001", "mine"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    let err = locus::cli::parse_args(&args).unwrap_err();
+    assert!(err.contains("reserved"), "{err}");
+    let ok: Vec<String> = ["board", "set", "feedback", "fine"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    assert!(locus::cli::parse_args(&ok).is_ok());
+}
