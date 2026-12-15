@@ -81,3 +81,11 @@ fn measure_per_pane_ram_efficiency_beats_jcode_ten_mb_per_session_budget() {
     assert!(mgr.workspaces().is_empty());
     assert_eq!(PathBuf::from(dir.path()), dir.path());
 }
+
+#[test]
+fn format_mib_handles_zero_fractional_and_large_values() {
+    assert_eq!(format_mib(0), "0.0 MB");
+    assert_eq!(format_mib(512 * 1024), "0.5 MB");
+    assert_eq!(format_mib(10 * 1024 * 1024), "10.0 MB");
+    assert_eq!(format_mib(1536 * 1024 * 1024), "1536.0 MB");
+}
