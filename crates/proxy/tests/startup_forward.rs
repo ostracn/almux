@@ -61,6 +61,7 @@ async fn the_startup_workers_rewritten_body_is_what_reaches_upstream() {
             compaction: Default::default(),
             mode: Mode::Fallback,
             cooldown_minutes: 30.0,
+            codex_logins: vec![],
             keepalive: Default::default(),
             logins: vec![LoginConfig {
                 name: "a".into(),

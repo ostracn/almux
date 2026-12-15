@@ -58,7 +58,16 @@ pub struct Config {
     pub mode: Mode,
     pub cooldown_minutes: f64,
     pub logins: Vec<LoginConfig>,
+    /// `[[codex_login]]` entries: `dir` is a CODEX_HOME-style directory holding `auth.json`.
+    pub codex_logins: Vec<LoginConfig>,
 }
+
+/// Store key for a Codex login; Claude logins are keyed by their bare name.
+pub fn codex_key(name: &str) -> String {
+    format!("{CODEX_PREFIX}{name}")
+}
+
+pub const CODEX_PREFIX: &str = "codex:";
 
 #[derive(Debug)]
 pub struct ConfigError(pub String);
@@ -83,6 +92,8 @@ struct Raw {
     compaction: Compaction,
     #[serde(default, rename = "login")]
     logins: Vec<LoginConfig>,
+    #[serde(default, rename = "codex_login")]
+    codex_logins: Vec<LoginConfig>,
 }
 
 pub fn parse(text: &str) -> Result<Config, ConfigError> {
@@ -95,12 +106,35 @@ pub fn parse(text: &str) -> Result<Config, ConfigError> {
             )));
         }
     }
+    for login in &raw.logins {
+        if login.name.contains(':') {
+            return Err(ConfigError(format!(
+                "login name '{}' must not contain ':' (the 'codex:' prefix is reserved)",
+                login.name
+            )));
+        }
+    }
+    for (i, login) in raw.codex_logins.iter().enumerate() {
+        if login.name.contains(':') {
+            return Err(ConfigError(format!(
+                "codex_login name '{}' must not contain ':'",
+                login.name
+            )));
+        }
+        if raw.codex_logins[..i].iter().any(|o| o.name == login.name) {
+            return Err(ConfigError(format!(
+                "duplicate codex_login name '{}'",
+                login.name
+            )));
+        }
+    }
     Ok(Config {
         keepalive: raw.keepalive,
         compaction: raw.compaction,
         mode: raw.mode,
         cooldown_minutes: raw.cooldown_minutes.unwrap_or(30.0),
         logins: raw.logins,
+        codex_logins: raw.codex_logins,
     })
 }
 

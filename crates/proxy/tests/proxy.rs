@@ -172,6 +172,7 @@ impl Rig {
             compaction: Default::default(),
             mode: Mode::Fallback,
             cooldown_minutes: 30.0,
+            codex_logins: vec![],
             keepalive: Default::default(),
             logins: vec![login("a", &dir_a), login("b", &dir_b)],
         };
@@ -957,6 +958,7 @@ async fn upstream_is_released_when_the_client_disconnects() {
         compaction: Default::default(),
         mode: Mode::Fallback,
         cooldown_minutes: 30.0,
+        codex_logins: vec![],
         keepalive: Default::default(),
         logins: vec![LoginConfig {
             name: "a".into(),
@@ -1043,6 +1045,7 @@ fn missing_logins_names_each_login_whose_credentials_file_is_absent() {
         compaction: Default::default(),
         mode: Mode::Fallback,
         cooldown_minutes: 30.0,
+        codex_logins: vec![],
         keepalive: Default::default(),
         logins: vec![
             login("ok", &home.path().join("present").to_string_lossy()),

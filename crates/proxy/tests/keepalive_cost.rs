@@ -67,6 +67,7 @@ async fn a_ping_keeps_the_sessions_cost_estimate() {
             compaction: Default::default(),
             mode: Mode::Fallback,
             cooldown_minutes: 30.0,
+            codex_logins: vec![],
             keepalive: Keepalive {
                 enabled: true,
                 manual_timers: true,
