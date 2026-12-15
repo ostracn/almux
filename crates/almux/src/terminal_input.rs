@@ -7,10 +7,14 @@ pub enum AppShortcut {
     ToggleDiff,
     ToggleBoard,
     ToggleOverview,
+    TogglePalette,
     ToggleFrost,
     ResizeShrink,
     ResizeGrow,
+    ScrollUp,
+    ScrollDown,
     NextUnread,
+    CopyBuffer,
     PasteClipboard,
 }
 
@@ -41,10 +45,12 @@ pub fn map_keystroke(
             "g" => return InputAction::Shortcut(AppShortcut::ToggleDiff),
             "b" => return InputAction::Shortcut(AppShortcut::ToggleBoard),
             "o" => return InputAction::Shortcut(AppShortcut::ToggleOverview),
+            "p" => return InputAction::Shortcut(AppShortcut::TogglePalette),
             "t" => return InputAction::Shortcut(AppShortcut::ToggleFrost),
             "h" => return InputAction::Shortcut(AppShortcut::ResizeShrink),
             "l" => return InputAction::Shortcut(AppShortcut::ResizeGrow),
             "i" => return InputAction::Shortcut(AppShortcut::NextUnread),
+            "c" => return InputAction::Shortcut(AppShortcut::CopyBuffer),
             "v" => return InputAction::Shortcut(AppShortcut::PasteClipboard),
             _ => {}
         }
@@ -101,8 +107,20 @@ pub fn map_keystroke(
         "home" => return InputAction::WritePty(b"\x1b[H".to_vec()),
         "end" => return InputAction::WritePty(b"\x1b[F".to_vec()),
         "delete" => return InputAction::WritePty(b"\x1b[3~".to_vec()),
-        "pageup" => return InputAction::WritePty(b"\x1b[5~".to_vec()),
-        "pagedown" => return InputAction::WritePty(b"\x1b[6~".to_vec()),
+        "pageup" => {
+            return if shift && !control && !alt {
+                InputAction::Shortcut(AppShortcut::ScrollUp)
+            } else {
+                InputAction::WritePty(b"\x1b[5~".to_vec())
+            };
+        }
+        "pagedown" => {
+            return if shift && !control && !alt {
+                InputAction::Shortcut(AppShortcut::ScrollDown)
+            } else {
+                InputAction::WritePty(b"\x1b[6~".to_vec())
+            };
+        }
         _ => {}
     }
 

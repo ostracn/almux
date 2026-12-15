@@ -3,6 +3,7 @@ use std::time::{Duration, Instant};
 
 use almux::embedded_proxy::resolve_or_start_proxy;
 use almux::layout::compute_pane_grid_sizes;
+use almux::palette::{build_palette_entries, filter_palette, PaletteAction};
 use almux::terminal_input::{insert_cursor_marker, map_keystroke, AppShortcut, InputAction};
 use almux::theme::{load_ui_prefs, save_ui_prefs, Radius, Space, Theme, UiPrefs};
 use almux_mux::workspace::{SplitAxis, SplitNode};
@@ -100,6 +101,22 @@ fn terminal_input_maps_printable_special_ctrl_and_app_shortcuts() {
     assert_eq!(
         map_keystroke("o", None, true, true, false),
         InputAction::Shortcut(AppShortcut::ToggleOverview)
+    );
+    assert_eq!(
+        map_keystroke("p", None, true, true, false),
+        InputAction::Shortcut(AppShortcut::TogglePalette)
+    );
+    assert_eq!(
+        map_keystroke("c", None, true, true, false),
+        InputAction::Shortcut(AppShortcut::CopyBuffer)
+    );
+    assert_eq!(
+        map_keystroke("pageup", None, false, true, false),
+        InputAction::Shortcut(AppShortcut::ScrollUp)
+    );
+    assert_eq!(
+        map_keystroke("pagedown", None, false, true, false),
+        InputAction::Shortcut(AppShortcut::ScrollDown)
     );
     assert_eq!(
         map_keystroke("h", None, true, true, false),
@@ -283,4 +300,29 @@ fn compute_pane_grid_sizes_splits_proportionally_and_handles_edge_bounds() {
     let degenerate = compute_pane_grid_sizes(&single, f32::NAN, -50.0);
     let (c_min, r_min) = degenerate[&1];
     assert!(c_min >= 20 && r_min >= 6);
+}
+
+#[test]
+fn command_palette_fuzzy_ranks_actions_and_live_workspaces() {
+    let mut mgr = almux_mux::workspace::WorkspaceManager::new();
+    let (ws_id, _) = mgr.create_workspace("billing-api", std::path::PathBuf::from("."));
+    let workspaces: Vec<_> = mgr.workspaces().into_iter().cloned().collect();
+    let entries = build_palette_entries(&workspaces);
+
+    // Empty query returns full catalog.
+    assert_eq!(filter_palette(&entries, "").len(), entries.len());
+
+    // Fuzzy query "glass" ranks Toggle Frosted Glass first.
+    let glass = filter_palette(&entries, "glass");
+    assert!(!glass.is_empty());
+    assert_eq!(glass[0].action, PaletteAction::ToggleGlass);
+
+    // Dynamic workspace jump target is searchable.
+    let billing = filter_palette(&entries, "billing");
+    assert!(billing
+        .iter()
+        .any(|e| e.action == PaletteAction::FocusWorkspace(ws_id)));
+
+    // Unmatched gibberish returns empty cleanly.
+    assert!(filter_palette(&entries, "zzzzqqqqxxxx").is_empty());
 }
