@@ -17,17 +17,24 @@ fn detects_renamed_codex_child_then_none_after_exit() {
         "codex.exe",
         ".\\codex.exe -n 30 127.0.0.1\r",
     );
-    #[cfg(not(windows))]
-    let (src, name, cmdline) = (
-        std::path::PathBuf::from("/bin/sleep"),
-        "codex",
-        "./codex 30\n",
-    );
-    let bin = dir.path().join(name);
-    if std::fs::copy(&src, &bin).is_err() {
-        eprintln!("SKIP: cannot copy {} to a temp dir", src.display());
-        return;
+    #[cfg(windows)]
+    {
+        let src = &src;
+        if std::fs::copy(src, dir.path().join(name)).is_err() {
+            eprintln!("SKIP: cannot copy {} to a temp dir", src.display());
+            return;
+        }
     }
+    // A script, not a copy of /bin/sleep: that can be a multicall binary that exits on an unknown
+    // name. No `exec`, so the shell keeps its name `codex` while `sleep` runs as its child.
+    #[cfg(not(windows))]
+    let (name, cmdline) = {
+        use std::os::unix::fs::PermissionsExt;
+        let bin = dir.path().join("codex");
+        std::fs::write(&bin, "#!/bin/sh\nsleep 30\n").unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        ("codex", "./codex\n")
+    };
     let session = PtySession::spawn(PtyConfig {
         cwd: dir.path().to_path_buf(),
         ..Default::default()
