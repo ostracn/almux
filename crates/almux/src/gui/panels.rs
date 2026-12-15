@@ -2,7 +2,7 @@ use almux_mux::workspace::{AgentKind, PaneId, Workspace, WorkspaceId};
 use gpui::{div, prelude::*, px, rgba, Context, MouseButton};
 
 use crate::gui::AlmuxView;
-use crate::palette::{build_palette_entries, filter_palette};
+use crate::palette::{build_palette_entries, filter_palette, MAX_VISIBLE_PALETTE_ITEMS};
 use crate::theme::{Radius, Space};
 
 impl AlmuxView {
@@ -203,7 +203,7 @@ impl AlmuxView {
         let all = build_palette_entries(workspaces);
         let matches: Vec<_> = filter_palette(&all, &self.palette_query)
             .into_iter()
-            .take(12)
+            .take(MAX_VISIBLE_PALETTE_ITEMS)
             .cloned()
             .collect();
         let selected = self.palette_selected.min(matches.len().saturating_sub(1));

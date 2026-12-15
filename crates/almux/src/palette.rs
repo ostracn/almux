@@ -1,5 +1,8 @@
 use almux_mux::workspace::{PaneId, Workspace, WorkspaceId};
 
+/// Maximum number of matches rendered and selectable via keyboard in the Command Palette.
+pub const MAX_VISIBLE_PALETTE_ITEMS: usize = 12;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PaletteAction {
     NewWorkspace,

@@ -331,4 +331,7 @@ fn command_palette_fuzzy_ranks_actions_and_live_workspaces() {
     assert!(entries
         .iter()
         .any(|e| e.action == PaletteAction::ScrollBottom));
+    const {
+        assert!(almux::palette::MAX_VISIBLE_PALETTE_ITEMS >= 8);
+    }
 }
