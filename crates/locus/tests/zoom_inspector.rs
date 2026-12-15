@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
-use almux_mux::mailbox::MailRecipient;
-use almux_mux::workspace::{SplitAxis, WorkspaceManager};
+use locus_mux::mailbox::MailRecipient;
+use locus_mux::workspace::{SplitAxis, WorkspaceManager};
 
 #[test]
 fn workspace_split_and_focus_change_active_pane_while_previous_pane_remains_present() {
@@ -52,13 +52,13 @@ fn zoomed_pane_reconciles_against_active_pane_in_render() {
         .unwrap_or_else(|e| panic!("read {}: {e}", gui_path.display()));
 
     let render_start = src
-        .find("impl Render for AlmuxView")
-        .expect("crates/almux/src/gui/mod.rs should implement Render for AlmuxView");
+        .find("impl Render for LocusView")
+        .expect("crates/locus/src/gui/mod.rs should implement Render for LocusView");
     let render_body = &src[render_start..];
 
     let layout_pos = render_body
         .find("let zoomed_node")
-        .expect("AlmuxView::render should derive zoomed_node from self.zoomed_pane");
+        .expect("LocusView::render should derive zoomed_node from self.zoomed_pane");
     let reconcile_section = &render_body[..layout_pos];
 
     // Before building `zoomed_node` / `effective_layout`, render() must reconcile
@@ -70,7 +70,7 @@ fn zoomed_pane_reconciles_against_active_pane_in_render() {
     let checks_active_pane = reconcile_section.contains("active_pane");
     assert!(
         checks_active_pane,
-        "AlmuxView::render only checks `ws.panes.contains_key(&zpid)` and never reconciles \
+        "LocusView::render only checks `ws.panes.contains_key(&zpid)` and never reconciles \
          `self.zoomed_pane` against `ws.active_pane` before rendering `zoomed_node`; \
          splitting a zoomed pane, focusing another pane via Palette/IPC, or jumping to an \
          unread pane leaves the old pane zoomed on screen while typing goes to the hidden active_pane"

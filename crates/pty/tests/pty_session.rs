@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
-use almux_mux::osc::OscEvent;
-use almux_pty::{render_ansi_spans, CellColor, PtyConfig, PtySession};
+use locus_mux::osc::OscEvent;
+use locus_pty::{render_ansi_spans, CellColor, PtyConfig, PtySession};
 use tempfile::tempdir;
 
 #[test]
@@ -13,14 +13,14 @@ fn pty_session_injects_account_env_and_captures_vt100_output() {
         "ANTHROPIC_BASE_URL".to_string(),
         "http://127.0.0.1:7878".to_string(),
     );
-    env.insert("ALMUX_AGY_ACCOUNT".to_string(), "pro-work".to_string());
+    env.insert("LOCUS_AGY_ACCOUNT".to_string(), "pro-work".to_string());
 
     #[cfg(windows)]
     let (program, args) = (
         "cmd.exe".to_string(),
         vec![
             "/C".to_string(),
-            "echo URL=%ANTHROPIC_BASE_URL% AGY=%ALMUX_AGY_ACCOUNT%".to_string(),
+            "echo URL=%ANTHROPIC_BASE_URL% AGY=%LOCUS_AGY_ACCOUNT%".to_string(),
         ],
     );
     #[cfg(not(windows))]
@@ -28,7 +28,7 @@ fn pty_session_injects_account_env_and_captures_vt100_output() {
         "sh".to_string(),
         vec![
             "-c".to_string(),
-            "echo URL=$ANTHROPIC_BASE_URL AGY=$ALMUX_AGY_ACCOUNT".to_string(),
+            "echo URL=$ANTHROPIC_BASE_URL AGY=$LOCUS_AGY_ACCOUNT".to_string(),
         ],
     );
 

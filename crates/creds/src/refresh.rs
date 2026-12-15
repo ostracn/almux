@@ -57,7 +57,7 @@ impl Runner for SystemRunner {
     }
 }
 
-const ROUTING_ENV: [&str; 8] = [
+const ROUTING_ENV: [&str; 9] = [
     "ANTHROPIC_BASE_URL",
     "ANTHROPIC_AUTH_TOKEN",
     "ANTHROPIC_API_KEY",
@@ -65,12 +65,13 @@ const ROUTING_ENV: [&str; 8] = [
     "HTTPS_PROXY",
     "https_proxy",
     "ALMNC_UPSTREAM",
-    "ALMUX_HOME",
+    "LOCUS_HOME",
+    "ALMUX_HOME", // legacy name, still scrubbed
 ];
 
 fn is_scrubbed_prefix(name: &str) -> bool {
     let upper = name.to_ascii_uppercase();
-    upper.starts_with("ALMNC_") || upper.starts_with("ALMUX_")
+    upper.starts_with("ALMNC_") || upper.starts_with("LOCUS_") || upper.starts_with("ALMUX_")
 }
 
 fn env_to_remove(env_names: &[String]) -> Vec<String> {

@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use almux::logo::{
+use locus::logo::{
     build_locus_ico, encode_ico, logo_rects, render_icon_rgba, LogoRect, ICO_SIZES, LOGO_AMBER,
     LOGO_GRID, LOGO_ORANGE, LOGO_RED, LOGO_SEGMENTS, LOGO_TILE, LOGO_WHITE,
 };
@@ -207,7 +207,7 @@ fn committed_locus_ico_matches_the_generator() {
     let committed = std::fs::read(&path).expect("assets/locus.ico must be committed");
     assert!(
         committed == generated,
-        "assets/locus.ico is stale; regenerate with LOCUS_REGEN_ICON=1 cargo test -p almux --test logo"
+        "assets/locus.ico is stale; regenerate with LOCUS_REGEN_ICON=1 cargo test -p locus --test logo"
     );
 
     let rc =

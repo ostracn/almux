@@ -1,14 +1,14 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use almux::cli::{parse_args, run_ipc_command, Command};
+use locus::cli::{parse_args, run_ipc_command, Command};
 
 const UPSTREAM: &str = "https://api.anthropic.com";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = parse_args(&args).and_then(|cmd| match cmd {
-        Command::Gui => almux::gui::launch_gui(home(), detect_proxy_port()),
+        Command::Gui => locus::gui::launch_gui(home(), detect_proxy_port()),
         Command::Serve { port } => serve(port),
         Command::Status { json } => status(json),
         other => {
@@ -31,7 +31,11 @@ fn home() -> PathBuf {
         .or_else(|| std::env::var_os("USERPROFILE"))
         .map(PathBuf::from)
         .unwrap_or_default();
-    pool::config::almux_home(std::env::var("ALMUX_HOME").ok().as_deref(), &user_home)
+    pool::config::locus_home(
+        std::env::var("LOCUS_HOME").ok().as_deref(),
+        std::env::var("ALMUX_HOME").ok().as_deref(), // legacy name
+        &user_home,
+    )
 }
 
 fn detect_proxy_port() -> Option<u16> {
@@ -59,14 +63,14 @@ fn serve(port: u16) -> Result<(), String> {
         })
         .await
         .map_err(|e| e.to_string())?;
-        println!("almux proxy listening on {}", running.addr);
+        println!("locus proxy listening on {}", running.addr);
         tokio::signal::ctrl_c().await.map_err(|e| e.to_string())
     })
 }
 
 fn status(json: bool) -> Result<(), String> {
     let raw = std::fs::read_to_string(home().join("serve.json"))
-        .map_err(|_| "almux proxy is not running; start it with `almux serve`".to_string())?;
+        .map_err(|_| "locus proxy is not running; start it with `locus serve`".to_string())?;
     let info: serde_json::Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
     let port = info["port"].as_u64().ok_or("serve.json has no port")?;
     let key = info["key"].as_str().ok_or("serve.json has no key")?;

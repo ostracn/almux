@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use almux_mux::osc::{OscEvent, OscParser};
+use locus_mux::osc::{OscEvent, OscParser};
 use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
 
 pub const DEFAULT_SCROLLBACK_LINES: usize = 500;

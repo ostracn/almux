@@ -1,8 +1,8 @@
-use almux_mux::workspace::{AgentKind, SplitAxis, Workspace};
 use gpui::{div, prelude::*, px, Context, MouseButton, Window};
+use locus_mux::workspace::{AgentKind, SplitAxis, Workspace};
 
 use crate::gui::panels::render_locus_mark;
-use crate::gui::AlmuxView;
+use crate::gui::LocusView;
 use crate::menu_state::{menu_after, MenuEvent};
 use crate::theme::{warm_orange, Radius, Space};
 
@@ -52,7 +52,7 @@ const SECTIONS: [(&str, &[Row]); 3] = [
     ),
 ];
 
-impl AlmuxView {
+impl LocusView {
     fn run_menu_item(&mut self, item: MenuItem, window: &mut Window, cx: &mut Context<Self>) {
         match item {
             MenuItem::NewWorkspace => self.spawn_new_workspace(window, cx),

@@ -3,7 +3,7 @@ use state::Store;
 #[test]
 fn session_cwd_comes_from_the_launcher_record_and_is_none_without_one() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("almux.db");
+    let path = dir.path().join("locus.db");
     let store = Store::open(&path).unwrap();
     assert_eq!(store.session_cwd("s1"), None);
     let other = rusqlite::Connection::open(&path).unwrap();

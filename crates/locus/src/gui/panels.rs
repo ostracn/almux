@@ -1,7 +1,7 @@
-use almux_mux::workspace::{AgentKind, PaneId, Workspace, WorkspaceId};
 use gpui::{div, prelude::*, px, rgba, Context, MouseButton};
+use locus_mux::workspace::{AgentKind, PaneId, Workspace, WorkspaceId};
 
-use crate::gui::AlmuxView;
+use crate::gui::LocusView;
 use crate::logo::logo_rects;
 use crate::palette::{build_palette_entries, filter_palette, MAX_VISIBLE_PALETTE_ITEMS};
 use crate::theme::{Radius, Space};
@@ -27,7 +27,7 @@ pub(super) fn render_locus_mark(color: gpui::Rgba, size: f32) -> gpui::AnyElemen
         .into_any_element()
 }
 
-impl AlmuxView {
+impl LocusView {
     pub(super) fn render_palette_overlay(
         &self,
         workspaces: &[Workspace],
@@ -372,7 +372,7 @@ impl AlmuxView {
                     .child(
                         div()
                             .text_color(t.text_muted())
-                            .child("Run `almux skill` in any pane for whiteboard & mail commands."),
+                            .child("Run `locus skill` in any pane for whiteboard & mail commands."),
                     ),
             )
             .when_some(active_ws.filter(|w| !w.mailbox.is_empty()), |el, ws| {
@@ -394,8 +394,8 @@ impl AlmuxView {
                         )
                         .children(recent.into_iter().map(|m| {
                             let target = match m.to {
-                                almux_mux::mailbox::MailRecipient::Pane(p) => format!("p{p}"),
-                                almux_mux::mailbox::MailRecipient::All => "all".to_string(),
+                                locus_mux::mailbox::MailRecipient::Pane(p) => format!("p{p}"),
+                                locus_mux::mailbox::MailRecipient::All => "all".to_string(),
                             };
                             let subj = m
                                 .subject
@@ -479,7 +479,7 @@ impl AlmuxView {
                 el.child(
                     div()
                         .text_color(t.text_muted())
-                        .child("Empty — run `almux board set <key> <value>` from any pane."),
+                        .child("Empty — run `locus board set <key> <value>` from any pane."),
                 )
             })
             .children(entries.into_iter().map(|entry| {

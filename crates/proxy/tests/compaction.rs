@@ -148,7 +148,7 @@ impl Rig {
 }
 
 fn identify(home: &Path, session: &str, identity: &Value) {
-    let db = rusqlite::Connection::open(home.join("almux.db")).unwrap();
+    let db = rusqlite::Connection::open(home.join("locus.db")).unwrap();
     db.execute_batch(
         "CREATE TABLE IF NOT EXISTS session_identities \
          (session TEXT PRIMARY KEY, profile TEXT NOT NULL, identity TEXT NOT NULL)",
@@ -179,7 +179,7 @@ fn body(texts: &[&str]) -> Vec<u8> {
 fn fake_log() -> &'static Path {
     static LOG: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
     LOG.get_or_init(|| {
-        let dir = std::env::temp_dir().join(format!("almux-fake-almnc-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("locus-fake-almnc-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fake_almnc.py");
         let command = if cfg!(windows) {

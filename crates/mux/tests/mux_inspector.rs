@@ -2,10 +2,10 @@ use std::path::Path;
 use std::process::Command;
 use std::sync::{Arc, Mutex};
 
-use almux_mux::git::{allocate_worktree, inspect_git};
-use almux_mux::ipc::{IpcClient, IpcCommand, IpcResponse, IpcServer};
-use almux_mux::osc::{OscEvent, OscParser};
-use almux_mux::workspace::{SplitAxis, WorkspaceManager};
+use locus_mux::git::{allocate_worktree, inspect_git};
+use locus_mux::ipc::{IpcClient, IpcCommand, IpcResponse, IpcServer};
+use locus_mux::osc::{OscEvent, OscParser};
+use locus_mux::workspace::{SplitAxis, WorkspaceManager};
 use tempfile::tempdir;
 
 fn run_git(cwd: &Path, args: &[&str]) {
@@ -14,9 +14,9 @@ fn run_git(cwd: &Path, args: &[&str]) {
         .arg(cwd)
         .args([
             "-c",
-            "user.name=almux",
+            "user.name=locus",
             "-c",
-            "user.email=almux@example.com",
+            "user.email=locus@example.com",
         ])
         .args(args)
         .output()

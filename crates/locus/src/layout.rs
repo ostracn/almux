@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use almux_mux::workspace::{PaneId, SplitAxis, SplitNode};
+use locus_mux::workspace::{PaneId, SplitAxis, SplitNode};
 
 const MIN_PANE_WIDTH_PX: f32 = 380.0;
 const MIN_PANE_HEIGHT_PX: f32 = 220.0;

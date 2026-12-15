@@ -1,10 +1,10 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use almux::metrics::{format_mib, process_rss_bytes};
-use almux_mux::mailbox::MailRecipient;
-use almux_mux::workspace::{SplitAxis, WorkspaceManager};
-use almux_pty::{PtyConfig, PtySession, DEFAULT_SCROLLBACK_LINES};
+use locus::metrics::{format_mib, process_rss_bytes};
+use locus_mux::mailbox::MailRecipient;
+use locus_mux::workspace::{SplitAxis, WorkspaceManager};
+use locus_pty::{PtyConfig, PtySession, DEFAULT_SCROLLBACK_LINES};
 use tempfile::tempdir;
 
 #[test]
@@ -70,7 +70,7 @@ fn measure_per_pane_ram_efficiency_beats_jcode_ten_mb_per_session_budget() {
         per_pane_mib,
     );
 
-    // Real measured per-pane host RAM overhead inside almux must stay well under jcode's ~10 MB/session.
+    // Real measured per-pane host RAM overhead inside locus must stay well under jcode's ~10 MB/session.
     assert!(
         per_pane_mib < 10.0,
         "per-pane RAM overhead ({per_pane_mib:.2} MB) exceeded 10.0 MB target"

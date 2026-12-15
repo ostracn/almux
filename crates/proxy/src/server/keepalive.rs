@@ -373,7 +373,7 @@ async fn tick(app: &Arc<App>, entry: Arc<Entry>) {
         .store
         .record_attempt(&entry.session, &entry.login, &call, now(), trace)
     {
-        eprintln!("almux: recording keepalive failed: {err}");
+        eprintln!("locus: recording keepalive failed: {err}");
     }
     if (400..500).contains(&status) {
         return state.remove(&entry.lane); // 429 and every other refusal alike
@@ -413,7 +413,7 @@ async fn send(app: &App, entry: &Entry) -> (u16, state::Tokens) {
     let response = match sent {
         Ok(response) => response,
         Err(err) => {
-            eprintln!("almux keepalive: ping failed: {err}");
+            eprintln!("locus keepalive: ping failed: {err}");
             return (0, Default::default());
         }
     };

@@ -2,9 +2,9 @@ use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use almux::cli::parse_args;
-use almux::embedded_proxy::resolve_or_start_proxy;
-use almux::terminal_input::{map_keystroke, InputAction};
+use locus::cli::parse_args;
+use locus::embedded_proxy::resolve_or_start_proxy;
+use locus::terminal_input::{map_keystroke, InputAction};
 use tempfile::tempdir;
 
 #[test]
@@ -171,9 +171,9 @@ fn substitute_placeholder(tok: &str) -> String {
 }
 
 fn expand_cli_synopsis(line: &str) -> Vec<Vec<String>> {
-    // Strip leading "almux" and any trailing "# comment".
+    // Strip leading "locus" and any trailing "# comment".
     let code = line.split('#').next().unwrap_or("").trim();
-    let rest = code.strip_prefix("almux").unwrap_or("").trim();
+    let rest = code.strip_prefix("locus").unwrap_or("").trim();
     if rest.is_empty() {
         return vec![Vec::new()];
     }
@@ -250,7 +250,7 @@ fn readme_cli_examples_parse_against_cli_parser() {
     let mut checked = 0usize;
     for raw_line in code_block.lines().skip(1) {
         let trimmed = raw_line.trim();
-        if !trimmed.starts_with("almux") {
+        if !trimmed.starts_with("locus") {
             continue;
         }
         for args in expand_cli_synopsis(trimmed) {
@@ -272,7 +272,7 @@ fn readme_cli_examples_parse_against_cli_parser() {
 
 #[test]
 fn map_keystroke_handles_shifted_c0_control_punctuation() {
-    use almux::terminal_input::AppShortcut;
+    use locus::terminal_input::AppShortcut;
 
     // On US keyboards, @ (Shift+2), ^ (Shift+6), and _ (Shift+-) are shifted keys.
     // Pressing Ctrl+@, Ctrl+^ (Vim alternate file), or Ctrl+_ (readline/bash undo)
@@ -335,8 +335,8 @@ fn map_keystroke_handles_shifted_c0_control_punctuation() {
 
 #[test]
 fn split_ratio_updates_grid_sizes_for_horizontal_vertical_and_nested_splits() {
-    use almux::layout::compute_pane_grid_sizes;
-    use almux_mux::workspace::{SplitAxis, SplitNode, WorkspaceManager};
+    use locus::layout::compute_pane_grid_sizes;
+    use locus_mux::workspace::{SplitAxis, SplitNode, WorkspaceManager};
 
     // 1. Horizontal split resized via WorkspaceManager::resize_root updates cols proportionally.
     let mut mgr = WorkspaceManager::new();
@@ -402,7 +402,7 @@ fn render_split_applies_split_ratio_to_rendered_children() {
 
     let fn_start = src
         .find("fn render_split(")
-        .expect("crates/almux/src/gui/mod.rs should define fn render_split");
+        .expect("crates/locus/src/gui/mod.rs should define fn render_split");
     let after_fn = &src[fn_start..];
     let split_arm_start = after_fn
         .find("SplitNode::Split")
@@ -413,7 +413,7 @@ fn render_split_applies_split_ratio_to_rendered_children() {
         .expect("SplitNode::Split match arm should contain `=>`");
     let pattern = &split_arm[..arrow_pos];
     let body_end = split_arm
-        .find("impl Render for AlmuxView")
+        .find("impl Render for LocusView")
         .unwrap_or(split_arm.len());
     let body = &split_arm[arrow_pos..body_end];
 
@@ -423,7 +423,7 @@ fn render_split_applies_split_ratio_to_rendered_children() {
         pattern.contains("ratio") && !pattern.contains("ratio: _") && !pattern.contains("ratio:_");
     assert!(
         binds_ratio,
-        "AlmuxView::render_split ignores `SplitNode::Split.ratio` in pattern `{pattern}`; \
+        "LocusView::render_split ignores `SplitNode::Split.ratio` in pattern `{pattern}`; \
          Ctrl+Shift+H/L updates ws.layout.ratio and sync_pty_sizes resizes PTYs by ratio, \
          so render_split must also apply ratio to visual split children"
     );
@@ -434,6 +434,6 @@ fn render_split_applies_split_ratio_to_rendered_children() {
         || body.contains("flex_basis");
     assert!(
         uses_ratio_in_body,
-        "AlmuxView::render_split binds `ratio` but does not apply it to size split children"
+        "LocusView::render_split binds `ratio` but does not apply it to size split children"
     );
 }

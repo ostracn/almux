@@ -1,11 +1,11 @@
 use std::path::PathBuf;
 
-use almux_mux::account::{AccountRouter, AgyProfile, CodexProfile};
-use almux_mux::workspace::AgentKind;
+use locus_mux::account::{AccountRouter, AgyProfile, CodexProfile};
+use locus_mux::workspace::AgentKind;
 
 #[test]
 fn pane_env_resolves_pinned_and_rotated_accounts_per_agent_and_pane() {
-    let mut router = AccountRouter::new(PathBuf::from("/tmp/almux"), Some(4010));
+    let mut router = AccountRouter::new(PathBuf::from("/tmp/locus"), Some(4010));
     router.add_claude_account("claude-a");
     router.add_claude_account("claude-b");
     router.add_codex_profile(CodexProfile {
@@ -47,18 +47,18 @@ fn pane_env_resolves_pinned_and_rotated_accounts_per_agent_and_pane() {
         Some("http://127.0.0.1:4010")
     );
     assert_eq!(
-        claude_env.get("ALMUX_CLAUDE_ACCOUNT").map(String::as_str),
+        claude_env.get("LOCUS_CLAUDE_ACCOUNT").map(String::as_str),
         Some("claude-a")
     );
-    assert!(!claude_env.contains_key("ALMUX_CODEX_ACCOUNT"));
+    assert!(!claude_env.contains_key("LOCUS_CODEX_ACCOUNT"));
     assert!(!claude_env.contains_key("CODEX_HOME"));
     assert!(!claude_env.contains_key("OPENAI_API_KEY"));
-    assert!(!claude_env.contains_key("ALMUX_AGY_ACCOUNT"));
+    assert!(!claude_env.contains_key("LOCUS_AGY_ACCOUNT"));
     assert!(!claude_env.contains_key("GEMINI_CLI_HOME"));
 
     let codex_env = router.pane_env_for_agent(Some(AgentKind::Codex), None, Some("1"), Some("10"));
     assert_eq!(
-        codex_env.get("ALMUX_CODEX_ACCOUNT").map(String::as_str),
+        codex_env.get("LOCUS_CODEX_ACCOUNT").map(String::as_str),
         Some("codex-a")
     );
     assert_eq!(
@@ -74,13 +74,13 @@ fn pane_env_resolves_pinned_and_rotated_accounts_per_agent_and_pane() {
         Some("http://127.0.0.1:4101")
     );
     assert!(!codex_env.contains_key("ANTHROPIC_BASE_URL"));
-    assert!(!codex_env.contains_key("ALMUX_CLAUDE_ACCOUNT"));
-    assert!(!codex_env.contains_key("ALMUX_AGY_ACCOUNT"));
+    assert!(!codex_env.contains_key("LOCUS_CLAUDE_ACCOUNT"));
+    assert!(!codex_env.contains_key("LOCUS_AGY_ACCOUNT"));
     assert!(!codex_env.contains_key("GEMINI_CLI_HOME"));
 
     let agy_env = router.pane_env_for_agent(Some(AgentKind::Agy), None, Some("1"), Some("10"));
     assert_eq!(
-        agy_env.get("ALMUX_AGY_ACCOUNT").map(String::as_str),
+        agy_env.get("LOCUS_AGY_ACCOUNT").map(String::as_str),
         Some("agy-a")
     );
     assert_eq!(
@@ -98,11 +98,11 @@ fn pane_env_resolves_pinned_and_rotated_accounts_per_agent_and_pane() {
     // Generic shell env injects each agent's own pin for pane 10.
     let shell_env = router.pane_env(None, Some("1"), Some("10"));
     assert_eq!(
-        shell_env.get("ALMUX_CLAUDE_ACCOUNT").map(String::as_str),
+        shell_env.get("LOCUS_CLAUDE_ACCOUNT").map(String::as_str),
         Some("claude-a")
     );
     assert_eq!(
-        shell_env.get("ALMUX_CODEX_ACCOUNT").map(String::as_str),
+        shell_env.get("LOCUS_CODEX_ACCOUNT").map(String::as_str),
         Some("codex-a")
     );
     assert_eq!(
@@ -110,7 +110,7 @@ fn pane_env_resolves_pinned_and_rotated_accounts_per_agent_and_pane() {
         Some("/profiles/codex-a")
     );
     assert_eq!(
-        shell_env.get("ALMUX_AGY_ACCOUNT").map(String::as_str),
+        shell_env.get("LOCUS_AGY_ACCOUNT").map(String::as_str),
         Some("agy-a")
     );
     assert_eq!(
@@ -126,7 +126,7 @@ fn pane_env_resolves_pinned_and_rotated_accounts_per_agent_and_pane() {
         Some("10"),
     );
     assert_eq!(
-        override_env.get("ALMUX_CODEX_ACCOUNT").map(String::as_str),
+        override_env.get("LOCUS_CODEX_ACCOUNT").map(String::as_str),
         Some("codex-b")
     );
     assert_eq!(
@@ -142,7 +142,7 @@ fn pane_env_resolves_pinned_and_rotated_accounts_per_agent_and_pane() {
     let rotated_env =
         router.pane_env_for_agent(Some(AgentKind::Codex), None, Some("1"), Some("10"));
     assert_eq!(
-        rotated_env.get("ALMUX_CODEX_ACCOUNT").map(String::as_str),
+        rotated_env.get("LOCUS_CODEX_ACCOUNT").map(String::as_str),
         Some("codex-b")
     );
     assert_eq!(
@@ -154,27 +154,27 @@ fn pane_env_resolves_pinned_and_rotated_accounts_per_agent_and_pane() {
     router.clear_pane_accounts(10);
     let cleared_env =
         router.pane_env_for_agent(Some(AgentKind::Codex), None, Some("1"), Some("10"));
-    assert!(!cleared_env.contains_key("ALMUX_CODEX_ACCOUNT"));
+    assert!(!cleared_env.contains_key("LOCUS_CODEX_ACCOUNT"));
     assert!(!cleared_env.contains_key("CODEX_HOME"));
 
     let pane11_env = router.pane_env(None, Some("1"), Some("11"));
     assert_eq!(
-        pane11_env.get("ALMUX_CLAUDE_ACCOUNT").map(String::as_str),
+        pane11_env.get("LOCUS_CLAUDE_ACCOUNT").map(String::as_str),
         Some("claude-b")
     );
     assert_eq!(
-        pane11_env.get("ALMUX_CODEX_ACCOUNT").map(String::as_str),
+        pane11_env.get("LOCUS_CODEX_ACCOUNT").map(String::as_str),
         Some("codex-b")
     );
     assert_eq!(
-        pane11_env.get("ALMUX_AGY_ACCOUNT").map(String::as_str),
+        pane11_env.get("LOCUS_AGY_ACCOUNT").map(String::as_str),
         Some("agy-b")
     );
 }
 
 #[test]
 fn generic_shell_pane_env_routes_shared_names_and_claude_accounts_without_cross_agent_bleed() {
-    let mut router = AccountRouter::new(PathBuf::from("/tmp/almux"), Some(4010))
+    let mut router = AccountRouter::new(PathBuf::from("/tmp/locus"), Some(4010))
         .with_codex_proxy_port(Some(4020));
     router.add_claude_account("claude-only");
     router.add_claude_account("work");
@@ -204,11 +204,11 @@ fn generic_shell_pane_env_routes_shared_names_and_claude_accounts_without_cross_
     // Shared name "work" across Claude, Codex, and Agy must not shadow Agy or drop Claude.
     let shared_env = router.pane_env(Some("work"), Some("1"), Some("20"));
     assert_eq!(
-        shared_env.get("ALMUX_CLAUDE_ACCOUNT").map(String::as_str),
+        shared_env.get("LOCUS_CLAUDE_ACCOUNT").map(String::as_str),
         Some("work")
     );
     assert_eq!(
-        shared_env.get("ALMUX_CODEX_ACCOUNT").map(String::as_str),
+        shared_env.get("LOCUS_CODEX_ACCOUNT").map(String::as_str),
         Some("work")
     );
     assert_eq!(
@@ -220,7 +220,7 @@ fn generic_shell_pane_env_routes_shared_names_and_claude_accounts_without_cross_
         Some("codex-work-placeholder")
     );
     assert_eq!(
-        shared_env.get("ALMUX_AGY_ACCOUNT").map(String::as_str),
+        shared_env.get("LOCUS_AGY_ACCOUNT").map(String::as_str),
         Some("work")
     );
     assert_eq!(
@@ -237,14 +237,14 @@ fn generic_shell_pane_env_routes_shared_names_and_claude_accounts_without_cross_
         router.pane_env_for_agent(None, Some("claude-only"), Some("1"), Some("21"));
     assert_eq!(
         claude_only_env
-            .get("ALMUX_CLAUDE_ACCOUNT")
+            .get("LOCUS_CLAUDE_ACCOUNT")
             .map(String::as_str),
         Some("claude-only")
     );
-    assert!(!claude_only_env.contains_key("ALMUX_AGY_ACCOUNT"));
+    assert!(!claude_only_env.contains_key("LOCUS_AGY_ACCOUNT"));
     assert!(!claude_only_env.contains_key("GEMINI_CLI_HOME"));
     assert!(!claude_only_env.contains_key("GEMINI_API_KEY"));
-    assert!(!claude_only_env.contains_key("ALMUX_CODEX_ACCOUNT"));
+    assert!(!claude_only_env.contains_key("LOCUS_CODEX_ACCOUNT"));
     assert!(!claude_only_env.contains_key("CODEX_HOME"));
     assert!(!claude_only_env.contains_key("OPENAI_API_KEY"));
 
@@ -252,7 +252,7 @@ fn generic_shell_pane_env_routes_shared_names_and_claude_accounts_without_cross_
     let codex_only_env = router.pane_env_for_agent(None, Some("codex-only"), Some("1"), Some("22"));
     assert_eq!(
         codex_only_env
-            .get("ALMUX_CODEX_ACCOUNT")
+            .get("LOCUS_CODEX_ACCOUNT")
             .map(String::as_str),
         Some("codex-only")
     );
@@ -260,28 +260,28 @@ fn generic_shell_pane_env_routes_shared_names_and_claude_accounts_without_cross_
         codex_only_env.get("CODEX_HOME").map(String::as_str),
         Some("/profiles/codex-only")
     );
-    assert!(!codex_only_env.contains_key("ALMUX_CLAUDE_ACCOUNT"));
-    assert!(!codex_only_env.contains_key("ALMUX_AGY_ACCOUNT"));
+    assert!(!codex_only_env.contains_key("LOCUS_CLAUDE_ACCOUNT"));
+    assert!(!codex_only_env.contains_key("LOCUS_AGY_ACCOUNT"));
 
     // An Agy-only profile must route to Agy and never bleed into Claude or Codex.
     let agy_only_env = router.pane_env_for_agent(None, Some("agy-only"), Some("1"), Some("23"));
     assert_eq!(
-        agy_only_env.get("ALMUX_AGY_ACCOUNT").map(String::as_str),
+        agy_only_env.get("LOCUS_AGY_ACCOUNT").map(String::as_str),
         Some("agy-only")
     );
     assert_eq!(
         agy_only_env.get("GEMINI_CLI_HOME").map(String::as_str),
         Some("/profiles/agy-only")
     );
-    assert!(!agy_only_env.contains_key("ALMUX_CLAUDE_ACCOUNT"));
-    assert!(!agy_only_env.contains_key("ALMUX_CODEX_ACCOUNT"));
+    assert!(!agy_only_env.contains_key("LOCUS_CLAUDE_ACCOUNT"));
+    assert!(!agy_only_env.contains_key("LOCUS_CODEX_ACCOUNT"));
 
-    // Unregistered legacy account name passed to pane_env still falls back to ALMUX_AGY_ACCOUNT.
+    // Unregistered legacy account name passed to pane_env still falls back to LOCUS_AGY_ACCOUNT.
     let legacy_env = router.pane_env(Some("legacy-agy"), Some("1"), Some("24"));
     assert_eq!(
-        legacy_env.get("ALMUX_AGY_ACCOUNT").map(String::as_str),
+        legacy_env.get("LOCUS_AGY_ACCOUNT").map(String::as_str),
         Some("legacy-agy")
     );
-    assert!(!legacy_env.contains_key("ALMUX_CLAUDE_ACCOUNT"));
-    assert!(!legacy_env.contains_key("ALMUX_CODEX_ACCOUNT"));
+    assert!(!legacy_env.contains_key("LOCUS_CLAUDE_ACCOUNT"));
+    assert!(!legacy_env.contains_key("LOCUS_CODEX_ACCOUNT"));
 }

@@ -1,10 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
-use almux_mux::account::{AccountRouter, AgyProfile, CodexProfile};
-use almux_mux::mailbox::{MailRecipient, MAX_BODY_BYTES, MAX_MESSAGES_PER_WORKSPACE};
-use almux_mux::osc::{OscEvent, OscParser};
-use almux_mux::workspace::{
+use locus_mux::account::{AccountRouter, AgyProfile, CodexProfile};
+use locus_mux::mailbox::{MailRecipient, MAX_BODY_BYTES, MAX_MESSAGES_PER_WORKSPACE};
+use locus_mux::osc::{OscEvent, OscParser};
+use locus_mux::workspace::{
     AgentKind, PaneId, SplitAxis, SplitNode, WorkspaceId, WorkspaceManager,
 };
 
@@ -64,7 +64,7 @@ macro_rules! assert_named {
     ($cond:expr, $name:literal, $seed:expr, $step:expr, $trace:expr, $($arg:tt)+) => {
         if !$cond {
             panic!(
-                "FAIL assert:{} at seed={} step={}\n  detail: {}\n  trace: {:?}\n  replay: TEAR_SEED={} cargo test -p almux-mux --test simulation -- --nocapture",
+                "FAIL assert:{} at seed={} step={}\n  detail: {}\n  trace: {:?}\n  replay: TEAR_SEED={} cargo test -p locus-mux --test simulation -- --nocapture",
                 $name,
                 $seed,
                 $step,
@@ -1045,7 +1045,7 @@ fn account_router_pane_isolation_pbt() {
         let mut rng = Rng::new(seed);
         let claude_port = rng.gen_bool().then_some(7878);
         let codex_port = rng.gen_bool().then_some(7879);
-        let mut router = AccountRouter::new(PathBuf::from("/tmp/almux-sim"), claude_port)
+        let mut router = AccountRouter::new(PathBuf::from("/tmp/locus-sim"), claude_port)
             .with_codex_proxy_port(codex_port);
 
         let mut codex_keys: BTreeMap<String, Option<String>> = BTreeMap::new();
@@ -1145,11 +1145,11 @@ fn account_router_pane_isolation_pbt() {
                         match check_agent {
                             AgentKind::Claude => {
                                 for forbidden in [
-                                    "ALMUX_CODEX_ACCOUNT",
+                                    "LOCUS_CODEX_ACCOUNT",
                                     "CODEX_HOME",
                                     "OPENAI_API_KEY",
                                     "OPENAI_BASE_URL",
-                                    "ALMUX_AGY_ACCOUNT",
+                                    "LOCUS_AGY_ACCOUNT",
                                     "GEMINI_CLI_HOME",
                                     "GEMINI_API_KEY",
                                 ] {
@@ -1168,8 +1168,8 @@ fn account_router_pane_isolation_pbt() {
                             AgentKind::Codex => {
                                 for forbidden in [
                                     "ANTHROPIC_BASE_URL",
-                                    "ALMUX_CLAUDE_ACCOUNT",
-                                    "ALMUX_AGY_ACCOUNT",
+                                    "LOCUS_CLAUDE_ACCOUNT",
+                                    "LOCUS_AGY_ACCOUNT",
                                     "GEMINI_CLI_HOME",
                                     "GEMINI_API_KEY",
                                 ] {
@@ -1186,8 +1186,8 @@ fn account_router_pane_isolation_pbt() {
                                 }
                                 if let Some(key) = env.get("OPENAI_API_KEY") {
                                     let acct = env
-                                        .get("ALMUX_CODEX_ACCOUNT")
-                                        .expect("OPENAI_API_KEY requires ALMUX_CODEX_ACCOUNT");
+                                        .get("LOCUS_CODEX_ACCOUNT")
+                                        .expect("OPENAI_API_KEY requires LOCUS_CODEX_ACCOUNT");
                                     assert_named!(
                                         codex_keys.get(acct).and_then(|k| k.as_ref()) == Some(key),
                                         "codex-secret-matches-profile",
@@ -1203,8 +1203,8 @@ fn account_router_pane_isolation_pbt() {
                             AgentKind::Agy => {
                                 for forbidden in [
                                     "ANTHROPIC_BASE_URL",
-                                    "ALMUX_CLAUDE_ACCOUNT",
-                                    "ALMUX_CODEX_ACCOUNT",
+                                    "LOCUS_CLAUDE_ACCOUNT",
+                                    "LOCUS_CODEX_ACCOUNT",
                                     "CODEX_HOME",
                                     "OPENAI_API_KEY",
                                     "OPENAI_BASE_URL",
@@ -1222,8 +1222,8 @@ fn account_router_pane_isolation_pbt() {
                                 }
                                 if let Some(key) = env.get("GEMINI_API_KEY") {
                                     let acct = env
-                                        .get("ALMUX_AGY_ACCOUNT")
-                                        .expect("GEMINI_API_KEY requires ALMUX_AGY_ACCOUNT");
+                                        .get("LOCUS_AGY_ACCOUNT")
+                                        .expect("GEMINI_API_KEY requires LOCUS_AGY_ACCOUNT");
                                     assert_named!(
                                         agy_keys.get(acct).and_then(|k| k.as_ref()) == Some(key),
                                         "agy-secret-matches-profile",

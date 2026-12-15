@@ -117,7 +117,7 @@ db.execute('CREATE TABLE startup_sessions(profile, role, session, token, policy)
 db.execute("INSERT INTO startup_sessions VALUES('work','lead','session','test','{}')")
 db.commit()"#,
             ])
-            .arg(home.path().join("almux.db"))
+            .arg(pool::config::db_path(home.path()))
             .status()
             .await
             .unwrap();

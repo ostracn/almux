@@ -1,4 +1,4 @@
-use almux::terminal_input::{insert_cursor_marker, map_keystroke, AppShortcut, InputAction};
+use locus::terminal_input::{insert_cursor_marker, map_keystroke, AppShortcut, InputAction};
 
 /// Deterministic SplitMix64 PRNG for reproducible tear-style property tests.
 #[derive(Debug, Clone)]
@@ -48,7 +48,7 @@ macro_rules! assert_named {
     ($cond:expr, $name:literal, $seed:expr, $($arg:tt)+) => {
         if !$cond {
             panic!(
-                "FAIL assert:{} at seed={}\n  detail: {}\n  replay: TEAR_SEED={} cargo test -p almux --test input_pbt -- --nocapture",
+                "FAIL assert:{} at seed={}\n  detail: {}\n  replay: TEAR_SEED={} cargo test -p locus --test input_pbt -- --nocapture",
                 $name,
                 $seed,
                 format_args!($($arg)+),

@@ -743,7 +743,7 @@ async fn an_expired_login_is_refreshed_and_then_used() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_refresh_child_loses_almnc_and_almux_variables_from_the_server_env() {
+async fn a_refresh_child_loses_almnc_and_locus_variables_from_the_server_env() {
     // A unique name no other test reads; set before the server spawns the refresh.
     std::env::set_var("ALMNC_SCRUB_PROBE", "1");
     let runner = CountingRunner::new(true);
@@ -995,7 +995,7 @@ async fn upstream_is_released_when_the_client_disconnects() {
 async fn a_full_window_with_no_reset_stops_excluding_the_login_after_the_cooldown() {
     let rig = Rig::custom(ok_reply, Arc::new(NoRunner), |home, config| {
         config.mode = Mode::Headroom;
-        let store = state::Store::open(&home.join("almux.db")).unwrap();
+        let store = state::Store::open(&home.join("locus.db")).unwrap();
         let header =
             |name: &str, v: &str| (format!("anthropic-ratelimit-unified-{name}"), v.to_string());
         let stale = now_secs() - 31.0 * 60.0;
@@ -1286,7 +1286,7 @@ db.execute('CREATE TABLE startup_sessions(profile, role, session, token, policy)
 db.execute("INSERT INTO startup_sessions VALUES('work','reviewer','s1','local-test','{}')")
 db.commit()"#,
                 ])
-                .arg(home.join("almux.db"))
+                .arg(home.join("locus.db"))
                 .status()
                 .unwrap();
             assert!(ok.success());
@@ -1504,8 +1504,8 @@ async fn status_reports_effective_pane_limits_and_active_counts() {
             r#"{"work":{"panes":{"max_concurrent":3}},"bad":{"panes":{"max_depth":0}}}"#,
         )
         .unwrap();
-        state::Store::open(&home.join("almux.db")).unwrap();
-        rusqlite::Connection::open(home.join("almux.db"))
+        state::Store::open(&home.join("locus.db")).unwrap();
+        rusqlite::Connection::open(home.join("locus.db"))
             .unwrap()
             .execute_batch(
                 "CREATE TABLE pane_tasks(child TEXT, profile TEXT, parent TEXT, state TEXT);

@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
-use almux_mux::account::{detect_agent_from_hint, AccountRouter, AgyProfile, CodexProfile};
-use almux_mux::workspace::AgentKind;
+use locus_mux::account::{detect_agent_from_hint, AccountRouter, AgyProfile, CodexProfile};
+use locus_mux::workspace::AgentKind;
 
 #[test]
 fn detects_claude_codex_and_agy_hints_without_false_positives() {
@@ -29,7 +29,7 @@ fn detects_claude_codex_and_agy_hints_without_false_positives() {
 
 #[test]
 fn pane_env_for_agent_enforces_strict_per_agent_isolation() {
-    let mut router = AccountRouter::new(PathBuf::from("/tmp/almux"), Some(4010))
+    let mut router = AccountRouter::new(PathBuf::from("/tmp/locus"), Some(4010))
         .with_codex_proxy_port(Some(4020));
     router.add_agy_profile(AgyProfile {
         name: "work-agy".into(),
@@ -55,7 +55,7 @@ fn pane_env_for_agent_enforces_strict_per_agent_isolation() {
         Some("http://127.0.0.1:4010")
     );
     assert_eq!(
-        claude_env.get("ALMUX_CLAUDE_ACCOUNT").map(String::as_str),
+        claude_env.get("LOCUS_CLAUDE_ACCOUNT").map(String::as_str),
         Some("claude-a")
     );
     assert!(!claude_env.contains_key("OPENAI_BASE_URL"));
@@ -83,7 +83,7 @@ fn pane_env_for_agent_enforces_strict_per_agent_isolation() {
         Some("codex-test-placeholder")
     );
     assert_eq!(
-        codex_env.get("ALMUX_CODEX_ACCOUNT").map(String::as_str),
+        codex_env.get("LOCUS_CODEX_ACCOUNT").map(String::as_str),
         Some("work-codex")
     );
     assert!(!codex_env.contains_key("ANTHROPIC_BASE_URL"));
@@ -101,7 +101,7 @@ fn pane_env_for_agent_enforces_strict_per_agent_isolation() {
         Some("/profiles/agy-work")
     );
     assert_eq!(
-        agy_env.get("ALMUX_AGY_ACCOUNT").map(String::as_str),
+        agy_env.get("LOCUS_AGY_ACCOUNT").map(String::as_str),
         Some("work-agy")
     );
     assert!(!agy_env.contains_key("ANTHROPIC_BASE_URL"));
@@ -111,7 +111,7 @@ fn pane_env_for_agent_enforces_strict_per_agent_isolation() {
 
 #[test]
 fn pane_account_rotation_stays_within_same_agent_and_reclaims_on_unpin() {
-    let mut router = AccountRouter::new(PathBuf::from("/tmp/almux"), Some(4010));
+    let mut router = AccountRouter::new(PathBuf::from("/tmp/locus"), Some(4010));
     router.add_codex_profile(CodexProfile {
         name: "alpha".into(),
         config_dir: PathBuf::from("/codex/a"),
@@ -164,7 +164,7 @@ fn pane_account_rotation_stays_within_same_agent_and_reclaims_on_unpin() {
     assert_eq!(router.pane_account(2, AgentKind::Agy), Some("personal"));
     let p2_env = router.pane_env_for_agent(Some(AgentKind::Agy), None, Some("1"), Some("2"));
     assert_eq!(
-        p2_env.get("ALMUX_AGY_ACCOUNT").map(String::as_str),
+        p2_env.get("LOCUS_AGY_ACCOUNT").map(String::as_str),
         Some("personal")
     );
 }

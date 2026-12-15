@@ -32,7 +32,7 @@ fn is_port_reachable(port: u16) -> bool {
 }
 
 /// Reuse an already-running local proxy if reachable, otherwise start an
-/// embedded proxy from `$ALMUX_HOME/config.toml` when present and valid.
+/// embedded proxy from `$LOCUS_HOME/config.toml` when present and valid.
 pub fn resolve_or_start_proxy(
     home: &Path,
     existing_port: Option<u16>,

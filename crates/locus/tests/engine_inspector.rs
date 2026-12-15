@@ -1,8 +1,8 @@
 ﻿use std::path::PathBuf;
 
-use almux::palette::{build_palette_entries, filter_palette, fuzzy_score, PaletteAction};
-use almux_mux::workspace::WorkspaceManager;
-use almux_pty::{render_ansi_spans, CellColor};
+use locus::palette::{build_palette_entries, filter_palette, fuzzy_score, PaletteAction};
+use locus_mux::workspace::WorkspaceManager;
+use locus_pty::{render_ansi_spans, CellColor};
 
 #[test]
 fn ansi_spans_extract_inverse_truecolor_256_16_and_text_attributes() {
@@ -54,9 +54,9 @@ fn render_split_inverse_video_does_not_leave_transparent_fg() {
 
     let fn_start = src
         .find("fn render_split(")
-        .expect("crates/almux/src/gui/mod.rs should define fn render_split");
+        .expect("crates/locus/src/gui/mod.rs should define fn render_split");
     let fn_end = src[fn_start..]
-        .find("impl Render for AlmuxView")
+        .find("impl Render for LocusView")
         .map(|off| fn_start + off)
         .unwrap_or(src.len());
     let body = &src[fn_start..fn_end];
@@ -96,7 +96,7 @@ fn palette_catalog_and_fuzzy_scoring_cover_static_actions_and_dynamic_targets() 
     let mut mgr = WorkspaceManager::new();
     let (ws1, p1) = mgr.create_workspace("alpha-service", PathBuf::from("."));
     let p2 = mgr
-        .split_pane(ws1, p1, almux_mux::workspace::SplitAxis::Horizontal)
+        .split_pane(ws1, p1, locus_mux::workspace::SplitAxis::Horizontal)
         .unwrap();
     let workspaces: Vec<_> = mgr.workspaces().into_iter().cloned().collect();
     let entries = build_palette_entries(&workspaces);
@@ -139,7 +139,7 @@ fn command_palette_keyboard_selection_matches_rendered_list_bounds() {
 
     let key_start = mod_src
         .find("fn handle_palette_key(")
-        .expect("crates/almux/src/gui/mod.rs should define fn handle_palette_key");
+        .expect("crates/locus/src/gui/mod.rs should define fn handle_palette_key");
     let key_end = mod_src[key_start..]
         .find("fn handle_key_down(")
         .map(|off| key_start + off)
@@ -148,7 +148,7 @@ fn command_palette_keyboard_selection_matches_rendered_list_bounds() {
 
     let overlay_start = panels_src
         .find("fn render_palette_overlay(")
-        .expect("crates/almux/src/gui/panels.rs should define fn render_palette_overlay");
+        .expect("crates/locus/src/gui/panels.rs should define fn render_palette_overlay");
     let overlay_end = panels_src[overlay_start..]
         .find("fn render_overview_drawer(")
         .map(|off| overlay_start + off)

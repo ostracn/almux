@@ -1,4 +1,4 @@
-use pool::config::{almux_home, expand_dir, parse, LoginConfig, Mode};
+use pool::config::{db_path, expand_dir, locus_home, parse, LoginConfig, Mode};
 use std::path::{Path, PathBuf};
 
 #[test]
@@ -98,11 +98,44 @@ fn keepalive_is_off_with_almnc_defaults_and_reads_its_keys() {
 }
 
 #[test]
-fn almux_home_prefers_the_env_value_and_defaults_under_the_user_home() {
-    let user = Path::new("/home/me");
-    assert_eq!(almux_home(Some("/tmp/x"), user), PathBuf::from("/tmp/x"));
-    assert_eq!(almux_home(None, user), user.join(".almux"));
-    assert_eq!(almux_home(Some(""), user), user.join(".almux"));
+fn locus_home_precedence_table() {
+    let tmp = tempfile::tempdir().unwrap();
+    let user = tmp.path();
+    let (new, old) = (user.join(".locus"), user.join(".almux"));
+    // neither exists: fresh install default
+    assert_eq!(locus_home(None, None, user), new);
+    assert_eq!(locus_home(Some(""), Some(""), user), new);
+    // only the legacy directory exists: use it as a whole
+    std::fs::create_dir(&old).unwrap();
+    assert_eq!(locus_home(None, None, user), old);
+    // both exist: the new one wins
+    std::fs::create_dir(&new).unwrap();
+    assert_eq!(locus_home(None, None, user), new);
+    // legacy env beats the directories, new env beats legacy env
+    assert_eq!(
+        locus_home(None, Some("/tmp/legacy"), user),
+        PathBuf::from("/tmp/legacy")
+    );
+    assert_eq!(
+        locus_home(Some("/tmp/x"), Some("/tmp/legacy"), user),
+        PathBuf::from("/tmp/x")
+    );
+    // empty new env falls through to the legacy env
+    assert_eq!(
+        locus_home(Some(""), Some("/tmp/legacy"), user),
+        PathBuf::from("/tmp/legacy")
+    );
+}
+
+#[test]
+fn db_path_prefers_locus_db_and_falls_back_to_existing_almux_db() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    assert_eq!(db_path(home), home.join("locus.db"));
+    std::fs::write(home.join("almux.db"), b"").unwrap();
+    assert_eq!(db_path(home), home.join("almux.db"));
+    std::fs::write(home.join("locus.db"), b"").unwrap();
+    assert_eq!(db_path(home), home.join("locus.db"));
 }
 
 #[test]

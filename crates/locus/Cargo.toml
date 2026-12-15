@@ -1,13 +1,13 @@
 [package]
-name = "almux"
+name = "locus"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
 [dependencies]
-almux-mux = { path = "../mux" }
-almux-pty = { path = "../pty" }
+locus-mux = { path = "../mux" }
+locus-pty = { path = "../pty" }
 creds = { path = "../creds" }
 gpui.workspace = true
 gpui_platform.workspace = true
@@ -25,5 +25,5 @@ tempfile.workspace = true
 embed-resource = "3"
 
 [[bin]]
-name = "almux"
+name = "locus"
 path = "src/main.rs"

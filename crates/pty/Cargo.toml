@@ -1,12 +1,12 @@
 [package]
-name = "almux-pty"
+name = "locus-pty"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
 [dependencies]
-almux-mux = { path = "../mux" }
+locus-mux = { path = "../mux" }
 portable-pty.workspace = true
 vt100.workspace = true
 
