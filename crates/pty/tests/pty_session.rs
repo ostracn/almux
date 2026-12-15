@@ -39,6 +39,7 @@ fn pty_session_injects_account_env_and_captures_vt100_output() {
         cols: 120,
         rows: 30,
         env,
+        ..Default::default()
     })
     .unwrap();
 
@@ -86,6 +87,7 @@ fn pty_session_surfaces_osc_notifications_and_validates_resize() {
         cols: 80,
         rows: 24,
         env: BTreeMap::new(),
+        ..Default::default()
     })
     .unwrap();
 
@@ -163,6 +165,7 @@ fn pty_session_tracks_dirty_generation_and_bounded_scrollback() {
         cols: 80,
         rows: 10,
         env: BTreeMap::new(),
+        ..Default::default()
     })
     .unwrap();
 
