@@ -1,7 +1,7 @@
 use gpui::{div, prelude::*, px, rgba, Context, MouseButton};
 use locus_mux::workspace::{AgentKind, PaneId, Workspace, WorkspaceId};
 
-use crate::gui::LocusView;
+use crate::gui::{feed_view, LocusView};
 use crate::logo::logo_rects;
 use crate::palette::{build_palette_entries, filter_palette, MAX_VISIBLE_PALETTE_ITEMS};
 use crate::theme::{Radius, Space};
@@ -421,7 +421,10 @@ impl LocusView {
         let mut entries: Vec<_> = active_ws
             .map(|w| w.whiteboard.values().cloned().collect())
             .unwrap_or_default();
+        let feed_rows = feed_view::parse_feed_entries(&entries);
+        entries.retain(|e| !feed_view::is_feed_key(&e.key));
         entries.sort_by(|a, b| b.pinned.cmp(&a.pinned).then_with(|| a.key.cmp(&b.key)));
+        let feed_section = feed_view::render_feed_section(t, &feed_rows, self.feed_filter, cx);
 
         div()
             .id("board-scroll")
@@ -475,7 +478,7 @@ impl LocusView {
                         )
                     }),
             )
-            .when(entries.is_empty(), |el| {
+            .when(entries.is_empty() && feed_rows.is_empty(), |el| {
                 el.child(
                     div()
                         .text_color(t.text_muted())
@@ -576,6 +579,7 @@ impl LocusView {
                             .child(entry.value),
                     )
             }))
+            .children(feed_section)
             .into_any_element()
     }
 

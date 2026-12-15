@@ -1,3 +1,4 @@
+pub mod feed_view;
 mod menu;
 mod panels;
 
@@ -38,6 +39,7 @@ pub(super) struct LocusView {
     pub(super) proxy_port: Option<u16>,
     pub(super) show_overview: bool,
     pub(super) show_board: bool,
+    pub(super) feed_filter: Option<u64>,
     pub(super) show_diff: bool,
     pub(super) show_palette: bool,
     pub(super) show_menu: bool,
@@ -173,6 +175,7 @@ impl LocusView {
             proxy_port: resolved_port,
             show_overview: false,
             show_board: false,
+            feed_filter: None,
             show_diff: false,
             show_palette: false,
             show_menu: false,
