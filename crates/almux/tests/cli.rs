@@ -76,6 +76,7 @@ fn cli_parses_gui_mux_and_proxy_commands() {
             path: Some(PathBuf::from("/repo"))
         })
     );
+    assert_eq!(parse_args(&args(&["skill"])), Ok(Command::Skill));
     assert_eq!(
         parse_args(&args(&["serve", "--port", "7878"])),
         Ok(Command::Serve { port: 7878 })
@@ -173,6 +174,10 @@ async fn diff_does_not_require_ipc_server() {
     .await
     .unwrap();
     assert!(out.contains("0 files"));
+
+    let skill_out = run_ipc_command(home.path(), &Command::Skill).await.unwrap();
+    assert!(skill_out.contains("almux board set"));
+    assert!(skill_out.contains("almux mail send"));
 }
 
 #[test]

@@ -7,7 +7,35 @@ use almux_mux::workspace::{PaneId, SplitAxis, WorkspaceId};
 
 pub const DEFAULT_PORT: u16 = 7878;
 
-const USAGE: &str = "usage: almux | almux new [name] [--worktree <slug>] [--cwd <dir>] | almux split [--right|--down] | almux ls [--json] | almux focus <ws> <pane> | almux close <ws> <pane> | almux notify [--workspace <ws>] [--pane <pane>] [--title <t>] <body> | almux mail send [--workspace <ws>] [--from <pane>] --to <pane|all> [--subject <t>] <body> | almux mail inbox [--workspace <ws>] [--pane <pane>] [--unread] [--json] | almux mail ack [--workspace <ws>] [--pane <pane>] <id> | almux board set [--workspace <ws>] [--pane <pane>] [--pin] <key> <value> | almux board ls [--workspace <ws>] [--json] | almux board rm [--workspace <ws>] <key> | almux board clear [--workspace <ws>] | almux diff [path] | almux serve [--port N] | almux status [--json]";
+const USAGE: &str = "usage: almux | almux new [name] [--worktree <slug>] [--cwd <dir>] | almux split [--right|--down] | almux ls [--json] | almux focus <ws> <pane> | almux close <ws> <pane> | almux notify [--workspace <ws>] [--pane <pane>] [--title <t>] <body> | almux mail send [--workspace <ws>] [--from <pane>] --to <pane|all> [--subject <t>] <body> | almux mail inbox [--workspace <ws>] [--pane <pane>] [--unread] [--json] | almux mail ack [--workspace <ws>] [--pane <pane>] <id> | almux board set [--workspace <ws>] [--pane <pane>] [--pin] <key> <value> | almux board ls [--workspace <ws>] [--json] | almux board rm [--workspace <ws>] <key> | almux board clear [--workspace <ws>] | almux diff [path] | almux skill | almux serve [--port N] | almux status [--json]";
+
+pub const AGENT_SKILL_MARKDOWN: &str = r#"---
+name: almux-tools
+description: Coordinate multi-pane agent work inside almux using the in-memory workspace whiteboard, pane mailbox, split controls, and git diff tools.
+---
+
+# almux Agent Tools
+
+Every pane spawned by `almux` receives `ALMUX_HOME`, `ALMUX_WORKSPACE`, and `ALMUX_PANE`. Use the `almux` CLI directly from your shell to coordinate with sibling panes in the same workspace (all state is purely in-memory).
+
+## Workspace Whiteboard (shared scratchpad & context)
+- Read shared workspace context: `almux board ls --json`
+- Post or update a note (use `--pin` for plans/decisions): `almux board set --pin plan "1. parser 2. tests"`
+- Remove a stale note: `almux board rm <key>`
+- Clear workspace board: `almux board clear`
+
+## Pane Mailbox (directed handoffs & broadcasts)
+- Send to a specific sibling pane: `almux mail send --to <pane_id> --subject review "ready for checks"`
+- Broadcast to all sibling panes in this workspace: `almux mail send --to all "build is green"`
+- Check unread messages: `almux mail inbox --unread --json`
+- Acknowledge a message: `almux mail ack <msg_id>`
+
+## Workspace & Git Overview
+- List workspaces and panes: `almux ls --json`
+- Split active pane: `almux split --right` or `almux split --down`
+- Notify user with unread ring: `almux notify --title Done "Tests passed"`
+- Inspect staged + unstaged git diff: `almux diff`
+"#;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
@@ -76,6 +104,7 @@ pub enum Command {
     Diff {
         path: Option<PathBuf>,
     },
+    Skill,
     Serve {
         port: u16,
     },
@@ -117,6 +146,7 @@ pub fn parse_args(args: &[String]) -> Result<Command, String> {
         ["diff", p] => Ok(Command::Diff {
             path: Some(PathBuf::from(p)),
         }),
+        ["skill"] => Ok(Command::Skill),
         ["serve"] => Ok(Command::Serve { port: DEFAULT_PORT }),
         ["serve", "--port", p] => Ok(Command::Serve {
             port: p.parse().map_err(|_| USAGE.to_string())?,
@@ -496,6 +526,9 @@ fn resolve_ws_pane(
 }
 
 pub async fn run_ipc_command(home: &Path, cmd: &Command) -> Result<String, String> {
+    if matches!(cmd, Command::Skill) {
+        return Ok(AGENT_SKILL_MARKDOWN.to_string());
+    }
     if let Command::Diff { path } = cmd {
         let dir = match path {
             Some(p) => p.clone(),

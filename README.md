@@ -47,6 +47,7 @@ almux board ls [--workspace <ws>] [--json]
 almux board rm [--workspace <ws>] <key>
 almux board clear [--workspace <ws>]
 almux diff [path]                                                  # Inspect git diff without requiring GUI
+almux skill                                                        # Print agent-ready SKILL.md for mail & whiteboard tools
 almux serve [--port N]                                             # Run standalone Claude login-pool proxy
 almux status [--json]                                              # Inspect proxy login pool status
 ```
