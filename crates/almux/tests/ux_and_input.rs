@@ -107,6 +107,18 @@ fn terminal_input_maps_printable_special_ctrl_and_app_shortcuts() {
         InputAction::Shortcut(AppShortcut::TogglePalette)
     );
     assert_eq!(
+        map_keystroke("s", None, true, true, false),
+        InputAction::Shortcut(AppShortcut::ToggleSync)
+    );
+    assert_eq!(
+        map_keystroke("m", None, true, true, false),
+        InputAction::Shortcut(AppShortcut::ToggleZoom)
+    );
+    assert_eq!(
+        map_keystroke("z", None, true, true, false),
+        InputAction::Shortcut(AppShortcut::ToggleZen)
+    );
+    assert_eq!(
         map_keystroke("c", None, true, true, false),
         InputAction::Shortcut(AppShortcut::CopyBuffer)
     );
@@ -330,6 +342,13 @@ fn command_palette_fuzzy_ranks_actions_and_live_workspaces() {
     assert!(entries
         .iter()
         .any(|e| e.action == PaletteAction::ScrollBottom));
+    assert!(entries
+        .iter()
+        .any(|e| e.action == PaletteAction::ToggleSync));
+    assert!(entries
+        .iter()
+        .any(|e| e.action == PaletteAction::ToggleZoom));
+    assert!(entries.iter().any(|e| e.action == PaletteAction::ToggleZen));
     const {
         assert!(almux::palette::MAX_VISIBLE_PALETTE_ITEMS >= 8);
     }
