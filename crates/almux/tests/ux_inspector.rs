@@ -1,4 +1,4 @@
-﻿use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -330,5 +330,110 @@ fn map_keystroke_handles_shifted_c0_control_punctuation() {
     assert_eq!(
         map_keystroke("v", None, true, true, false),
         InputAction::Shortcut(AppShortcut::PasteClipboard)
+    );
+}
+
+#[test]
+fn split_ratio_updates_grid_sizes_for_horizontal_vertical_and_nested_splits() {
+    use almux::layout::compute_pane_grid_sizes;
+    use almux_mux::workspace::{SplitAxis, SplitNode, WorkspaceManager};
+
+    // 1. Horizontal split resized via WorkspaceManager::resize_root updates cols proportionally.
+    let mut mgr = WorkspaceManager::new();
+    let (ws_id, p1) = mgr.create_workspace("demo", PathBuf::from("."));
+    let p2 = mgr.split_pane(ws_id, p1, SplitAxis::Horizontal).unwrap();
+
+    mgr.resize_root(ws_id, 0.25).unwrap();
+    let layout = &mgr.workspace(ws_id).unwrap().layout;
+    assert_eq!(layout.ratio(), Some(0.25));
+    let narrow_first = compute_pane_grid_sizes(layout, 1600.0, 900.0);
+    assert!(
+        narrow_first[&p2].0 > narrow_first[&p1].0,
+        "ratio=0.25 must give second horizontal pane more cols: {narrow_first:?}"
+    );
+    assert_eq!(narrow_first[&p1].1, narrow_first[&p2].1);
+
+    mgr.resize_root(ws_id, 0.75).unwrap();
+    let layout = &mgr.workspace(ws_id).unwrap().layout;
+    let wide_first = compute_pane_grid_sizes(layout, 1600.0, 900.0);
+    assert!(
+        wide_first[&p1].0 > wide_first[&p2].0,
+        "ratio=0.75 must give first horizontal pane more cols: {wide_first:?}"
+    );
+
+    // 2. Vertical split resized via WorkspaceManager::resize_root updates rows proportionally.
+    let mut vmgr = WorkspaceManager::new();
+    let (vws, vp1) = vmgr.create_workspace("vert", PathBuf::from("."));
+    let vp2 = vmgr.split_pane(vws, vp1, SplitAxis::Vertical).unwrap();
+    vmgr.resize_root(vws, 0.75).unwrap();
+    let vlayout = &vmgr.workspace(vws).unwrap().layout;
+    let vsizes = compute_pane_grid_sizes(vlayout, 1200.0, 1000.0);
+    assert!(
+        vsizes[&vp1].1 > vsizes[&vp2].1,
+        "ratio=0.75 must give first vertical pane more rows: {vsizes:?}"
+    );
+    assert_eq!(vsizes[&vp1].0, vsizes[&vp2].0);
+
+    // 3. Nested splits with non-finite ratios never panic and respect inner ratios.
+    let nested = SplitNode::Split {
+        axis: SplitAxis::Horizontal,
+        ratio: f32::INFINITY,
+        first: Box::new(SplitNode::Leaf(1)),
+        second: Box::new(SplitNode::Split {
+            axis: SplitAxis::Vertical,
+            ratio: 0.25,
+            first: Box::new(SplitNode::Leaf(2)),
+            second: Box::new(SplitNode::Leaf(3)),
+        }),
+    };
+    let nsizes = compute_pane_grid_sizes(&nested, 1600.0, 1000.0);
+    assert_eq!(nsizes.len(), 3);
+    assert!(
+        nsizes[&3].1 > nsizes[&2].1,
+        "nested vertical split ratio=0.25 must give bottom pane more rows: {nsizes:?}"
+    );
+}
+
+#[test]
+fn render_split_applies_split_ratio_to_rendered_children() {
+    let gui_path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/gui/mod.rs");
+    let src = std::fs::read_to_string(&gui_path)
+        .unwrap_or_else(|e| panic!("read {}: {e}", gui_path.display()));
+
+    let fn_start = src
+        .find("fn render_split(")
+        .expect("crates/almux/src/gui/mod.rs should define fn render_split");
+    let after_fn = &src[fn_start..];
+    let split_arm_start = after_fn
+        .find("SplitNode::Split")
+        .expect("fn render_split should match SplitNode::Split");
+    let split_arm = &after_fn[split_arm_start..];
+    let arrow_pos = split_arm
+        .find("=>")
+        .expect("SplitNode::Split match arm should contain `=>`");
+    let pattern = &split_arm[..arrow_pos];
+    let body_end = split_arm
+        .find("impl Render for AlmuxView")
+        .unwrap_or(split_arm.len());
+    let body = &split_arm[arrow_pos..body_end];
+
+    // The SplitNode::Split match pattern must bind `ratio` (not discard it via `..` or `ratio: _`)
+    // and the arm body must use that ratio to proportion the rendered `first` and `second` panes.
+    let binds_ratio =
+        pattern.contains("ratio") && !pattern.contains("ratio: _") && !pattern.contains("ratio:_");
+    assert!(
+        binds_ratio,
+        "AlmuxView::render_split ignores `SplitNode::Split.ratio` in pattern `{pattern}`; \
+         Ctrl+Shift+H/L updates ws.layout.ratio and sync_pty_sizes resizes PTYs by ratio, \
+         so render_split must also apply ratio to visual split children"
+    );
+
+    let uses_ratio_in_body = body.contains("ratio")
+        || body.contains("relative(")
+        || body.contains("flex_grow")
+        || body.contains("flex_basis");
+    assert!(
+        uses_ratio_in_body,
+        "AlmuxView::render_split binds `ratio` but does not apply it to size split children"
     );
 }
