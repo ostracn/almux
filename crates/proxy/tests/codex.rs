@@ -491,3 +491,33 @@ async fn oversized_body_is_413_on_every_codex_route() {
     }
     assert!(rig.seen().is_empty());
 }
+
+/// Dot segments in the pane or `{*rest}` must never move the upstream request outside `/v1/`
+/// (reqwest normalises `..` and `%2e%2e` when it parses the forwarded URL).
+#[tokio::test]
+async fn dot_segments_never_escape_the_v1_prefix_upstream() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let rig = Rig::new(Mode::Headroom, |_, _| ok_json(CHAT_JSON), two_codex).await;
+    for path in [
+        "/codex/p/v1/../../admin",
+        "/codex/p/v1/%2e%2e/%2e%2e/admin",
+        "/codex/p/v1/%2E%2E/x",
+        "/codex/../v1/../admin",
+        "/codex/p/v1/responses/../../../admin",
+    ] {
+        let mut s = tokio::net::TcpStream::connect(rig.running.addr).await.unwrap();
+        let req = format!(
+            "POST {path} HTTP/1.1\r\nhost: {}\r\ncontent-type: application/json\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{{}}",
+            rig.running.addr
+        );
+        s.write_all(req.as_bytes()).await.unwrap();
+        let mut out = Vec::new();
+        let _ = s.read_to_end(&mut out).await;
+    }
+    for (_, uri) in rig.seen() {
+        assert!(
+            uri.starts_with("/v1/") && !uri.contains(".."),
+            "upstream request escaped /v1/: {uri}"
+        );
+    }
+}
