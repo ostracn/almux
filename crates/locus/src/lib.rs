@@ -1,6 +1,7 @@
 pub mod cli;
 pub mod embedded_proxy;
 pub mod gui;
+pub mod hook;
 pub mod layout;
 pub mod logo;
 pub mod menu_state;

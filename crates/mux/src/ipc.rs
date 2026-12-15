@@ -400,9 +400,23 @@ impl IpcClient {
     }
 
     pub async fn send(&self, command: &IpcCommand) -> Result<IpcResponse, String> {
-        let mut stream = TcpStream::connect(self.addr)
-            .await
-            .map_err(|e| format!("connect ipc {}: {e}", self.addr))?;
+        self.send_with_connect_timeout(command, None).await
+    }
+
+    /// Like `send`, but gives up connecting after `connect` (for callers that must not stall).
+    pub async fn send_with_connect_timeout(
+        &self,
+        command: &IpcCommand,
+        connect: Option<std::time::Duration>,
+    ) -> Result<IpcResponse, String> {
+        let connecting = TcpStream::connect(self.addr);
+        let mut stream = match connect {
+            Some(limit) => tokio::time::timeout(limit, connecting)
+                .await
+                .map_err(|_| format!("connect ipc {}: timed out", self.addr))?,
+            None => connecting.await,
+        }
+        .map_err(|e| format!("connect ipc {}: {e}", self.addr))?;
         let req = WireRequest {
             key: self.key.clone(),
             command: command.clone(),

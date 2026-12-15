@@ -53,6 +53,7 @@ locus board ls [--workspace <ws>] [--json]
 locus board rm [--workspace <ws>] <key>
 locus board clear [--workspace <ws>]
 locus diff [path]                                                  # Inspect git diff without requiring GUI
+locus hook                                                         # Agent hook: post a tool use from stdin to the whiteboard (always exits 0)
 locus skill                                                        # Print agent-ready SKILL.md for mail & whiteboard tools
 locus serve [--port N]                                             # Run standalone Claude login-pool proxy
 locus status [--json]                                              # Inspect proxy login pool status
