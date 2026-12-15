@@ -157,6 +157,8 @@ pub struct WorkspaceManager {
     next_pane_id: PaneId,
     next_message_id: MessageId,
     next_board_seq: u64,
+    #[serde(skip)]
+    feed_seq: BTreeMap<(WorkspaceId, PaneId), u64>,
     #[serde(default)]
     revision: u64,
     active_workspace: Option<WorkspaceId>,
@@ -594,6 +596,44 @@ impl WorkspaceManager {
         ws.whiteboard.insert(norm_key, entry.clone());
         self.revision += 1;
         Ok(entry)
+    }
+
+    /// Post a tool-use feed entry for `pane`. Returns `None` when the entry was dropped.
+    ///
+    /// A full board evicts only the oldest `feed/` entry; if there is none the new
+    /// entry is dropped and nothing else changes. Counters live in memory only.
+    pub fn feed_post(
+        &mut self,
+        ws_id: WorkspaceId,
+        pane: PaneId,
+        value: String,
+    ) -> Result<Option<WhiteboardEntry>, String> {
+        let Some(ws) = self.workspaces.get_mut(&ws_id) else {
+            return Err(format!("workspace {ws_id} not found"));
+        };
+        if !ws.panes.contains_key(&pane) {
+            return Err(format!("pane {pane} not found in workspace {ws_id}"));
+        }
+        if value.trim().is_empty() {
+            return Err("feed value must not be empty".to_string());
+        }
+        if ws.whiteboard.len() >= MAX_WHITEBOARD_ENTRIES {
+            let victim = ws
+                .whiteboard
+                .values()
+                .filter(|e| !e.pinned && e.key.starts_with("feed/"))
+                .min_by_key(|e| (e.order_seq, e.key.clone()))
+                .map(|e| e.key.clone());
+            let Some(old_key) = victim else {
+                return Ok(None);
+            };
+            ws.whiteboard.remove(&old_key);
+        }
+        let seq = self.feed_seq.entry((ws_id, pane)).or_insert(0);
+        *seq += 1;
+        let key = format!("feed/{pane}/{:010}", *seq);
+        self.whiteboard_set(ws_id, key, value, Some(pane), false)
+            .map(Some)
     }
 
     pub fn whiteboard_get(
