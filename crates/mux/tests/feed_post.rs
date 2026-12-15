@@ -191,3 +191,123 @@ async fn ipc_feed_post_is_listed_and_errors_on_bad_pane() {
         .await
         .is_err());
 }
+
+fn ev(id: Option<&str>, outcome: &str) -> String {
+    match id {
+        Some(id) => format!(
+            r#"{{"tool":"Bash","summary":"s","outcome":"{outcome}","at_ms":1,"id":"{id}"}}"#
+        ),
+        None => format!(r#"{{"tool":"Bash","summary":"s","outcome":"{outcome}","at_ms":1}}"#),
+    }
+}
+
+fn outcomes(mgr: &WorkspaceManager, ws: u64) -> Vec<String> {
+    mgr.whiteboard_list(ws)
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.key.starts_with("feed/"))
+        .map(|e| {
+            let v: serde_json::Value = serde_json::from_str(&e.value).unwrap();
+            v["outcome"].as_str().unwrap().to_string()
+        })
+        .collect()
+}
+
+#[test]
+fn post_collapses_into_the_pre_row_with_same_id() {
+    let (mut mgr, ws, p1, _) = setup();
+    let first = mgr
+        .feed_post(ws, p1, ev(Some("t1"), "requested"))
+        .unwrap()
+        .unwrap();
+    let rev = mgr.revision();
+    let second = mgr
+        .feed_post(ws, p1, ev(Some("t1"), "ok"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(second.key, first.key);
+    assert_eq!(second.revision, first.revision + 1);
+    assert!(mgr.revision() > rev);
+    assert_eq!(feed_keys(&mgr, ws).len(), 1);
+    assert_eq!(outcomes(&mgr, ws), ["ok"]);
+}
+
+#[test]
+fn failed_overwrites_requested_and_late_requested_is_ignored() {
+    let (mut mgr, ws, p1, _) = setup();
+    mgr.feed_post(ws, p1, ev(Some("a"), "requested")).unwrap();
+    mgr.feed_post(ws, p1, ev(Some("a"), "failed")).unwrap();
+    mgr.feed_post(ws, p1, ev(Some("a"), "requested")).unwrap();
+    assert_eq!(outcomes(&mgr, ws), ["failed"]);
+    mgr.feed_post(ws, p1, ev(Some("b"), "ok")).unwrap();
+    mgr.feed_post(ws, p1, ev(Some("b"), "requested")).unwrap();
+    assert_eq!(outcomes(&mgr, ws), ["failed", "ok"]);
+    assert_eq!(feed_keys(&mgr, ws).len(), 2);
+}
+
+#[test]
+fn same_id_on_different_panes_stays_separate() {
+    let (mut mgr, ws, p1, p2) = setup();
+    mgr.feed_post(ws, p1, ev(Some("t"), "requested")).unwrap();
+    mgr.feed_post(ws, p2, ev(Some("t"), "requested")).unwrap();
+    assert_eq!(feed_keys(&mgr, ws).len(), 2);
+}
+
+#[test]
+fn events_without_an_id_never_collapse() {
+    let (mut mgr, ws, p1, _) = setup();
+    mgr.feed_post(ws, p1, ev(None, "requested")).unwrap();
+    mgr.feed_post(ws, p1, ev(None, "ok")).unwrap();
+    mgr.feed_post(ws, p1, "not json".into()).unwrap();
+    mgr.feed_post(ws, p1, "not json".into()).unwrap();
+    assert_eq!(feed_keys(&mgr, ws).len(), 4);
+}
+
+#[test]
+fn id_reuse_after_eviction_adds_a_new_row() {
+    let (mut mgr, ws, p1, _) = setup();
+    mgr.feed_post(ws, p1, ev(Some("old"), "requested")).unwrap();
+    for i in 0..MAX_WHITEBOARD_ENTRIES {
+        mgr.feed_post(ws, p1, ev(Some(&format!("n{i}")), "ok"))
+            .unwrap();
+    }
+    assert!(!outcomes(&mgr, ws).is_empty());
+    let n = feed_keys(&mgr, ws).len();
+    mgr.feed_post(ws, p1, ev(Some("old"), "ok")).unwrap();
+    assert_eq!(feed_keys(&mgr, ws).len(), n.min(MAX_WHITEBOARD_ENTRIES));
+    assert!(outcomes(&mgr, ws).iter().all(|o| o == "ok"));
+    assert_eq!(outcomes(&mgr, ws).len(), MAX_WHITEBOARD_ENTRIES);
+}
+
+#[tokio::test]
+async fn ipc_pre_then_post_yields_one_row() {
+    let home = tempdir().unwrap();
+    let (mgr, ws, p1, _) = setup();
+    let manager = Arc::new(Mutex::new(mgr));
+    let _server = IpcServer::start(home.path(), Arc::clone(&manager))
+        .await
+        .unwrap();
+    let client = IpcClient::from_home(home.path()).unwrap();
+    for outcome in ["requested", "ok"] {
+        client
+            .send(&IpcCommand::FeedPost {
+                workspace_id: ws,
+                pane_id: p1,
+                value: ev(Some("c1"), outcome),
+            })
+            .await
+            .unwrap();
+    }
+    match client
+        .send(&IpcCommand::WhiteboardList { workspace_id: ws })
+        .await
+        .unwrap()
+    {
+        IpcResponse::WhiteboardEntries { entries } => {
+            assert_eq!(entries.len(), 1);
+            assert!(entries[0].value.contains(r#""outcome":"ok""#));
+            assert_eq!(entries[0].revision, 2);
+        }
+        other => panic!("{other:?}"),
+    }
+}

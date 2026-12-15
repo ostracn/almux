@@ -240,3 +240,62 @@ fn value_is_compact_json_and_key_is_padded() {
     assert_eq!(entry_key("3", 7), "feed/3/0000000007");
     assert!(entry_key("3", 1) < entry_key("3", 2));
 }
+
+fn id_of(payload: Value) -> Option<String> {
+    parse_hook(&payload.to_string()).and_then(|e| e.call_id)
+}
+
+#[test]
+fn call_id_is_read_from_every_known_key() {
+    for key in [
+        "tool_use_id",
+        "toolUseId",
+        "call_id",
+        "callId",
+        "tool_call_id",
+        "toolCallId",
+        "id",
+    ] {
+        let got = id_of(json!({"tool_name": "Bash", key: "abc_1"}));
+        assert_eq!(got.as_deref(), Some("abc_1"), "{key}");
+    }
+}
+
+#[test]
+fn call_id_accepts_numbers_and_ignores_other_types() {
+    assert_eq!(
+        id_of(json!({"tool_name": "Bash", "call_id": 42})).as_deref(),
+        Some("42")
+    );
+    for bad in [
+        json!(null),
+        json!(true),
+        json!([1]),
+        json!({"a": 1}),
+        json!(""),
+    ] {
+        assert_eq!(
+            id_of(json!({"tool_name": "Bash", "tool_use_id": bad})),
+            None
+        );
+    }
+    assert_eq!(id_of(json!({"tool_name": "Bash"})), None);
+}
+
+#[test]
+fn call_id_is_cut_to_128_bytes_on_a_char_boundary() {
+    let long = "é".repeat(200);
+    let id = id_of(json!({"tool_name": "Bash", "tool_use_id": long})).unwrap();
+    assert!(id.len() <= 128 && !id.is_empty());
+    assert!(long.starts_with(&id));
+}
+
+#[test]
+fn id_is_in_the_value_only_when_present() {
+    let with = parse_hook(r#"{"tool_name":"Bash","tool_use_id":"t1"}"#).unwrap();
+    let v: Value = serde_json::from_str(&to_value(&with)).unwrap();
+    assert_eq!(v["id"], "t1");
+    let without = parse_hook(r#"{"tool_name":"Bash"}"#).unwrap();
+    let v: Value = serde_json::from_str(&to_value(&without)).unwrap();
+    assert!(v.get("id").is_none());
+}
