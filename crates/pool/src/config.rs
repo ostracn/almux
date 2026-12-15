@@ -10,6 +10,7 @@ pub enum Mode {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct LoginConfig {
     pub name: String,
     pub dir: String,
@@ -17,7 +18,7 @@ pub struct LoginConfig {
 
 /// Opt-in prompt-cache keepalive (same keys and defaults as almnc).
 #[derive(Debug, Clone, PartialEq, serde::Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct Keepalive {
     pub enabled: bool,
     /// Stop pinging a conversation this long after its last real request.
@@ -45,7 +46,7 @@ impl Default for Keepalive {
 }
 
 #[derive(Debug, Clone, PartialEq, Default, serde::Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct Compaction {
     pub enabled: bool,
 }
@@ -71,6 +72,7 @@ impl fmt::Display for ConfigError {
 impl std::error::Error for ConfigError {}
 
 #[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Raw {
     #[serde(default)]
     mode: Mode,

@@ -58,6 +58,30 @@ fn malformed_toml_is_an_error() {
 }
 
 #[test]
+fn unknown_fields_and_logins_typo_are_rejected() {
+    assert!(
+        parse("[[logins]]\nname = \"work\"\ndir = \"/x\"\n").is_err(),
+        "plural [[logins]] typo must fail fast instead of silently parsing as empty pool"
+    );
+    assert!(
+        parse("unknown_top_level = 1\n").is_err(),
+        "unknown top-level key must fail fast"
+    );
+    assert!(
+        parse("[[login]]\nname = \"work\"\ndir = \"/x\"\nextra = true\n").is_err(),
+        "unknown key inside [[login]] must fail fast"
+    );
+    assert!(
+        parse("[keepalive]\nenabled = true\nbogus = 1\n").is_err(),
+        "unknown key inside [keepalive] must fail fast"
+    );
+    assert!(
+        parse("[compaction]\nenabled = true\nbogus = 1\n").is_err(),
+        "unknown key inside [compaction] must fail fast"
+    );
+}
+
+#[test]
 fn keepalive_is_off_with_almnc_defaults_and_reads_its_keys() {
     let off = parse("").unwrap().keepalive;
     assert_eq!(
