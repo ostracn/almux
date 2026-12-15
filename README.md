@@ -59,6 +59,12 @@ locus serve [--port N]                                             # Run standal
 locus status [--json]                                              # Inspect proxy login pool status
 ```
 
+## Tool-use feed
+
+Install the opt-in Claude Code plugin in `plugins/locus-feed` (for example `claude plugin install` from a marketplace that lists it, or `claude --plugin-dir plugins/locus-feed`). It runs `locus hook` before and after every tool call.
+
+Each call is posted to the workspace whiteboard as `feed/<pane>/<seq>` with the tool name, a one-line summary, the outcome and a timestamp, and shows in the board drawer's Feed section, grouped by pane with a pane filter. Credentials in the summary (API keys, bearer tokens, cookies, `auth.json` contents, secret-named variables) are redacted before posting. Entries live only in memory and are gone when Locus exits. The hook never blocks the agent: it always exits 0.
+
 ## Codex proxy
 
 List Codex accounts in `$LOCUS_HOME/config.toml` next to any `[[login]]` entries:
