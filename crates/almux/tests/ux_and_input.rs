@@ -325,4 +325,10 @@ fn command_palette_fuzzy_ranks_actions_and_live_workspaces() {
 
     // Unmatched gibberish returns empty cleanly.
     assert!(filter_palette(&entries, "zzzzqqqqxxxx").is_empty());
+    assert!(entries
+        .iter()
+        .any(|e| e.action == PaletteAction::CopyBuffer));
+    assert!(entries
+        .iter()
+        .any(|e| e.action == PaletteAction::ScrollBottom));
 }

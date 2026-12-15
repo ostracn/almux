@@ -3,7 +3,7 @@ mod panels;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use almux_mux::account::{detect_agent_from_hint, AccountRouter};
 use almux_mux::git::{allocate_worktree, inspect_git};
@@ -12,14 +12,16 @@ use almux_mux::osc::OscEvent;
 use almux_mux::workspace::{
     AgentKind, PaneId, SplitAxis, SplitNode, WorkspaceId, WorkspaceManager,
 };
-use almux_pty::{PtyConfig, PtySession};
+use almux_pty::{CellColor, PtyConfig, PtySession};
 use gpui::{
-    div, prelude::*, px, size, App, Application, Bounds, Context, FocusHandle, IntoElement,
-    KeyDownEvent, MouseButton, Render, Window, WindowBounds, WindowOptions,
+    div, prelude::*, px, rgba, size, App, Application, Bounds, ClipboardItem, Context, FocusHandle,
+    IntoElement, KeyDownEvent, MouseButton, Render, Rgba, TitlebarOptions, Window, WindowBounds,
+    WindowOptions,
 };
 
 use crate::embedded_proxy::{resolve_or_start_proxy, ProxyHandle};
 use crate::layout::compute_pane_grid_sizes;
+use crate::palette::{build_palette_entries, filter_palette, PaletteAction};
 use crate::terminal_input::{insert_cursor_marker, map_keystroke, AppShortcut, InputAction};
 use crate::theme::{load_ui_prefs, save_ui_prefs, Radius, Space, Theme, UiPrefs};
 
@@ -32,9 +34,13 @@ pub(super) struct AlmuxView {
     pub(super) show_overview: bool,
     pub(super) show_board: bool,
     pub(super) show_diff: bool,
+    pub(super) show_palette: bool,
+    pub(super) palette_query: String,
+    pub(super) palette_selected: usize,
     pub(super) theme: Theme,
     focus_handle: FocusHandle,
-    last_git_refresh: Instant,
+    last_mux_revision: u64,
+    last_pty_gens: BTreeMap<PaneId, u64>,
     last_pty_sizes: BTreeMap<PaneId, (u16, u16)>,
     _proxy: ProxyHandle,
     _ipc: Option<IpcServer>,
@@ -76,9 +82,7 @@ impl AlmuxView {
             .to_string();
         let (ws_id, pane_id) = mgr.create_workspace(ws_name, cwd.clone());
         if let Ok(git) = inspect_git(&cwd) {
-            if let Some(ws) = mgr.workspace_mut(ws_id) {
-                ws.git = Some(git);
-            }
+            mgr.set_workspace_git(ws_id, git);
         }
 
         let mut ptys = BTreeMap::new();
@@ -101,19 +105,42 @@ impl AlmuxView {
             .block_on(IpcServer::start(&home, Arc::clone(&manager)))
             .ok();
 
+        // Offload git diff polling to Tokio background threads so the GPUI thread never stalls.
+        let bg_mgr = Arc::clone(&manager);
+        runtime.spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_millis(2500)).await;
+                let target = {
+                    let m = bg_mgr.lock().unwrap_or_else(|e| e.into_inner());
+                    m.active_workspace_id()
+                        .and_then(|id| m.workspace(id).map(|w| (id, w.cwd.clone())))
+                };
+                if let Some((active_id, active_cwd)) = target {
+                    if let Ok(Ok(git)) =
+                        tokio::task::spawn_blocking(move || inspect_git(&active_cwd)).await
+                    {
+                        let mut m = bg_mgr.lock().unwrap_or_else(|e| e.into_inner());
+                        m.set_workspace_git(active_id, git);
+                    }
+                }
+            }
+        });
+
         let focus_handle = cx.focus_handle();
         window.focus(&focus_handle, cx);
         let theme = Theme::from_frosted(frosted);
         window.set_background_appearance(theme.window_background());
 
+        // 16ms (60fps) dirty-generation poll: notifies GPUI ONLY when PTY output or mux state changed.
         cx.spawn(async move |view, cx| loop {
             cx.background_executor()
-                .timer(Duration::from_millis(60))
+                .timer(Duration::from_millis(16))
                 .await;
             let keep_going = view
                 .update(cx, |this, cx| {
-                    this.poll_pty_events();
-                    cx.notify();
+                    if this.poll_dirty_events() {
+                        cx.notify();
+                    }
                 })
                 .is_ok();
             if !keep_going {
@@ -131,9 +158,13 @@ impl AlmuxView {
             show_overview: false,
             show_board: false,
             show_diff: false,
+            show_palette: false,
+            palette_query: String::new(),
+            palette_selected: 0,
             theme,
             focus_handle,
-            last_git_refresh: Instant::now(),
+            last_mux_revision: 0,
+            last_pty_gens: BTreeMap::new(),
             last_pty_sizes: BTreeMap::new(),
             _proxy: proxy,
             _ipc: ipc,
@@ -141,9 +172,16 @@ impl AlmuxView {
         }
     }
 
-    fn poll_pty_events(&mut self) {
+    fn poll_dirty_events(&mut self) -> bool {
+        let mut dirty = false;
         let mut mgr = self.manager.lock().unwrap_or_else(|e| e.into_inner());
         let mut ptys = self.ptys.lock().unwrap_or_else(|e| e.into_inner());
+
+        let cur_rev = mgr.revision();
+        if cur_rev != self.last_mux_revision {
+            self.last_mux_revision = cur_rev;
+            dirty = true;
+        }
 
         let mut missing = Vec::new();
         let mut live_ids = std::collections::HashSet::new();
@@ -163,8 +201,10 @@ impl AlmuxView {
             .collect();
         for pid in closed_pids {
             ptys.remove(&pid);
+            self.last_pty_gens.remove(&pid);
             self.last_pty_sizes.remove(&pid);
             self.router.clear_pane_accounts(pid);
+            dirty = true;
         }
 
         for (ws_id, pid, cwd, account) in missing {
@@ -181,7 +221,9 @@ impl AlmuxView {
                 rows: 30,
                 env,
             }) {
+                self.last_pty_gens.insert(pid, session.generation());
                 ptys.insert(pid, session);
+                dirty = true;
             }
         }
 
@@ -193,11 +235,22 @@ impl AlmuxView {
                 .unwrap_or_default();
             for pid in pane_ids {
                 if let Some(session) = ptys.get(&pid) {
+                    let g = session.generation();
+                    if self.last_pty_gens.get(&pid) != Some(&g) {
+                        self.last_pty_gens.insert(pid, g);
+                        dirty = true;
+                    }
                     let alive = session.is_alive();
                     let events = session.drain_events();
+                    if !events.is_empty() {
+                        dirty = true;
+                    }
                     if let Some(ws) = mgr.workspace_mut(*ws_id) {
                         if let Some(pane) = ws.panes.get_mut(&pid) {
-                            pane.alive = alive;
+                            if pane.alive != alive {
+                                pane.alive = alive;
+                                dirty = true;
+                            }
                             for ev in events {
                                 match ev {
                                     OscEvent::Title(title) => {
@@ -220,19 +273,14 @@ impl AlmuxView {
                 }
             }
         }
+        dirty
+    }
 
-        if self.last_git_refresh.elapsed() >= Duration::from_millis(2500) {
-            self.last_git_refresh = Instant::now();
-            if let Some(active_id) = mgr.active_workspace_id() {
-                if let Some(cwd) = mgr.workspace(active_id).map(|w| w.cwd.clone()) {
-                    if let Ok(git) = inspect_git(&cwd) {
-                        if let Some(ws) = mgr.workspace_mut(active_id) {
-                            ws.git = Some(git);
-                        }
-                    }
-                }
-            }
-        }
+    pub(super) fn toggle_palette(&mut self, cx: &mut Context<Self>) {
+        self.show_palette = !self.show_palette;
+        self.palette_query.clear();
+        self.palette_selected = 0;
+        cx.notify();
     }
 
     pub(super) fn toggle_frosted(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -253,12 +301,10 @@ impl AlmuxView {
         let idx = mgr.workspaces().len() + 1;
         let (ws_id, _) = mgr.create_workspace(format!("workspace-{idx}"), cwd.clone());
         if let Ok(git) = inspect_git(&cwd) {
-            if let Some(ws) = mgr.workspace_mut(ws_id) {
-                ws.git = Some(git);
-            }
+            mgr.set_workspace_git(ws_id, git);
         }
         drop(mgr);
-        self.poll_pty_events();
+        self.poll_dirty_events();
         window.focus(&self.focus_handle, cx);
         cx.notify();
     }
@@ -278,12 +324,12 @@ impl AlmuxView {
         let (ws_id, _) = mgr.create_workspace(wt_name, cwd.clone());
         if let Some(ws) = mgr.workspace_mut(ws_id) {
             ws.worktree_branch = wt_branch;
-            if let Ok(git) = inspect_git(&cwd) {
-                ws.git = Some(git);
-            }
+        }
+        if let Ok(git) = inspect_git(&cwd) {
+            mgr.set_workspace_git(ws_id, git);
         }
         drop(mgr);
-        self.poll_pty_events();
+        self.poll_dirty_events();
         window.focus(&self.focus_handle, cx);
         cx.notify();
     }
@@ -315,7 +361,7 @@ impl AlmuxView {
         let mut mgr = self.manager.lock().unwrap_or_else(|e| e.into_inner());
         let _ = mgr.split_pane(ws_id, pane_id, axis);
         drop(mgr);
-        self.poll_pty_events();
+        self.poll_dirty_events();
         window.focus(&self.focus_handle, cx);
         cx.notify();
     }
@@ -329,6 +375,42 @@ impl AlmuxView {
         }
         drop(mgr);
         cx.notify();
+    }
+
+    fn scroll_active_pty(&mut self, up: bool, lines: usize, cx: &mut Context<Self>) {
+        let active_pane = {
+            let mgr = self.manager.lock().unwrap_or_else(|e| e.into_inner());
+            mgr.active_workspace_id()
+                .and_then(|id| mgr.workspace(id))
+                .map(|w| w.active_pane)
+        };
+        if let Some(pid) = active_pane {
+            let ptys = self.ptys.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(session) = ptys.get(&pid) {
+                if up {
+                    session.scroll_up(lines);
+                } else {
+                    session.scroll_down(lines);
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    fn copy_active_buffer(&self, cx: &mut Context<Self>) {
+        let active_pane = {
+            let mgr = self.manager.lock().unwrap_or_else(|e| e.into_inner());
+            mgr.active_workspace_id()
+                .and_then(|id| mgr.workspace(id))
+                .map(|w| w.active_pane)
+        };
+        if let Some(pid) = active_pane {
+            let ptys = self.ptys.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(session) = ptys.get(&pid) {
+                let text = session.snapshot().lines.join("\n");
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+            }
+        }
     }
 
     fn ack_all_pane_mail(&mut self, ws_id: WorkspaceId, pid: PaneId, cx: &mut Context<Self>) {
@@ -374,7 +456,7 @@ impl AlmuxView {
         let mut mgr = self.manager.lock().unwrap_or_else(|e| e.into_inner());
         let _ = mgr.close_workspace(ws_id);
         drop(mgr);
-        self.poll_pty_events();
+        self.poll_dirty_events();
         window.focus(&self.focus_handle, cx);
         cx.notify();
     }
@@ -397,7 +479,7 @@ impl AlmuxView {
             let _ = mgr.close_pane(ws_id, pane_id);
         }
         drop(mgr);
-        self.poll_pty_events();
+        self.poll_dirty_events();
         window.focus(&self.focus_handle, cx);
         cx.notify();
     }
@@ -412,6 +494,77 @@ impl AlmuxView {
         cx.notify();
     }
 
+    pub(super) fn execute_palette_action(
+        &mut self,
+        action: PaletteAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.show_palette = false;
+        self.palette_query.clear();
+        self.palette_selected = 0;
+        match action {
+            PaletteAction::NewWorkspace => self.spawn_new_workspace(window, cx),
+            PaletteAction::NewWorktree => self.spawn_worktree_workspace(window, cx),
+            PaletteAction::SplitRight => self.split_active(SplitAxis::Horizontal, window, cx),
+            PaletteAction::SplitDown => self.split_active(SplitAxis::Vertical, window, cx),
+            PaletteAction::ClosePane => {
+                let target = {
+                    let mgr = self.manager.lock().unwrap_or_else(|e| e.into_inner());
+                    mgr.active_workspace_id()
+                        .and_then(|ws| mgr.workspace(ws).map(|w| (ws, w.active_pane)))
+                };
+                if let Some((ws_id, pane_id)) = target {
+                    self.close_pane_or_workspace(ws_id, pane_id, window, cx);
+                }
+            }
+            PaletteAction::ToggleOverview => {
+                self.show_overview = !self.show_overview;
+                cx.notify();
+            }
+            PaletteAction::ToggleBoard => {
+                self.show_board = !self.show_board;
+                cx.notify();
+            }
+            PaletteAction::ToggleDiff => {
+                self.show_diff = !self.show_diff;
+                cx.notify();
+            }
+            PaletteAction::ToggleGlass => self.toggle_frosted(window, cx),
+            PaletteAction::NextUnread => self.jump_next_unread(window, cx),
+            PaletteAction::CopyBuffer => self.copy_active_buffer(cx),
+            PaletteAction::ScrollBottom => {
+                let active_pane = {
+                    let mgr = self.manager.lock().unwrap_or_else(|e| e.into_inner());
+                    mgr.active_workspace_id()
+                        .and_then(|id| mgr.workspace(id))
+                        .map(|w| w.active_pane)
+                };
+                if let Some(pid) = active_pane {
+                    let ptys = self.ptys.lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some(session) = ptys.get(&pid) {
+                        session.scroll_to_bottom();
+                    }
+                }
+                cx.notify();
+            }
+            PaletteAction::FocusWorkspace(ws_id) => {
+                let mut mgr = self.manager.lock().unwrap_or_else(|e| e.into_inner());
+                let _ = mgr.select_workspace(ws_id);
+                drop(mgr);
+                window.focus(&self.focus_handle, cx);
+                cx.notify();
+            }
+            PaletteAction::FocusPane(ws_id, pane_id) => {
+                let mut mgr = self.manager.lock().unwrap_or_else(|e| e.into_inner());
+                let _ = mgr.focus_pane(ws_id, pane_id);
+                drop(mgr);
+                window.focus(&self.focus_handle, cx);
+                cx.notify();
+            }
+        }
+    }
+
     fn write_active_pty(&self, data: &[u8]) {
         let mgr = self.manager.lock().unwrap_or_else(|e| e.into_inner());
         let active_pane = mgr
@@ -423,7 +576,66 @@ impl AlmuxView {
         if let Some(pane_id) = active_pane {
             let ptys = self.ptys.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(session) = ptys.get(&pane_id) {
+                session.scroll_to_bottom();
                 let _ = session.write_input(data);
+            }
+        }
+    }
+
+    fn handle_palette_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let ks = &event.keystroke;
+        let lower = ks.key.to_ascii_lowercase();
+        match lower.as_str() {
+            "escape" => {
+                self.show_palette = false;
+                self.palette_query.clear();
+                cx.notify();
+            }
+            "up" => {
+                self.palette_selected = self.palette_selected.saturating_sub(1);
+                cx.notify();
+            }
+            "down" => {
+                self.palette_selected = self.palette_selected.saturating_add(1);
+                cx.notify();
+            }
+            "backspace" => {
+                self.palette_query.pop();
+                self.palette_selected = 0;
+                cx.notify();
+            }
+            "enter" => {
+                let workspaces: Vec<_> = {
+                    let mgr = self.manager.lock().unwrap_or_else(|e| e.into_inner());
+                    mgr.workspaces().into_iter().cloned().collect()
+                };
+                let all = build_palette_entries(&workspaces);
+                let matches = filter_palette(&all, &self.palette_query);
+                let idx = self.palette_selected.min(matches.len().saturating_sub(1));
+                if let Some(entry) = matches.get(idx) {
+                    let act = entry.action.clone();
+                    self.execute_palette_action(act, window, cx);
+                }
+            }
+            _ => {
+                if !ks.modifiers.control && !ks.modifiers.alt {
+                    if let Some(ch) = ks.key_char.as_deref() {
+                        if !ch.is_empty() {
+                            self.palette_query.push_str(ch);
+                            self.palette_selected = 0;
+                            cx.notify();
+                        }
+                    } else if lower == "space" {
+                        self.palette_query.push(' ');
+                        self.palette_selected = 0;
+                        cx.notify();
+                    }
+                }
             }
         }
     }
@@ -434,6 +646,11 @@ impl AlmuxView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.show_palette {
+            self.handle_palette_key(event, window, cx);
+            return;
+        }
+
         let ks = &event.keystroke;
         let action = map_keystroke(
             &ks.key,
@@ -474,10 +691,14 @@ impl AlmuxView {
                     self.show_overview = !self.show_overview;
                     cx.notify();
                 }
+                AppShortcut::TogglePalette => self.toggle_palette(cx),
                 AppShortcut::ToggleFrost => self.toggle_frosted(window, cx),
                 AppShortcut::ResizeShrink => self.adjust_root_ratio(-0.05, cx),
                 AppShortcut::ResizeGrow => self.adjust_root_ratio(0.05, cx),
+                AppShortcut::ScrollUp => self.scroll_active_pty(true, 10, cx),
+                AppShortcut::ScrollDown => self.scroll_active_pty(false, 10, cx),
                 AppShortcut::NextUnread => self.jump_next_unread(window, cx),
+                AppShortcut::CopyBuffer => self.copy_active_buffer(cx),
                 AppShortcut::PasteClipboard => {
                     if let Some(item) = cx.read_from_clipboard() {
                         if let Some(text) = item.text() {
@@ -501,9 +722,9 @@ impl AlmuxView {
             canvas_w -= 340.0;
         }
         if self.show_diff {
-            canvas_w -= 360.0;
+            canvas_w -= 380.0;
         }
-        let canvas_h = f32::from(vp.height) - 36.0 - 24.0 - 16.0;
+        let canvas_h = f32::from(vp.height) - 38.0 - 24.0 - 16.0;
         let desired = compute_pane_grid_sizes(layout, canvas_w, canvas_h);
         let ptys = self.ptys.lock().unwrap_or_else(|e| e.into_inner());
         for (pid, (cols, rows)) in desired {
@@ -528,7 +749,7 @@ impl AlmuxView {
         match node {
             SplitNode::Leaf(pane_id) => {
                 let pid = *pane_id;
-                let (title, agent_label, has_notif, unread_mail) = {
+                let (title, agent_label, has_notif, unread_mail, alive) = {
                     let mgr = self.manager.lock().unwrap_or_else(|e| e.into_inner());
                     let mail_count = mgr.unread_mail_count(ws_id, pid);
                     mgr.workspace(ws_id)
@@ -545,6 +766,7 @@ impl AlmuxView {
                                 agent.to_string(),
                                 p.notification.is_some(),
                                 mail_count,
+                                p.alive,
                             )
                         })
                         .unwrap_or_else(|| {
@@ -553,24 +775,18 @@ impl AlmuxView {
                                 "shell".to_string(),
                                 false,
                                 mail_count,
+                                false,
                             )
                         })
                 };
 
-                let (lines, cursor_row, cursor_col) = {
+                let snap = {
                     let ptys = self.ptys.lock().unwrap_or_else(|e| e.into_inner());
-                    ptys.get(&pid)
-                        .map(|s| {
-                            let snap = s.snapshot();
-                            (
-                                snap.lines,
-                                snap.cursor_row as usize,
-                                snap.cursor_col as usize,
-                            )
-                        })
-                        .unwrap_or_default()
+                    ptys.get(&pid).map(|s| s.snapshot())
                 };
-
+                let scrollback = snap.as_ref().map_or(0, |s| s.scrollback_offset);
+                let cursor_row = snap.as_ref().map_or(0, |s| s.cursor_row as usize);
+                let cursor_col = snap.as_ref().map_or(0, |s| s.cursor_col as usize);
                 let is_focused = pid == active_pane;
                 let border_color = if has_notif {
                     t.notify()
@@ -578,6 +794,64 @@ impl AlmuxView {
                     t.border_focus()
                 } else {
                     t.border()
+                };
+
+                let rendered_rows: Vec<gpui::AnyElement> = match snap {
+                    Some(s) => s
+                        .styled_lines
+                        .into_iter()
+                        .enumerate()
+                        .map(|(row_idx, spans)| {
+                            if is_focused && scrollback == 0 && row_idx == cursor_row {
+                                let plain =
+                                    s.lines.get(row_idx).map(String::as_str).unwrap_or_default();
+                                return div()
+                                    .whitespace_nowrap()
+                                    .text_color(t.text_primary())
+                                    .child(insert_cursor_marker(plain, cursor_col))
+                                    .into_any_element();
+                            }
+                            if spans.is_empty() {
+                                return div().h(px(15.)).into_any_element();
+                            }
+                            div()
+                                .flex()
+                                .flex_row()
+                                .whitespace_nowrap()
+                                .children(spans.into_iter().map(|sp| {
+                                    let default_fg = t.text_primary();
+                                    let default_bg = rgba(0x00000000);
+                                    let mut fg = cell_color_to_rgba(sp.fg, default_fg);
+                                    let mut bg = cell_color_to_rgba(sp.bg, default_bg);
+                                    if sp.inverse {
+                                        std::mem::swap(&mut fg, &mut bg);
+                                        if bg == default_bg {
+                                            bg = t.text_primary();
+                                            fg = t.bg_base();
+                                        }
+                                    }
+                                    if sp.dim {
+                                        fg = t.text_muted();
+                                    }
+                                    let mut el = div().whitespace_nowrap().text_color(fg);
+                                    if bg != default_bg {
+                                        el = el.bg(bg);
+                                    }
+                                    if sp.bold {
+                                        el = el.font_weight(gpui::FontWeight::BOLD);
+                                    }
+                                    if sp.italic {
+                                        el = el.italic();
+                                    }
+                                    if sp.underline {
+                                        el = el.underline();
+                                    }
+                                    el.child(sp.text)
+                                }))
+                                .into_any_element()
+                        })
+                        .collect(),
+                    None => Vec::new(),
                 };
 
                 div()
@@ -603,7 +877,7 @@ impl AlmuxView {
                     )
                     .child(
                         div()
-                            .h(px(28.))
+                            .h(px(30.))
                             .px(Space::sm())
                             .bg(t.bg_header())
                             .border_b_1()
@@ -619,6 +893,15 @@ impl AlmuxView {
                                     .flex_row()
                                     .gap(Space::sm())
                                     .items_center()
+                                    .child(div().w(px(6.)).h(px(6.)).rounded(Radius::pill()).bg(
+                                        if has_notif {
+                                            t.notify()
+                                        } else if alive {
+                                            t.diff_add()
+                                        } else {
+                                            t.text_muted()
+                                        },
+                                    ))
                                     .child(div().text_color(t.text_primary()).child(title))
                                     .child(
                                         div()
@@ -629,6 +912,34 @@ impl AlmuxView {
                                             .text_color(t.text_secondary())
                                             .child(agent_label),
                                     )
+                                    .when(scrollback > 0, |el| {
+                                        el.child(
+                                            div()
+                                                .px(px(6.))
+                                                .py(px(1.))
+                                                .rounded(Radius::pill())
+                                                .bg(t.bg_card_active())
+                                                .border_1()
+                                                .border_color(t.border_focus())
+                                                .text_color(t.text_primary())
+                                                .cursor_pointer()
+                                                .on_mouse_down(
+                                                    MouseButton::Left,
+                                                    cx.listener(move |this, _, _, cx| {
+                                                        cx.stop_propagation();
+                                                        let ptys = this
+                                                            .ptys
+                                                            .lock()
+                                                            .unwrap_or_else(|e| e.into_inner());
+                                                        if let Some(s) = ptys.get(&pid) {
+                                                            s.scroll_to_bottom();
+                                                        }
+                                                        cx.notify();
+                                                    }),
+                                                )
+                                                .child(format!("↑{scrollback} · live")),
+                                        )
+                                    })
                                     .when(unread_mail > 0, |el| {
                                         el.child(
                                             div()
@@ -721,14 +1032,7 @@ impl AlmuxView {
                             .font_family("Consolas")
                             .text_xs()
                             .text_color(t.text_primary())
-                            .children(lines.into_iter().enumerate().map(|(row_idx, line)| {
-                                let display = if is_focused && row_idx == cursor_row {
-                                    insert_cursor_marker(&line, cursor_col)
-                                } else {
-                                    line
-                                };
-                                div().whitespace_nowrap().child(display)
-                            })),
+                            .children(rendered_rows),
                     )
                     .into_any_element()
             }
@@ -792,6 +1096,15 @@ impl AlmuxView {
                         .into_any_element(),
                 }
             }
+        }
+    }
+}
+
+fn cell_color_to_rgba(color: CellColor, fallback: Rgba) -> Rgba {
+    match color {
+        CellColor::Default => fallback,
+        CellColor::Rgb(r, g, b) => {
+            rgba(((u32::from(r)) << 24) | ((u32::from(g)) << 16) | ((u32::from(b)) << 8) | 0xff)
         }
     }
 }
@@ -1046,8 +1359,8 @@ impl Render for AlmuxView {
                             .justify_between()
                             .text_xs()
                             .text_color(t.text_muted())
-                            .child(format!("{active_pane_count} pane(s)"))
-                            .child("^⇧D/E split · ^⇧H/L ratio · ^⇧O overview · ^⇧B board · ^⇧G diff · ^⇧T glass"),
+                            .child(format!("{active_pane_count} pane(s) · 60fps truecolor"))
+                            .child("^⇧P palette · ^⇧D/E split · ^⇧H/L ratio · ⇧PgUp/Dn scroll · ^⇧T glass"),
                     ),
             );
 
@@ -1066,7 +1379,8 @@ impl Render for AlmuxView {
             body = body.child(self.render_diff_drawer(active_ws.as_ref()));
         }
 
-        div()
+        let mut root = div()
+            .relative()
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::handle_key_down))
             .size_full()
@@ -1074,7 +1388,13 @@ impl Render for AlmuxView {
             .flex()
             .flex_col()
             .child(menubar)
-            .child(body)
+            .child(body);
+
+        if self.show_palette {
+            root = root.child(self.render_palette_overlay(&workspaces, cx));
+        }
+
+        root
     }
 }
 
@@ -1082,7 +1402,7 @@ pub fn launch_gui(home: PathBuf, proxy_port: Option<u16>) -> Result<(), String> 
     let prefs = load_ui_prefs(&home);
     let initial_bg = Theme::from_frosted(prefs.frosted).window_background();
     Application::with_platform(gpui_platform::current_platform(false)).run(move |cx: &mut App| {
-        let bounds = Bounds::centered(None, size(px(1360.), px(860.)), cx);
+        let bounds = Bounds::centered(None, size(px(1400.), px(880.)), cx);
         let h = home.clone();
         let frosted = prefs.frosted;
         cx.spawn(async move |cx| {
@@ -1091,6 +1411,10 @@ pub fn launch_gui(home: PathBuf, proxy_port: Option<u16>) -> Result<(), String> 
                     WindowOptions {
                         window_bounds: Some(WindowBounds::Windowed(bounds)),
                         window_background: initial_bg,
+                        titlebar: Some(TitlebarOptions {
+                            appears_transparent: true,
+                            ..Default::default()
+                        }),
                         ..Default::default()
                     },
                     move |window, cx| {
