@@ -1274,7 +1274,7 @@ impl Render for AlmuxView {
 
         if let Some(ws) = &active_ws {
             if let Some(zpid) = self.zoomed_pane {
-                if !ws.panes.contains_key(&zpid) {
+                if !ws.panes.contains_key(&zpid) || zpid != ws.active_pane {
                     self.zoomed_pane = None;
                 }
             }

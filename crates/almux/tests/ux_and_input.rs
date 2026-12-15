@@ -353,3 +353,20 @@ fn command_palette_fuzzy_ranks_actions_and_live_workspaces() {
         assert!(almux::palette::MAX_VISIBLE_PALETTE_ITEMS >= 8);
     }
 }
+
+#[test]
+fn palette_fuzzy_search_finds_sync_zoom_and_zen_actions() {
+    let entries = build_palette_entries(&[]);
+    assert_eq!(
+        filter_palette(&entries, "sync")[0].action,
+        PaletteAction::ToggleSync
+    );
+    assert_eq!(
+        filter_palette(&entries, "zoom")[0].action,
+        PaletteAction::ToggleZoom
+    );
+    assert_eq!(
+        filter_palette(&entries, "zen")[0].action,
+        PaletteAction::ToggleZen
+    );
+}
