@@ -170,12 +170,17 @@ pub(super) async fn proxy(State(app): State<Arc<App>>, req: Request) -> Response
     if !is_local_request(&parts.headers, app.port) {
         return StatusCode::FORBIDDEN.into_response();
     }
+    let (pane, path) = split_path(parts.uri.path());
+    let safe = super::upstream_path::upstream_path_ok(parts.uri.path(), parts.uri.query())
+        && pane.is_none_or(super::upstream_path::pane_ok);
+    if !safe {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
     let body = match axum::body::to_bytes(body, MAX_REQUEST_BYTES).await {
         Ok(body) => body,
         Err(e) if is_length_limit(&e) => return StatusCode::PAYLOAD_TOO_LARGE.into_response(),
         Err(_) => return StatusCode::BAD_REQUEST.into_response(),
     };
-    let (pane, path) = split_path(parts.uri.path());
     let session = session_key(pane, &parts.headers);
     let url = match parts.uri.query() {
         Some(q) => format!("{}{path}?{q}", app.codex_upstream),
