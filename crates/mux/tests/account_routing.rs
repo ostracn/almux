@@ -162,4 +162,9 @@ fn pane_account_rotation_stays_within_same_agent_and_reclaims_on_unpin() {
     router.clear_pane_accounts(1);
     assert_eq!(router.pane_account(1, AgentKind::Codex), None);
     assert_eq!(router.pane_account(2, AgentKind::Agy), Some("personal"));
+    let p2_env = router.pane_env_for_agent(Some(AgentKind::Agy), None, Some("1"), Some("2"));
+    assert_eq!(
+        p2_env.get("ALMUX_AGY_ACCOUNT").map(String::as_str),
+        Some("personal")
+    );
 }

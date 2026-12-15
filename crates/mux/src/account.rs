@@ -147,9 +147,15 @@ impl AccountRouter {
             env.insert("ALMUX_PANE".to_string(), pane.to_string());
         }
 
+        let parsed_pane_id = pane_id.and_then(|s| s.parse::<PaneId>().ok());
         let include_claude = matches!(agent, None | Some(AgentKind::Claude));
         let include_codex = matches!(agent, None | Some(AgentKind::Codex));
         let include_agy = matches!(agent, None | Some(AgentKind::Agy));
+
+        let in_claude = account.is_some_and(|n| self.claude_accounts.iter().any(|a| a == n));
+        let in_codex = account.is_some_and(|n| self.codex_profiles.contains_key(n));
+        let in_agy = account.is_some_and(|n| self.agy_profiles.contains_key(n));
+        let unregistered = account.is_some() && !in_claude && !in_codex && !in_agy;
 
         if include_claude {
             if let Some(port) = self.claude_proxy_port {
@@ -158,10 +164,21 @@ impl AccountRouter {
                     format!("http://127.0.0.1:{port}"),
                 );
             }
-            if agent == Some(AgentKind::Claude) {
-                if let Some(name) = account {
-                    env.insert("ALMUX_CLAUDE_ACCOUNT".to_string(), name.to_string());
+            let claude_acct = match agent {
+                Some(AgentKind::Claude) => account.or_else(|| {
+                    parsed_pane_id.and_then(|pid| self.pane_account(pid, AgentKind::Claude))
+                }),
+                None => {
+                    if in_claude {
+                        account
+                    } else {
+                        parsed_pane_id.and_then(|pid| self.pane_account(pid, AgentKind::Claude))
+                    }
                 }
+                _ => None,
+            };
+            if let Some(name) = claude_acct {
+                env.insert("ALMUX_CLAUDE_ACCOUNT".to_string(), name.to_string());
             }
         }
 
@@ -169,20 +186,31 @@ impl AccountRouter {
             let mut base_url = self
                 .codex_proxy_port
                 .map(|port| format!("http://127.0.0.1:{port}"));
-            if let Some(name) = account {
-                if agent == Some(AgentKind::Codex) || self.codex_profiles.contains_key(name) {
-                    env.insert("ALMUX_CODEX_ACCOUNT".to_string(), name.to_string());
-                    if let Some(profile) = self.codex_profiles.get(name) {
-                        env.insert(
-                            "CODEX_HOME".to_string(),
-                            profile.config_dir.display().to_string(),
-                        );
-                        if let Some(key) = &profile.api_key {
-                            env.insert("OPENAI_API_KEY".to_string(), key.clone());
-                        }
-                        if base_url.is_none() {
-                            base_url = profile.base_url.clone();
-                        }
+            let codex_acct = match agent {
+                Some(AgentKind::Codex) => account.or_else(|| {
+                    parsed_pane_id.and_then(|pid| self.pane_account(pid, AgentKind::Codex))
+                }),
+                None => {
+                    if in_codex {
+                        account
+                    } else {
+                        parsed_pane_id.and_then(|pid| self.pane_account(pid, AgentKind::Codex))
+                    }
+                }
+                _ => None,
+            };
+            if let Some(name) = codex_acct {
+                env.insert("ALMUX_CODEX_ACCOUNT".to_string(), name.to_string());
+                if let Some(profile) = self.codex_profiles.get(name) {
+                    env.insert(
+                        "CODEX_HOME".to_string(),
+                        profile.config_dir.display().to_string(),
+                    );
+                    if let Some(key) = &profile.api_key {
+                        env.insert("OPENAI_API_KEY".to_string(), key.clone());
+                    }
+                    if base_url.is_none() {
+                        base_url = profile.base_url.clone();
                     }
                 }
             }
@@ -192,19 +220,28 @@ impl AccountRouter {
         }
 
         if include_agy {
-            if let Some(name) = account {
-                if agent == Some(AgentKind::Agy)
-                    || (agent.is_none() && !self.codex_profiles.contains_key(name))
-                {
-                    env.insert("ALMUX_AGY_ACCOUNT".to_string(), name.to_string());
-                    if let Some(profile) = self.agy_profiles.get(name) {
-                        env.insert(
-                            "GEMINI_CLI_HOME".to_string(),
-                            profile.config_dir.display().to_string(),
-                        );
-                        if let Some(key) = &profile.api_key {
-                            env.insert("GEMINI_API_KEY".to_string(), key.clone());
-                        }
+            let agy_acct = match agent {
+                Some(AgentKind::Agy) => account.or_else(|| {
+                    parsed_pane_id.and_then(|pid| self.pane_account(pid, AgentKind::Agy))
+                }),
+                None => {
+                    if in_agy || unregistered {
+                        account
+                    } else {
+                        parsed_pane_id.and_then(|pid| self.pane_account(pid, AgentKind::Agy))
+                    }
+                }
+                _ => None,
+            };
+            if let Some(name) = agy_acct {
+                env.insert("ALMUX_AGY_ACCOUNT".to_string(), name.to_string());
+                if let Some(profile) = self.agy_profiles.get(name) {
+                    env.insert(
+                        "GEMINI_CLI_HOME".to_string(),
+                        profile.config_dir.display().to_string(),
+                    );
+                    if let Some(key) = &profile.api_key {
+                        env.insert("GEMINI_API_KEY".to_string(), key.clone());
                     }
                 }
             }
