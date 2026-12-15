@@ -72,7 +72,7 @@ fn pane_env_for_agent_enforces_strict_per_agent_isolation() {
     );
     assert_eq!(
         codex_env.get("OPENAI_BASE_URL").map(String::as_str),
-        Some("http://127.0.0.1:4020")
+        Some("http://127.0.0.1:4020/codex/1-11/v1")
     );
     assert_eq!(
         codex_env.get("CODEX_HOME").map(String::as_str),
@@ -166,5 +166,34 @@ fn pane_account_rotation_stays_within_same_agent_and_reclaims_on_unpin() {
     assert_eq!(
         p2_env.get("LOCUS_AGY_ACCOUNT").map(String::as_str),
         Some("personal")
+    );
+}
+
+#[test]
+fn codex_base_url_carries_the_pane_for_sticky_proxy_routing() {
+    let router =
+        AccountRouter::new(PathBuf::from("/tmp/locus"), None).with_codex_proxy_port(Some(4020));
+    let env = router.pane_env_for_agent(Some(AgentKind::Codex), None, Some("ws"), Some("3"));
+    assert_eq!(
+        env.get("OPENAI_BASE_URL").map(String::as_str),
+        Some("http://127.0.0.1:4020/codex/ws-3/v1")
+    );
+    let env = router.pane_env_for_agent(Some(AgentKind::Codex), None, None, None);
+    assert_eq!(
+        env.get("OPENAI_BASE_URL").map(String::as_str),
+        Some("http://127.0.0.1:4020/v1")
+    );
+    // Without the proxy the profile's own base_url still applies.
+    let mut plain = AccountRouter::new(PathBuf::from("/tmp/locus"), None);
+    plain.add_codex_profile(CodexProfile {
+        name: "p".into(),
+        config_dir: PathBuf::from("/c"),
+        api_key: None,
+        base_url: Some("https://example.test/v1".into()),
+    });
+    let env = plain.pane_env_for_agent(Some(AgentKind::Codex), Some("p"), Some("1"), Some("2"));
+    assert_eq!(
+        env.get("OPENAI_BASE_URL").map(String::as_str),
+        Some("https://example.test/v1")
     );
 }

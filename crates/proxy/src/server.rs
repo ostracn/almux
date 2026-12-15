@@ -20,6 +20,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 use subtle::ConstantTimeEq;
 
+mod codex;
 pub mod keepalive;
 
 pub struct Options {
@@ -67,6 +68,7 @@ struct App {
     config: Config,
     home: PathBuf,
     upstream: String,
+    codex_upstream: String,
     runner: Arc<dyn creds::Runner>,
     store: Store,
     key: String,
@@ -940,6 +942,7 @@ async fn status(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
             };
             LoginStatus {
                 name: l.name.clone(),
+                provider: "claude".into(),
                 state: state.into(),
                 five_hour_utilization: usage_value(&headers, "5h-utilization"),
                 seven_day_utilization: usage_value(&headers, "7d-utilization"),
@@ -950,6 +953,7 @@ async fn status(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
                 forecast: app.store.forecast(&l.name, at).ok().flatten(),
             }
         })
+        .chain(codex::login_statuses(&app, &sessions, at))
         .collect();
     let sessions = sessions
         .into_iter()
@@ -1029,6 +1033,7 @@ pub async fn start(options: Options) -> std::io::Result<Running> {
         config: options.config,
         home: options.home,
         upstream: options.upstream.trim_end_matches('/').to_string(),
+        codex_upstream: codex::upstream_from_env(),
         runner: options.runner,
         store,
         key: key.clone(),
@@ -1043,6 +1048,9 @@ pub async fn start(options: Options) -> std::io::Result<Running> {
     });
     let router = Router::new()
         .route("/v1/{*rest}", post(proxy_v1))
+        .route("/v1/responses", post(codex::proxy))
+        .route("/v1/chat/completions", post(codex::proxy))
+        .route("/codex/{pane}/v1/{*rest}", post(codex::proxy))
         .route("/api/status", get(status))
         .route("/api/startup", get(startup_service))
         .route("/api/panes", post(open_pane))
@@ -1074,6 +1082,7 @@ mod pane_tests {
             config: pool::config::parse("").unwrap(),
             home: home.path().to_owned(),
             upstream: String::new(),
+            codex_upstream: String::new(),
             runner: Arc::new(creds::SystemRunner::default()),
             store: Store::open(&home.path().join("locus.db")).unwrap(),
             key: "test-key".into(),
@@ -1170,6 +1179,7 @@ mod relay_tests {
             footprints: Default::default(),
             home: home.path().into(),
             upstream: "http://upstream.invalid".into(),
+            codex_upstream: String::new(),
             runner: Arc::new(creds::SystemRunner::default()),
             store: Store::open(&home.path().join("locus.db")).unwrap(),
             key: "local".into(),

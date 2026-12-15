@@ -99,8 +99,13 @@ fn status(json: bool) -> Result<(), String> {
         );
     } else {
         for login in &report.logins {
+            let tag = if login.provider == "codex" {
+                "codex "
+            } else {
+                ""
+            };
             println!(
-                "{} [{}] sessions={}",
+                "{tag}{} [{}] sessions={}",
                 login.name, login.state, login.session_count
             );
         }

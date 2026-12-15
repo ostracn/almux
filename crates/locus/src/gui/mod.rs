@@ -82,6 +82,9 @@ impl LocusView {
         let mut router = AccountRouter::new(home.clone(), resolved_port);
         if let Ok(text) = std::fs::read_to_string(home.join("config.toml")) {
             if let Ok(cfg) = pool::config::parse(&text) {
+                if !cfg.codex_logins.is_empty() {
+                    router = router.with_codex_proxy_port(resolved_port);
+                }
                 for login in cfg.logins {
                     router.add_claude_account(login.name);
                 }

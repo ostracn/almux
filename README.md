@@ -58,6 +58,18 @@ locus serve [--port N]                                             # Run standal
 locus status [--json]                                              # Inspect proxy login pool status
 ```
 
+## Codex proxy
+
+List Codex accounts in `$LOCUS_HOME/config.toml` next to any `[[login]]` entries:
+
+```toml
+[[codex_login]]
+name = "work"
+dir = "~/.codex-work"   # a CODEX_HOME-style directory holding auth.json
+```
+
+The proxy reads `<dir>/auth.json` on each request (`OPENAI_API_KEY`, else `tokens.access_token`) and sends it as the bearer token. Codex panes get `OPENAI_BASE_URL=http://127.0.0.1:<port>/codex/<workspace>-<pane>/v1`, so each pane sticks to one login and fails over to another on a 429. `POST /v1/responses` and `/v1/chat/completions` work without the pane prefix. Names must not contain `:` (Codex logins are stored as `codex:<name>`, so Claude and Codex names can repeat). The upstream is `https://api.openai.com` unless `LOCUS_CODEX_UPSTREAM` is set. `locus status` lists Codex logins too.
+
 ## Migrating from almux
 
 Nothing is copied or deleted; existing data keeps working.

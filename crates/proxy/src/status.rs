@@ -1,8 +1,15 @@
 use serde::{Deserialize, Serialize};
 
+fn claude() -> String {
+    "claude".into()
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LoginStatus {
     pub name: String,
+    /// "claude" or "codex"; absent in older JSON, which means claude.
+    #[serde(default = "claude")]
+    pub provider: String,
     pub state: String,
     pub five_hour_utilization: Option<f64>,
     pub seven_day_utilization: Option<f64>,

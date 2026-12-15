@@ -183,9 +183,15 @@ impl AccountRouter {
         }
 
         if include_codex {
+            // The pane id in the path is the proxy's sticky key, so one pane keeps one Codex login.
             let mut base_url = self
                 .codex_proxy_port
-                .map(|port| format!("http://127.0.0.1:{port}"));
+                .map(|port| match (workspace_id, pane_id) {
+                    (Some(ws), Some(pane)) => {
+                        format!("http://127.0.0.1:{port}/codex/{ws}-{pane}/v1")
+                    }
+                    _ => format!("http://127.0.0.1:{port}/v1"),
+                });
             let codex_acct = match agent {
                 Some(AgentKind::Codex) => account.or_else(|| {
                     parsed_pane_id.and_then(|pid| self.pane_account(pid, AgentKind::Codex))
