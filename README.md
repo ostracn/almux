@@ -22,6 +22,7 @@ Pure-Rust, MIT-licensed native **GPUI** terminal multiplexer for agentic work â€
 | `Ctrl+Shift+E` | Split active pane down (`-`) |
 | `Ctrl+Shift+W` | Close active pane (or workspace if last pane) |
 | `Ctrl+Shift+G` | Toggle Git Diff drawer |
+| `Ctrl+Shift+B` | Toggle Workspace Whiteboard drawer |
 | `Ctrl+Shift+T` | Toggle frosted/transparent glass mode |
 | `Ctrl+Shift+I` | Jump to next unread notification pane |
 | `Ctrl+Shift+V` | Paste clipboard into active terminal |
@@ -39,6 +40,10 @@ almux notify [--workspace <ws>] [--pane <pane>] [--title <t>] <body>
 almux mail send [--workspace <ws>] [--from <pane>] --to <pane> [--subject <t>] <body>
 almux mail inbox [--workspace <ws>] [--pane <pane>] [--unread] [--json]
 almux mail ack [--workspace <ws>] [--pane <pane>] ID
+almux board set [--workspace <ws>] [--pane <pane>] [--pin] <key> <body>
+almux board ls [--workspace <ws>] [--json]
+almux board rm [--workspace <ws>] <key>
+almux board clear [--workspace <ws>]
 almux diff [path]                                                  # Inspect git diff without requiring GUI
 almux serve [--port N]                                             # Run standalone Claude login-pool proxy
 almux status [--json]                                              # Inspect proxy login pool status

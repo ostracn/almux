@@ -9,6 +9,7 @@ use tokio::task::JoinHandle;
 
 use crate::git::allocate_worktree;
 use crate::mailbox::{MailMessage, MailRecipient, MessageId};
+use crate::whiteboard::WhiteboardEntry;
 use crate::workspace::{PaneId, SplitAxis, Workspace, WorkspaceId, WorkspaceManager};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -56,6 +57,23 @@ pub enum IpcCommand {
         pane_id: PaneId,
         message_id: MessageId,
     },
+    WhiteboardSet {
+        workspace_id: WorkspaceId,
+        key: String,
+        value: String,
+        author_pane: Option<PaneId>,
+        pinned: bool,
+    },
+    WhiteboardList {
+        workspace_id: WorkspaceId,
+    },
+    WhiteboardDelete {
+        workspace_id: WorkspaceId,
+        key: String,
+    },
+    WhiteboardClear {
+        workspace_id: WorkspaceId,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -77,6 +95,15 @@ pub enum IpcResponse {
     },
     MailInbox {
         messages: Vec<MailMessage>,
+    },
+    WhiteboardEntry {
+        entry: WhiteboardEntry,
+    },
+    WhiteboardEntries {
+        entries: Vec<WhiteboardEntry>,
+    },
+    WhiteboardCleared {
+        removed: usize,
     },
     Ok,
     Error {
@@ -304,6 +331,30 @@ fn dispatch(manager: &Arc<Mutex<WorkspaceManager>>, cmd: IpcCommand) -> IpcRespo
             message_id,
         } => match mgr.ack_mail(workspace_id, pane_id, message_id) {
             Ok(()) => IpcResponse::Ok,
+            Err(message) => IpcResponse::Error { message },
+        },
+        IpcCommand::WhiteboardSet {
+            workspace_id,
+            key,
+            value,
+            author_pane,
+            pinned,
+        } => match mgr.whiteboard_set(workspace_id, key, value, author_pane, pinned) {
+            Ok(entry) => IpcResponse::WhiteboardEntry { entry },
+            Err(message) => IpcResponse::Error { message },
+        },
+        IpcCommand::WhiteboardList { workspace_id } => match mgr.whiteboard_list(workspace_id) {
+            Ok(entries) => IpcResponse::WhiteboardEntries { entries },
+            Err(message) => IpcResponse::Error { message },
+        },
+        IpcCommand::WhiteboardDelete { workspace_id, key } => {
+            match mgr.whiteboard_delete(workspace_id, &key) {
+                Ok(_) => IpcResponse::Ok,
+                Err(message) => IpcResponse::Error { message },
+            }
+        }
+        IpcCommand::WhiteboardClear { workspace_id } => match mgr.whiteboard_clear(workspace_id) {
+            Ok(removed) => IpcResponse::WhiteboardCleared { removed },
             Err(message) => IpcResponse::Error { message },
         },
     }

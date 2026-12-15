@@ -25,6 +25,7 @@ struct AlmuxView {
     router: AccountRouter,
     proxy_port: Option<u16>,
     show_diff: bool,
+    show_board: bool,
     theme: Theme,
     focus_handle: FocusHandle,
     last_git_refresh: Instant,
@@ -115,6 +116,7 @@ impl AlmuxView {
             router,
             proxy_port: resolved_port,
             show_diff: false,
+            show_board: false,
             theme,
             focus_handle,
             last_git_refresh: Instant::now(),
@@ -399,6 +401,10 @@ impl AlmuxView {
                 }
                 AppShortcut::ToggleDiff => {
                     self.show_diff = !self.show_diff;
+                    cx.notify();
+                }
+                AppShortcut::ToggleBoard => {
+                    self.show_board = !self.show_board;
                     cx.notify();
                 }
                 AppShortcut::ToggleFrost => self.toggle_frosted(window, cx),
@@ -703,6 +709,34 @@ impl Render for AlmuxView {
                                             .px(px(6.))
                                             .py(px(2.))
                                             .rounded(px(4.))
+                                            .bg(if self.show_board {
+                                                t.bg_card_active()
+                                            } else {
+                                                t.bg_card()
+                                            })
+                                            .border_1()
+                                            .border_color(t.border())
+                                            .text_xs()
+                                            .text_color(if self.show_board {
+                                                t.text_primary()
+                                            } else {
+                                                t.text_muted()
+                                            })
+                                            .cursor_pointer()
+                                            .on_mouse_down(
+                                                MouseButton::Left,
+                                                cx.listener(|this, _, _, cx| {
+                                                    this.show_board = !this.show_board;
+                                                    cx.notify();
+                                                }),
+                                            )
+                                            .child("board"),
+                                    )
+                                    .child(
+                                        div()
+                                            .px(px(6.))
+                                            .py(px(2.))
+                                            .rounded(px(4.))
                                             .bg(t.bg_card())
                                             .border_1()
                                             .border_color(t.border())
@@ -966,9 +1000,84 @@ impl Render for AlmuxView {
                             .text_xs()
                             .text_color(t.text_muted())
                             .child(format!("{active_pane_count} pane(s)"))
-                            .child("^⇧D split-r · ^⇧E split-d · ^⇧N new · ^⇧T frost · ^⇧G diff · ^⇧V paste"),
+                            .child("^⇧D split-r · ^⇧E split-d · ^⇧N new · ^⇧T frost · ^⇧G diff · ^⇧B board · ^⇧V paste"),
                     ),
             );
+
+        if self.show_board {
+            let mut entries: Vec<_> = active_ws
+                .as_ref()
+                .map(|w| w.whiteboard.values().cloned().collect())
+                .unwrap_or_default();
+            entries.sort_by(|a, b| b.pinned.cmp(&a.pinned).then_with(|| a.key.cmp(&b.key)));
+
+            root =
+                root.child(
+                    div()
+                        .id("board-scroll")
+                        .w(px(340.))
+                        .flex_shrink_0()
+                        .h_full()
+                        .overflow_y_scroll()
+                        .bg(t.bg_sidebar())
+                        .border_l_1()
+                        .border_color(t.border())
+                        .p(px(10.))
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.))
+                        .text_xs()
+                        .child(
+                            div()
+                                .pb(px(4.))
+                                .text_color(t.text_primary())
+                                .child(format!("Whiteboard ({})", entries.len())),
+                        )
+                        .when(entries.is_empty(), |el| {
+                            el.child(div().text_color(t.text_muted()).child(
+                                "Empty — run `almux board set <key> <value>` from any pane.",
+                            ))
+                        })
+                        .children(entries.into_iter().map(|entry| {
+                            let pin = if entry.pinned { "[pin] " } else { "" };
+                            let meta = match entry.author_pane {
+                                Some(pid) => format!("r{} · pane {pid}", entry.revision),
+                                None => format!("r{}", entry.revision),
+                            };
+                            div()
+                                .p(px(8.))
+                                .rounded(px(6.))
+                                .bg(t.bg_card())
+                                .border_1()
+                                .border_color(if entry.pinned {
+                                    t.border_focus()
+                                } else {
+                                    t.border()
+                                })
+                                .flex()
+                                .flex_col()
+                                .gap(px(4.))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .justify_between()
+                                        .child(
+                                            div()
+                                                .text_color(t.text_primary())
+                                                .child(format!("{pin}{}", entry.key)),
+                                        )
+                                        .child(div().text_color(t.text_muted()).child(meta)),
+                                )
+                                .child(
+                                    div()
+                                        .font_family("Consolas")
+                                        .text_color(t.text_muted())
+                                        .child(entry.value),
+                                )
+                        })),
+                );
+        }
 
         if self.show_diff {
             let diff_lines: Vec<String> = active_ws
