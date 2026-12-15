@@ -84,6 +84,15 @@ impl Rig {
         responder: impl Fn(&str, &str) -> Reply + Send + Sync + 'static,
         prepare: impl FnOnce(&Path, &mut Config),
     ) -> Rig {
+        Rig::prefixed(mode, "", responder, prepare).await
+    }
+
+    async fn prefixed(
+        mode: Mode,
+        prefix: &str,
+        responder: impl Fn(&str, &str) -> Reply + Send + Sync + 'static,
+        prepare: impl FnOnce(&Path, &mut Config),
+    ) -> Rig {
         let up = Arc::new(Up {
             seen: Mutex::new(vec![]),
             responder: Box::new(responder),
@@ -104,7 +113,7 @@ impl Rig {
         prepare(home.path(), &mut config);
         let running = {
             let _guard = ENV.lock().await; // the upstream is read from the environment at start
-            std::env::set_var("LOCUS_CODEX_UPSTREAM", format!("http://{addr}"));
+            std::env::set_var("LOCUS_CODEX_UPSTREAM", format!("http://{addr}{prefix}"));
             start(Options {
                 home: home.path().to_path_buf(),
                 config,
@@ -505,7 +514,9 @@ async fn dot_segments_never_escape_the_v1_prefix_upstream() {
         "/codex/../v1/../admin",
         "/codex/p/v1/responses/../../../admin",
     ] {
-        let mut s = tokio::net::TcpStream::connect(rig.running.addr).await.unwrap();
+        let mut s = tokio::net::TcpStream::connect(rig.running.addr)
+            .await
+            .unwrap();
         let req = format!(
             "POST {path} HTTP/1.1\r\nhost: {}\r\ncontent-type: application/json\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{{}}",
             rig.running.addr
@@ -519,5 +530,68 @@ async fn dot_segments_never_escape_the_v1_prefix_upstream() {
             uri.starts_with("/v1/") && !uri.contains(".."),
             "upstream request escaped /v1/: {uri}"
         );
+    }
+}
+
+/// Sends a raw request line so the client does not normalise the path; returns the status line.
+async fn raw_post(addr: std::net::SocketAddr, path: &str) -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let req = format!(
+        "POST {path} HTTP/1.1\r\nhost: {addr}\r\ncontent-type: application/json\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{{}}"
+    );
+    s.write_all(req.as_bytes()).await.unwrap();
+    let mut out = Vec::new();
+    let _ = s.read_to_end(&mut out).await;
+    String::from_utf8_lossy(&out)
+        .lines()
+        .next()
+        .unwrap_or("")
+        .to_string()
+}
+
+const BAD_PATHS: [&str; 12] = [
+    "/codex/p/v1/../../admin",
+    "/codex/p/v1/%2e%2e/%2e%2e/admin",
+    "/codex/p/v1/%252e%252e/admin",
+    "/codex/p/v1/..%2fadmin",
+    "/codex/p/v1/..%5cadmin",
+    "/codex/p/v1/a%2Fb",
+    "/codex/p/v1/a\\b",
+    "/codex/p/v1/a%00b",
+    "/codex/%2e%2e/v1/x",
+    "/codex//v1/x",
+    "/codex/a.b/v1/x",
+    "/codex/p/v1/./x/%2E",
+];
+
+#[tokio::test]
+async fn rejected_codex_paths_return_400_and_never_reach_upstream() {
+    let rig = Rig::new(Mode::Headroom, |_, _| ok_json(CHAT_JSON), two_codex).await;
+    for path in BAD_PATHS {
+        let line = raw_post(rig.running.addr, path).await;
+        assert!(line.contains(" 400"), "{path}: {line}");
+    }
+    assert!(rig.seen().is_empty(), "{:?}", rig.seen());
+}
+
+#[tokio::test]
+async fn upstream_path_prefix_cannot_be_climbed_and_legit_paths_work() {
+    let rig = Rig::prefixed(Mode::Headroom, "/api", |_, _| ok_json(CHAT_JSON), two_codex).await;
+    for path in ["/v1/../x", "/codex/p/v1/../../../admin", "/v1/%2e%2e/x"] {
+        let line = raw_post(rig.running.addr, path).await;
+        assert!(line.contains(" 400"), "{path}: {line}");
+    }
+    assert!(rig.seen().is_empty());
+    for (path, want) in [
+        ("/v1/responses", "/api/v1/responses"),
+        (
+            "/codex/p/v1/models/gpt-4.1?x=1",
+            "/api/v1/models/gpt-4.1?x=1",
+        ),
+    ] {
+        let line = raw_post(rig.running.addr, path).await;
+        assert!(line.contains(" 200"), "{path}: {line}");
+        assert_eq!(rig.seen().last().unwrap().1, want);
     }
 }
