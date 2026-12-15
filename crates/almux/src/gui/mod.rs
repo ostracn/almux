@@ -734,18 +734,63 @@ impl AlmuxView {
             }
             SplitNode::Split {
                 axis,
+                ratio,
                 first,
                 second,
-                ..
             } => {
-                let container = match axis {
-                    SplitAxis::Horizontal => div().flex_1().flex().flex_row().gap(px(6.)),
-                    SplitAxis::Vertical => div().flex_1().flex().flex_col().gap(px(6.)),
+                let r = if ratio.is_finite() {
+                    ratio.clamp(0.1, 0.9)
+                } else {
+                    0.5
                 };
-                container
-                    .child(self.render_split(ws_id, active_pane, first, cx))
-                    .child(self.render_split(ws_id, active_pane, second, cx))
-                    .into_any_element()
+                let first_el = self.render_split(ws_id, active_pane, first, cx);
+                let second_el = self.render_split(ws_id, active_pane, second, cx);
+                match axis {
+                    SplitAxis::Horizontal => div()
+                        .flex_1()
+                        .flex()
+                        .flex_row()
+                        .gap(px(6.))
+                        .child(
+                            div()
+                                .w(gpui::relative(r))
+                                .min_w(px(380.))
+                                .h_full()
+                                .flex()
+                                .child(first_el),
+                        )
+                        .child(
+                            div()
+                                .w(gpui::relative(1.0 - r))
+                                .min_w(px(380.))
+                                .h_full()
+                                .flex()
+                                .child(second_el),
+                        )
+                        .into_any_element(),
+                    SplitAxis::Vertical => div()
+                        .flex_1()
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.))
+                        .child(
+                            div()
+                                .h(gpui::relative(r))
+                                .min_h(px(220.))
+                                .w_full()
+                                .flex()
+                                .child(first_el),
+                        )
+                        .child(
+                            div()
+                                .h(gpui::relative(1.0 - r))
+                                .min_h(px(220.))
+                                .w_full()
+                                .flex()
+                                .child(second_el),
+                        )
+                        .into_any_element(),
+                }
             }
         }
     }
