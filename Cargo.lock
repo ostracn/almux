@@ -2903,6 +2903,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "locus-feed"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "locus-mux"
 version = "0.1.0"
 dependencies = [
