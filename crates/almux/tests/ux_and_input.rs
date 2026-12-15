@@ -219,7 +219,7 @@ fn embedded_proxy_reuses_live_port_or_starts_from_config() {
 
     std::fs::write(
         dir.path().join("config.toml"),
-        "[[logins]]\nname = \"work\"\n",
+        "[[login]]\nname = \"work\"\ndir = \"~/.claude\"\n",
     )
     .unwrap();
 

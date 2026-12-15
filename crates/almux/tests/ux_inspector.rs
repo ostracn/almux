@@ -98,7 +98,7 @@ fn embedded_proxy_handle_aborts_listener_on_drop_without_disturbing_reused_proxy
     let dir = tempdir().unwrap();
     std::fs::write(
         dir.path().join("config.toml"),
-        "[[logins]]\nname = \"work\"\n",
+        "[[login]]\nname = \"work\"\ndir = \"~/.claude\"\n",
     )
     .unwrap();
     let rt = tokio::runtime::Runtime::new().unwrap();
