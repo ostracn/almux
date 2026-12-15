@@ -15,6 +15,7 @@ use gpui::{
 };
 
 use crate::embedded_proxy::{resolve_or_start_proxy, ProxyHandle};
+use crate::layout::compute_pane_grid_sizes;
 use crate::terminal_input::{insert_cursor_marker, map_keystroke, AppShortcut, InputAction};
 use crate::theme::{load_ui_prefs, save_ui_prefs, Theme, UiPrefs};
 
@@ -29,6 +30,7 @@ struct AlmuxView {
     theme: Theme,
     focus_handle: FocusHandle,
     last_git_refresh: Instant,
+    last_pty_sizes: BTreeMap<PaneId, (u16, u16)>,
     _proxy: ProxyHandle,
     _ipc: Option<IpcServer>,
     _runtime: Arc<tokio::runtime::Runtime>,
@@ -120,6 +122,7 @@ impl AlmuxView {
             theme,
             focus_handle,
             last_git_refresh: Instant::now(),
+            last_pty_sizes: BTreeMap::new(),
             _proxy: proxy,
             _ipc: ipc,
             _runtime: runtime,
@@ -149,6 +152,7 @@ impl AlmuxView {
             .collect();
         for pid in closed_pids {
             ptys.remove(&pid);
+            self.last_pty_sizes.remove(&pid);
             self.router.clear_pane_accounts(pid);
         }
 
@@ -646,10 +650,32 @@ impl AlmuxView {
             }
         }
     }
+    fn sync_pty_sizes(&mut self, window: &Window, layout: &SplitNode) {
+        let vp = window.viewport_size();
+        let mut canvas_w = f32::from(vp.width) - 256.0 - 16.0;
+        if self.show_board {
+            canvas_w -= 340.0;
+        }
+        if self.show_diff {
+            canvas_w -= 360.0;
+        }
+        let canvas_h = f32::from(vp.height) - 24.0 - 16.0;
+        let desired = compute_pane_grid_sizes(layout, canvas_w, canvas_h);
+        let ptys = self.ptys.lock().unwrap_or_else(|e| e.into_inner());
+        for (pid, (cols, rows)) in desired {
+            if self.last_pty_sizes.get(&pid) != Some(&(cols, rows)) {
+                if let Some(session) = ptys.get(&pid) {
+                    if session.resize(cols, rows).is_ok() {
+                        self.last_pty_sizes.insert(pid, (cols, rows));
+                    }
+                }
+            }
+        }
+    }
 }
 
 impl Render for AlmuxView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
         let (workspaces, active_ws_id, unread_total) = {
             let mgr = self.manager.lock().unwrap_or_else(|e| e.into_inner());
@@ -665,6 +691,10 @@ impl Render for AlmuxView {
         let active_ws = active_ws_id
             .and_then(|id| workspaces.iter().find(|w| w.id == id))
             .cloned();
+
+        if let Some(ws) = &active_ws {
+            self.sync_pty_sizes(window, &ws.layout);
+        }
 
         let proxy_label = match self.proxy_port {
             Some(p) => format!("claude · 127.0.0.1:{p}"),
