@@ -7,6 +7,7 @@ members = [
   "crates/proxy",
   "crates/mux",
   "crates/pty",
+  "crates/feed",
   "crates/locus",
 ]
 
