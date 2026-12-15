@@ -178,8 +178,10 @@ fn theme_is_pure_black_and_gray_with_toggleable_frosted_glass() {
     assert!(frosted.bg_sidebar_alpha() <= 0x99);
 
     // Astryx semantic spacing & radius tokens stay strictly ordered.
-    assert!(Space::XS < Space::SM && Space::SM < Space::MD && Space::MD < Space::LG);
-    assert!(Radius::SM < Radius::MD && Radius::MD < Radius::LG && Radius::LG < Radius::PILL);
+    const {
+        assert!(Space::XS < Space::SM && Space::SM < Space::MD && Space::MD < Space::LG);
+        assert!(Radius::SM < Radius::MD && Radius::MD < Radius::LG && Radius::LG < Radius::PILL);
+    }
 
     // Every structural surface color must be pure neutral black/gray (no blue tint: r == g == b).
     for (name, hex) in solid.neutral_surface_rgb_hexes() {
