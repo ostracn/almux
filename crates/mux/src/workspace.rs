@@ -157,6 +157,8 @@ pub struct WorkspaceManager {
     next_pane_id: PaneId,
     next_message_id: MessageId,
     next_board_seq: u64,
+    #[serde(default)]
+    revision: u64,
     active_workspace: Option<WorkspaceId>,
     order: Vec<WorkspaceId>,
     workspaces: BTreeMap<WorkspaceId, Workspace>,
@@ -165,6 +167,23 @@ pub struct WorkspaceManager {
 impl WorkspaceManager {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Monotonic counter incremented on every state mutation so UI render loops
+    /// can skip cloning/repainting when nothing changed.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    pub fn set_workspace_git(&mut self, ws_id: WorkspaceId, git: GitSummary) -> bool {
+        if let Some(ws) = self.workspaces.get_mut(&ws_id) {
+            if ws.git.as_ref() != Some(&git) {
+                ws.git = Some(git);
+                self.revision += 1;
+                return true;
+            }
+        }
+        false
     }
 
     pub fn active_workspace_id(&self) -> Option<WorkspaceId> {
@@ -225,6 +244,7 @@ impl WorkspaceManager {
         self.order.push(ws_id);
         self.workspaces.insert(ws_id, ws);
         self.active_workspace = Some(ws_id);
+        self.revision += 1;
         (ws_id, pane_id)
     }
 
@@ -233,6 +253,7 @@ impl WorkspaceManager {
             return Err(format!("workspace {ws_id} not found"));
         }
         self.active_workspace = Some(ws_id);
+        self.revision += 1;
         Ok(())
     }
 
@@ -244,6 +265,7 @@ impl WorkspaceManager {
         if self.active_workspace == Some(ws_id) {
             self.active_workspace = self.order.first().copied();
         }
+        self.revision += 1;
         Ok(())
     }
 
@@ -278,6 +300,7 @@ impl WorkspaceManager {
             },
         );
         ws.active_pane = new_id;
+        self.revision += 1;
         Ok(new_id)
     }
 
@@ -306,6 +329,7 @@ impl WorkspaceManager {
         if ws.active_pane == pane_id {
             ws.active_pane = ws.layout.first_leaf();
         }
+        self.revision += 1;
         Ok(())
     }
 
@@ -319,6 +343,7 @@ impl WorkspaceManager {
         pane.notification = None;
         ws.active_pane = pane_id;
         self.active_workspace = Some(ws_id);
+        self.revision += 1;
         Ok(())
     }
 
@@ -332,6 +357,7 @@ impl WorkspaceManager {
         if !ws.layout.set_ratio(ratio) {
             return Err(format!("workspace {ws_id} has no split to resize"));
         }
+        self.revision += 1;
         Ok(())
     }
 
@@ -349,6 +375,7 @@ impl WorkspaceManager {
             return Err(format!("pane {pane_id} not found in workspace {ws_id}"));
         };
         pane.notification = Some(Notification { title, body });
+        self.revision += 1;
         Ok(())
     }
 
@@ -435,6 +462,7 @@ impl WorkspaceManager {
             }
         }
 
+        self.revision += 1;
         Ok(msg)
     }
 
@@ -488,6 +516,7 @@ impl WorkspaceManager {
             ));
         }
         msg.read_by.insert(pane_id);
+        self.revision += 1;
         Ok(())
     }
 
@@ -563,6 +592,7 @@ impl WorkspaceManager {
             order_seq: self.next_board_seq,
         };
         ws.whiteboard.insert(norm_key, entry.clone());
+        self.revision += 1;
         Ok(entry)
     }
 
@@ -592,7 +622,11 @@ impl WorkspaceManager {
             return Err(format!("workspace {ws_id} not found"));
         };
         let norm_key = cap_utf8(key.trim().to_string(), MAX_WHITEBOARD_KEY_BYTES);
-        Ok(ws.whiteboard.remove(&norm_key).is_some())
+        let removed = ws.whiteboard.remove(&norm_key).is_some();
+        if removed {
+            self.revision += 1;
+        }
+        Ok(removed)
     }
 
     pub fn whiteboard_clear(&mut self, ws_id: WorkspaceId) -> Result<usize, String> {
@@ -601,6 +635,9 @@ impl WorkspaceManager {
         };
         let removed = ws.whiteboard.len();
         ws.whiteboard.clear();
+        if removed > 0 {
+            self.revision += 1;
+        }
         Ok(removed)
     }
 }

@@ -230,3 +230,29 @@ async fn ipc_server_authenticates_and_drives_workspace_commands_end_to_end() {
 
     server.shutdown();
 }
+
+#[test]
+fn workspace_manager_revision_tracks_mutations_and_ignores_reads() {
+    let mut mgr = WorkspaceManager::new();
+    let r0 = mgr.revision();
+    let (ws, p1) = mgr.create_workspace("dev", PathBuf::from("."));
+    let r1 = mgr.revision();
+    assert!(r1 > r0);
+
+    // Read-only calls must not bump revision.
+    let _ = mgr.workspaces();
+    let _ = mgr.workspace(ws);
+    assert_eq!(mgr.revision(), r1);
+
+    let p2 = mgr.split_pane(ws, p1, SplitAxis::Horizontal).unwrap();
+    let r2 = mgr.revision();
+    assert!(r2 > r1);
+
+    mgr.whiteboard_set(ws, "k".into(), "v".into(), Some(p1), false)
+        .unwrap();
+    assert!(mgr.revision() > r2);
+
+    let r3 = mgr.revision();
+    mgr.close_pane(ws, p2).unwrap();
+    assert!(mgr.revision() > r3);
+}
