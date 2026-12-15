@@ -1532,3 +1532,35 @@ async fn status_reports_effective_pane_limits_and_active_counts() {
     let bad = panes.iter().find(|p| p.profile == "bad").unwrap();
     assert!(bad.limits.is_none() && bad.error.as_deref().unwrap().contains("max_depth"));
 }
+
+#[tokio::test]
+async fn rejected_claude_paths_return_400_and_never_reach_upstream() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let rig = Rig::new(|_| Reply::whole(200, &[], b"{}")).await;
+    let addr = rig.running.addr;
+    for path in [
+        "/v1/../admin",
+        "/v1/%2e%2e/admin",
+        "/v1/%2E%2e/admin",
+        "/v1/%252e%252e/admin",
+        "/v1/messages/..%2fx",
+        "/v1/..%5cx",
+        "/v1/a\\b",
+        "/v1/a%00b",
+        "/v1/messages/./../../x",
+    ] {
+        let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let req = format!(
+            "POST {path} HTTP/1.1\r\nhost: {addr}\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{{}}"
+        );
+        s.write_all(req.as_bytes()).await.unwrap();
+        let mut out = Vec::new();
+        let _ = s.read_to_end(&mut out).await;
+        let text = String::from_utf8_lossy(&out).to_string();
+        assert!(
+            text.lines().next().unwrap_or("").contains(" 400"),
+            "{path}: {text}"
+        );
+    }
+    assert!(rig.seen().is_empty());
+}
