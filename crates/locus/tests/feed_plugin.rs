@@ -2,6 +2,13 @@ use std::path::PathBuf;
 
 use serde_json::Value;
 
+const ALL_FILES: [&str; 4] = [
+    ".claude-plugin/plugin.json",
+    "hooks/hooks.json",
+    "codex/hooks.json",
+    "agy/hooks.json",
+];
+
 fn plugin_file(rel: &str) -> String {
     let p = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../plugins/locus-feed")
@@ -50,10 +57,50 @@ fn plugin_files_hold_no_secret_looking_strings() {
         "Bearer ",
         "password",
     ];
-    for rel in [".claude-plugin/plugin.json", "hooks/hooks.json"] {
+    for rel in ALL_FILES {
         let text = plugin_file(rel);
         for n in needles {
             assert!(!text.contains(n), "{rel} contains {n}");
         }
+    }
+}
+
+fn commands(groups: &Value, event: &str) -> Vec<(String, String)> {
+    groups[event]
+        .as_array()
+        .unwrap_or_else(|| panic!("{event} missing"))
+        .iter()
+        .flat_map(|g| {
+            let m = g["matcher"].as_str().unwrap_or("").to_string();
+            g["hooks"]
+                .as_array()
+                .unwrap_or_else(|| panic!("{event} hooks"))
+                .iter()
+                .map(move |h| (m.clone(), h["command"].as_str().unwrap_or("").to_string()))
+        })
+        .collect()
+}
+
+#[test]
+fn codex_template_runs_locus_hook_for_both_events() {
+    let h = json("codex/hooks.json");
+    for event in ["PreToolUse", "PostToolUse"] {
+        assert_eq!(
+            commands(&h["hooks"], event),
+            [("*".to_string(), "locus hook".to_string())],
+            "{event}"
+        );
+    }
+}
+
+#[test]
+fn agy_template_runs_locus_hook_json_for_both_events() {
+    let h = json("agy/hooks.json");
+    for event in ["PreToolUse", "PostToolUse"] {
+        assert_eq!(
+            commands(&h["locus-feed"], event),
+            [("*".to_string(), "locus hook --json".to_string())],
+            "{event}"
+        );
     }
 }
