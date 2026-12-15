@@ -452,3 +452,42 @@ fn status_json_carries_provider_and_old_json_defaults_to_claude() {
         .unwrap()
         .contains(r#""provider":"claude""#));
 }
+
+const NEW_ROUTES: [&str; 3] = [
+    "/codex/p/v1/responses",
+    "/v1/responses",
+    "/v1/chat/completions",
+];
+
+#[tokio::test]
+async fn local_only_guard_covers_every_codex_route() {
+    let rig = Rig::new(Mode::Fallback, |_, _| ok_json(CHAT_JSON), two_codex).await;
+    for path in NEW_ROUTES {
+        let r = rig
+            .post(path)
+            .header("origin", "https://evil.example")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 403, "origin {path}");
+        let r = rig
+            .post(path)
+            .header("host", "evil.example")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 403, "host {path}");
+    }
+    assert!(rig.seen().is_empty());
+}
+
+#[tokio::test]
+async fn oversized_body_is_413_on_every_codex_route() {
+    let rig = Rig::new(Mode::Fallback, |_, _| ok_json(CHAT_JSON), two_codex).await;
+    let big = vec![b'a'; 32 * 1024 * 1024 + 1];
+    for path in NEW_ROUTES {
+        let r = rig.post(path).body(big.clone()).send().await.unwrap();
+        assert_eq!(r.status(), 413, "{path}");
+    }
+    assert!(rig.seen().is_empty());
+}

@@ -42,14 +42,49 @@ pub fn snapshot_processes() -> Vec<ProcInfo> {
         .collect()
 }
 
-fn proc_agent(p: &ProcInfo) -> Option<AgentKind> {
-    // Executable name first, then argv so `node .../@openai/codex/bin/codex.js` counts.
-    detect_agent_from_hint(p.name.trim_end_matches(".exe"))
-        .or_else(|| detect_agent_from_hint(&p.cmd.join(" ")))
+const INTERPRETERS: &[&str] = &[
+    "node", "nodejs", "bun", "deno", "python", "python3", "pythonw", "py", "npx", "bunx",
+];
+
+/// Lowercased file name without directories or a trailing launcher extension.
+fn exe_stem(s: &str) -> String {
+    let lower = s.replace('\\', "/").to_ascii_lowercase();
+    let base = lower.rsplit('/').next().unwrap_or("");
+    for ext in [".exe", ".cmd", ".bat", ".ps1"] {
+        if let Some(stem) = base.strip_suffix(ext) {
+            return stem.to_string();
+        }
+    }
+    base.to_string()
 }
 
-/// Walk descendants of `root_pid` (cycle-safe, depth-bounded). Deepest match wins;
-/// ties break on the lowest pid.
+/// Exact executable-name match against the names `detect_agent_from_hint` knows.
+fn exact_agent(stem: &str) -> Option<AgentKind> {
+    match stem {
+        "claude" | "claude-code" | "codex" | "openai-codex" | "agy" | "antigravity" => {
+            detect_agent_from_hint(stem)
+        }
+        _ => None,
+    }
+}
+
+/// An agent is identified by its executable, or for interpreters by the script it runs.
+fn proc_agent(p: &ProcInfo) -> Option<AgentKind> {
+    let argv0 = p.cmd.first().map_or("", String::as_str);
+    let stem = exe_stem(if p.name.is_empty() { argv0 } else { &p.name });
+    if let Some(kind) = exact_agent(&stem) {
+        return Some(kind);
+    }
+    if !INTERPRETERS.contains(&stem.as_str()) {
+        return None;
+    }
+    // shortcut: first non-dash argument is the script, so `node --require x s.js` reads `x`; parse per-runtime flags if that bites.
+    let script = p.cmd.iter().skip(1).find(|a| !a.starts_with('-'))?;
+    detect_agent_from_hint(&script.replace('\\', "/"))
+}
+
+/// Walk descendants of `root_pid` (cycle-safe, depth-bounded). Shallowest matching level
+/// wins (an agent's descendants never override it); ties break on the lowest pid.
 pub fn detect_agent_in_tree(root_pid: u32, procs: &[ProcInfo]) -> Option<AgentKind> {
     let mut children: HashMap<u32, Vec<&ProcInfo>> = HashMap::new();
     for p in procs {
@@ -57,7 +92,6 @@ pub fn detect_agent_in_tree(root_pid: u32, procs: &[ProcInfo]) -> Option<AgentKi
     }
     let mut seen = HashSet::from([root_pid]);
     let mut level = vec![root_pid];
-    let mut best = None;
     for _ in 0..MAX_DEPTH {
         let mut next: Vec<&ProcInfo> = Vec::new();
         for pid in &level {
@@ -72,11 +106,11 @@ pub fn detect_agent_in_tree(root_pid: u32, procs: &[ProcInfo]) -> Option<AgentKi
         }
         next.sort_by_key(|p| p.pid);
         if let Some(kind) = next.iter().find_map(|p| proc_agent(p)) {
-            best = Some(kind);
+            return Some(kind);
         }
         level = next.iter().map(|p| p.pid).collect();
     }
-    best
+    None
 }
 
 #[cfg(test)]
@@ -157,13 +191,13 @@ mod tests {
     }
 
     #[test]
-    fn two_agents_deepest_then_lowest_pid() {
+    fn two_agents_shallowest_then_lowest_pid() {
         let t = [
             p(1, 0, "sh", &[]),
             p(2, 1, "claude", &[]),
             p(3, 2, "codex", &[]),
         ];
-        assert_eq!(detect_agent_in_tree(1, &t), Some(AgentKind::Codex));
+        assert_eq!(detect_agent_in_tree(1, &t), Some(AgentKind::Claude));
         let t = [
             p(1, 0, "sh", &[]),
             p(7, 1, "codex", &[]),

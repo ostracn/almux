@@ -22,6 +22,11 @@ pub(super) fn resolve_agent(
     }
 }
 
+/// No panes with a root pid means nothing to scan; skip the costly process-table refresh.
+fn should_scan(roots: &[(PaneId, u32)]) -> bool {
+    !roots.is_empty()
+}
+
 /// Scan every ~2s on its own thread; ends once the pty map is dropped. Locks are held
 /// only to read root pids, never during the scan.
 pub(super) fn spawn_poller(ptys: Weak<Mutex<BTreeMap<PaneId, PtySession>>>) -> Detected {
@@ -37,6 +42,10 @@ pub(super) fn spawn_poller(ptys: Weak<Mutex<BTreeMap<PaneId, PtySession>>>) -> D
             .filter_map(|(id, s)| Some((*id, s.root_pid()?)))
             .collect();
         drop(ptys);
+        if !should_scan(&roots) {
+            *sink.lock().unwrap_or_else(|e| e.into_inner()) = BTreeMap::new();
+            continue;
+        }
         let procs = snapshot_processes();
         let next = roots
             .into_iter()
@@ -50,6 +59,12 @@ pub(super) fn spawn_poller(ptys: Weak<Mutex<BTreeMap<PaneId, PtySession>>>) -> D
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn no_panes_means_no_scan() {
+        assert!(!should_scan(&[]));
+        assert!(should_scan(&[(PaneId::default(), 1)]));
+    }
 
     #[test]
     fn title_wins_and_process_clears_only_process_agents() {
