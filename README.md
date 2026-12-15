@@ -25,6 +25,9 @@ Pure-Rust, MIT-licensed native **GPUI** terminal multiplexer for agentic work â€
 | `Ctrl+Shift+B` | Toggle Workspace Whiteboard drawer |
 | `Ctrl+Shift+O` | Toggle Overview & Account Switcher panel |
 | `Ctrl+Shift+P` | Open fuzzy Command Palette |
+| `Ctrl+Shift+S` | Toggle Broadcast Sync Input (type into all panes at once) |
+| `Ctrl+Shift+M` | Toggle Pane Zoom (100% canvas without losing splits) |
+| `Ctrl+Shift+Z` | Toggle Zen Focus Mode (full-bleed frosted glass) |
 | `Ctrl+Shift+T` | Toggle frosted/transparent glass mode |
 | `Ctrl+Shift+H` / `L` | Shrink / grow split ratio |
 | `Shift+PageUp` / `PageDown` | Scroll active terminal history |
