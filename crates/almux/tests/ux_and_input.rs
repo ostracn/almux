@@ -140,12 +140,11 @@ fn terminal_input_maps_printable_special_ctrl_and_app_shortcuts() {
 fn typing_mapped_keystrokes_executes_command_in_real_pty() {
     let dir = tempdir().unwrap();
     let session = PtySession::spawn(PtyConfig {
-        program: None,
-        args: Vec::new(),
         cwd: dir.path().to_path_buf(),
         cols: 100,
         rows: 24,
         env: BTreeMap::new(),
+        ..Default::default()
     })
     .unwrap();
 

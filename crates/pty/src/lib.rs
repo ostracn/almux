@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use almux_mux::osc::{OscEvent, OscParser};
 use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
 
-const MAX_SCROLLBACK_LINES: usize = 2000;
+pub const DEFAULT_SCROLLBACK_LINES: usize = 500;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CellColor {
@@ -46,6 +46,7 @@ pub struct PtyConfig {
     pub cwd: PathBuf,
     pub cols: u16,
     pub rows: u16,
+    pub scrollback_lines: usize,
     pub env: BTreeMap<String, String>,
 }
 
@@ -57,6 +58,7 @@ impl Default for PtyConfig {
             cwd: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
             cols: 100,
             rows: 30,
+            scrollback_lines: DEFAULT_SCROLLBACK_LINES,
             env: BTreeMap::new(),
         }
     }
@@ -82,6 +84,7 @@ pub struct PtySession {
     events: Arc<Mutex<Vec<OscEvent>>>,
     alive: Arc<AtomicBool>,
     generation: Arc<AtomicU64>,
+    max_scrollback: usize,
 }
 
 impl PtySession {
@@ -126,10 +129,11 @@ impl PtySession {
                 .map_err(|e| format!("take pty writer: {e}"))?,
         ));
 
+        let max_scrollback = config.scrollback_lines;
         let parser = Arc::new(Mutex::new(vt100::Parser::new(
             nz_rows,
             nz_cols,
-            MAX_SCROLLBACK_LINES,
+            max_scrollback,
         )));
         let events = Arc::new(Mutex::new(Vec::new()));
         let alive = Arc::new(AtomicBool::new(true));
@@ -184,6 +188,7 @@ impl PtySession {
             events,
             alive,
             generation,
+            max_scrollback,
         })
     }
 
@@ -224,7 +229,7 @@ impl PtySession {
             .screen()
             .scrollback()
             .saturating_add(lines)
-            .min(MAX_SCROLLBACK_LINES);
+            .min(self.max_scrollback);
         vt.screen_mut().set_scrollback(next);
         let actual = vt.screen().scrollback();
         self.generation.fetch_add(1, Ordering::Release);

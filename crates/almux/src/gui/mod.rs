@@ -90,12 +90,11 @@ impl AlmuxView {
         let mut ptys = BTreeMap::new();
         let env = router.pane_env(None, Some(&ws_id.to_string()), Some(&pane_id.to_string()));
         if let Ok(session) = PtySession::spawn(PtyConfig {
-            program: None,
-            args: Vec::new(),
             cwd,
             cols: 110,
             rows: 32,
             env,
+            ..Default::default()
         }) {
             ptys.insert(pane_id, session);
         }
@@ -216,12 +215,11 @@ impl AlmuxView {
                 Some(&pid.to_string()),
             );
             if let Ok(session) = PtySession::spawn(PtyConfig {
-                program: None,
-                args: Vec::new(),
                 cwd,
                 cols: 100,
                 rows: 30,
                 env,
+                ..Default::default()
             }) {
                 self.last_pty_gens.insert(pid, session.generation());
                 ptys.insert(pid, session);
