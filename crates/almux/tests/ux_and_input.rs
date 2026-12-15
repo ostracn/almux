@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 use almux::embedded_proxy::resolve_or_start_proxy;
 use almux::layout::compute_pane_grid_sizes;
 use almux::terminal_input::{insert_cursor_marker, map_keystroke, AppShortcut, InputAction};
-use almux::theme::{load_ui_prefs, save_ui_prefs, Theme, UiPrefs};
+use almux::theme::{load_ui_prefs, save_ui_prefs, Radius, Space, Theme, UiPrefs};
 use almux_mux::workspace::{SplitAxis, SplitNode};
 use almux_pty::{PtyConfig, PtySession};
 use gpui::WindowBackgroundAppearance;
@@ -160,8 +160,14 @@ fn theme_is_pure_black_and_gray_with_toggleable_frosted_glass() {
         frosted.window_background(),
         WindowBackgroundAppearance::Blurred
     );
-    assert!(frosted.bg_base_alpha() < 0xff);
-    assert!(frosted.bg_sidebar_alpha() < 0xff);
+    // Frosted surfaces must be genuinely translucent so OS Acrylic/Mica blur is visible.
+    assert!(frosted.bg_base_alpha() <= 0x80);
+    assert!(frosted.bg_pane_alpha() <= 0x99);
+    assert!(frosted.bg_sidebar_alpha() <= 0x99);
+
+    // Astryx semantic spacing & radius tokens stay strictly ordered.
+    assert!(Space::XS < Space::SM && Space::SM < Space::MD && Space::MD < Space::LG);
+    assert!(Radius::SM < Radius::MD && Radius::MD < Radius::LG && Radius::LG < Radius::PILL);
 
     // Every structural surface color must be pure neutral black/gray (no blue tint: r == g == b).
     for (name, hex) in solid.neutral_surface_rgb_hexes() {
