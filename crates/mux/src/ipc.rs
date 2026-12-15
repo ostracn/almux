@@ -338,6 +338,12 @@ fn dispatch(manager: &Arc<Mutex<WorkspaceManager>>, cmd: IpcCommand) -> IpcRespo
             Ok(()) => IpcResponse::Ok,
             Err(message) => IpcResponse::Error { message },
         },
+        IpcCommand::WhiteboardSet { ref key, .. } if crate::workspace::is_reserved_key(key) => {
+            IpcResponse::Error {
+                message: "keys starting with `feed/` are reserved for the tool-use feed"
+                    .to_string(),
+            }
+        }
         IpcCommand::WhiteboardSet {
             workspace_id,
             key,

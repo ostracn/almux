@@ -183,9 +183,9 @@ fn codex_and_agy_style_variants() {
 }
 
 #[test]
-fn summary_falls_back_to_compact_json() {
+fn summary_falls_back_to_decoded_key_value_text() {
     let ev = parse_hook(r#"{"tool_name":"Custom","tool_input":{"foo":1,"bar":"x"}}"#).unwrap();
-    assert_eq!(ev.summary, r#"{"foo":1,"bar":"x"}"#);
+    assert_eq!(ev.summary, "foo=1 bar=x");
 }
 
 #[test]
