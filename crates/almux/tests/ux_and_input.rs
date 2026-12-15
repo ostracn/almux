@@ -277,6 +277,7 @@ fn compute_pane_grid_sizes_splits_proportionally_and_handles_edge_bounds() {
     let sizes = compute_pane_grid_sizes(&split, 1200.0, 760.0);
     assert_eq!(sizes.len(), 2);
     assert!(sizes[&2].0 > sizes[&1].0);
+    assert_eq!(sizes[&1].1, sizes[&2].1);
 
     // NaN / zero / negative dimensions never panic and clamp safely.
     let degenerate = compute_pane_grid_sizes(&single, f32::NAN, -50.0);
