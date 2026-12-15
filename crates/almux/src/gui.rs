@@ -139,8 +139,16 @@ impl AlmuxView {
                 }
             }
         }
-        // Cleanly drop PTYs for closed panes/workspaces.
-        ptys.retain(|pid, _| live_ids.contains(pid));
+        // Cleanly drop PTYs and reclaim account pins for closed panes/workspaces.
+        let closed_pids: Vec<PaneId> = ptys
+            .keys()
+            .copied()
+            .filter(|pid| !live_ids.contains(pid))
+            .collect();
+        for pid in closed_pids {
+            ptys.remove(&pid);
+            self.router.clear_pane_accounts(pid);
+        }
 
         for (ws_id, pid, cwd, account) in missing {
             let env = self.router.pane_env(
@@ -427,6 +435,7 @@ impl AlmuxView {
                         .map(|p| {
                             let agent = match p.agent {
                                 Some(almux_mux::workspace::AgentKind::Claude) => "claude",
+                                Some(almux_mux::workspace::AgentKind::Codex) => "codex",
                                 Some(almux_mux::workspace::AgentKind::Agy) => "agy",
                                 None => "shell",
                             };
@@ -897,7 +906,12 @@ impl Render for AlmuxView {
                     .gap(px(4.))
                     .text_xs()
                     .child(div().text_color(t.text_primary()).child(proxy_label))
-                    .child(div().text_color(t.text_muted()).child("agy · auto-profile")),
+                    .child(
+                        div()
+                            .text_color(t.text_muted())
+                            .child("codex · pane-scoped"),
+                    )
+                    .child(div().text_color(t.text_muted()).child("agy · pane-scoped")),
             );
 
         let canvas = match &active_ws {
