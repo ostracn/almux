@@ -145,6 +145,7 @@ dependencies = [
  "almux-mux",
  "almux-pty",
  "creds",
+ "embed-resource",
  "gpui",
  "gpui_platform",
  "pool",

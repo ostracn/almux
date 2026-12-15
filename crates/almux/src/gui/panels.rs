@@ -2,291 +2,32 @@ use almux_mux::workspace::{AgentKind, PaneId, Workspace, WorkspaceId};
 use gpui::{div, prelude::*, px, rgba, Context, MouseButton};
 
 use crate::gui::AlmuxView;
+use crate::logo::logo_rects;
 use crate::palette::{build_palette_entries, filter_palette, MAX_VISIBLE_PALETTE_ITEMS};
 use crate::theme::{Radius, Space};
 
-fn render_prism_logo() -> gpui::AnyElement {
-    // 5x5 chromatic pixel-prism `@` / `a` emblem: coral -> amber -> mint -> cyan -> violet.
-    const PALETTE: [u32; 5] = [0xff5f56ff, 0xffbd2eff, 0x27c93fff, 0x22d3eeff, 0xa855f7ff];
-    const GRID: [[u8; 5]; 5] = [
-        [0, 1, 1, 1, 0],
-        [1, 0, 0, 0, 1],
-        [1, 0, 1, 1, 1],
-        [1, 0, 1, 0, 1],
-        [0, 1, 1, 1, 0],
-    ];
+/// Monotone, pixel-snapped Architectural L mark (titlebar brand glyph).
+pub(super) fn render_locus_mark(color: gpui::Rgba, size: f32) -> gpui::AnyElement {
+    let stroke = (size / 16.0).round().max(1.0);
     div()
-        .flex()
-        .flex_col()
-        .gap(px(1.))
-        .children(GRID.into_iter().enumerate().map(|(r, row)| {
+        .relative()
+        .flex_shrink_0()
+        .w(px(size))
+        .h(px(size))
+        .children(logo_rects(size, stroke).into_iter().map(move |r| {
             div()
-                .flex()
-                .flex_row()
-                .gap(px(1.))
-                .children(row.into_iter().enumerate().map(move |(c, lit)| {
-                    let color = if lit == 1 {
-                        rgba(PALETTE[(r + c) % PALETTE.len()])
-                    } else {
-                        rgba(0x00000000)
-                    };
-                    div().w(px(3.)).h(px(3.)).rounded(px(1.)).bg(color)
-                }))
+                .absolute()
+                .left(px(r.left))
+                .top(px(r.top))
+                .w(px(r.width))
+                .h(px(r.height))
+                .rounded(px(stroke / 2.0))
+                .bg(color)
         }))
         .into_any_element()
 }
 
 impl AlmuxView {
-    pub(super) fn render_menubar(
-        &self,
-        active_ws: Option<&Workspace>,
-        unread_total: usize,
-        cx: &mut Context<Self>,
-    ) -> gpui::AnyElement {
-        let t = self.theme;
-        let ws_badge = active_ws.map_or_else(
-            || "no workspace".to_string(),
-            |w| {
-                let branch = w
-                    .git
-                    .as_ref()
-                    .and_then(|g| g.branch.as_deref())
-                    .or(w.worktree_branch.as_deref())
-                    .unwrap_or("local");
-                format!("{} · {branch}", w.name)
-            },
-        );
-        let board_count = active_ws.map_or(0, |w| w.whiteboard.len());
-        let glass_label = if t.frosted { "Glass: ON" } else { "Solid" };
-
-        let pill = |label: String, active: bool| {
-            div()
-                .px(Space::sm())
-                .py(px(3.))
-                .rounded(Radius::sm())
-                .bg(if active {
-                    t.bg_card_active()
-                } else {
-                    t.bg_card()
-                })
-                .border_1()
-                .border_color(if active { t.border_focus() } else { t.border() })
-                .text_xs()
-                .text_color(if active {
-                    t.text_primary()
-                } else {
-                    t.text_secondary()
-                })
-                .cursor_pointer()
-                .child(label)
-        };
-
-        div()
-            .h(px(38.))
-            .w_full()
-            .flex_shrink_0()
-            .px(Space::md())
-            .bg(t.bg_menubar())
-            .border_b_1()
-            .border_color(t.border())
-            .flex()
-            .flex_row()
-            .items_center()
-            .justify_between()
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(Space::sm())
-                    .child(
-                        div()
-                            .px(Space::sm())
-                            .py(px(3.))
-                            .rounded(Radius::md())
-                            .bg(t.bg_card_active())
-                            .border_1()
-                            .border_color(t.border_focus())
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(Space::xs())
-                            .child(render_prism_logo())
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .font_weight(gpui::FontWeight::BOLD)
-                                    .text_color(t.text_primary())
-                                    .child("almux"),
-                            ),
-                    )
-                    .child(div().text_xs().text_color(t.text_muted()).child(ws_badge))
-                    .child(pill("+ Workspace".into(), false).on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, window, cx| {
-                            this.spawn_new_workspace(window, cx);
-                        }),
-                    ))
-                    .child(pill("+ Worktree".into(), false).on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, window, cx| {
-                            this.spawn_worktree_workspace(window, cx);
-                        }),
-                    ))
-                    .child(pill("Split |".into(), false).on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, window, cx| {
-                            this.split_active(
-                                almux_mux::workspace::SplitAxis::Horizontal,
-                                window,
-                                cx,
-                            );
-                        }),
-                    ))
-                    .child(pill("Split -".into(), false).on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, window, cx| {
-                            this.split_active(
-                                almux_mux::workspace::SplitAxis::Vertical,
-                                window,
-                                cx,
-                            );
-                        }),
-                    )),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(Space::xs())
-                    .child(pill("⌘ Palette".into(), self.show_palette).on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, _, cx| {
-                            this.toggle_palette(cx);
-                        }),
-                    ))
-                    .child(
-                        div()
-                            .px(Space::sm())
-                            .py(px(3.))
-                            .rounded(Radius::sm())
-                            .bg(if self.sync_input {
-                                rgba(0xff5f56cc)
-                            } else {
-                                t.bg_card()
-                            })
-                            .border_1()
-                            .border_color(if self.sync_input {
-                                rgba(0xff5f56ff)
-                            } else {
-                                t.border()
-                            })
-                            .text_xs()
-                            .text_color(if self.sync_input {
-                                t.text_primary()
-                            } else {
-                                t.text_secondary()
-                            })
-                            .cursor_pointer()
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, _, _, cx| {
-                                    this.sync_input = !this.sync_input;
-                                    cx.notify();
-                                }),
-                            )
-                            .child(if self.sync_input { "Sync: ON" } else { "Sync" }),
-                    )
-                    .child(
-                        pill(
-                            if self.zoomed_pane.is_some() {
-                                "Zoomed".into()
-                            } else {
-                                "Zoom".into()
-                            },
-                            self.zoomed_pane.is_some(),
-                        )
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|this, _, _, cx| {
-                                this.toggle_zoom(cx);
-                            }),
-                        ),
-                    )
-                    .child(pill("Zen".into(), self.zen_mode).on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, _, cx| {
-                            this.zen_mode = !this.zen_mode;
-                            cx.notify();
-                        }),
-                    ))
-                    .child(pill("Overview".into(), self.show_overview).on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, _, cx| {
-                            this.show_overview = !this.show_overview;
-                            cx.notify();
-                        }),
-                    ))
-                    .child(
-                        pill(
-                            if board_count > 0 {
-                                format!("Board ({board_count})")
-                            } else {
-                                "Board".to_string()
-                            },
-                            self.show_board,
-                        )
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|this, _, _, cx| {
-                                this.show_board = !this.show_board;
-                                cx.notify();
-                            }),
-                        ),
-                    )
-                    .child(pill("Diff".into(), self.show_diff).on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, _, cx| {
-                            this.show_diff = !this.show_diff;
-                            cx.notify();
-                        }),
-                    ))
-                    .child(pill(glass_label.into(), t.frosted).on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, window, cx| {
-                            this.toggle_frosted(window, cx);
-                        }),
-                    ))
-                    .child(
-                        div()
-                            .px(Space::sm())
-                            .py(px(3.))
-                            .rounded(Radius::pill())
-                            .bg(if unread_total > 0 {
-                                t.notify()
-                            } else {
-                                t.bg_card()
-                            })
-                            .text_xs()
-                            .text_color(if unread_total > 0 {
-                                t.bg_base()
-                            } else {
-                                t.text_muted()
-                            })
-                            .cursor_pointer()
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, _, window, cx| {
-                                    this.jump_next_unread(window, cx);
-                                }),
-                            )
-                            .child(format!("{unread_total}")),
-                    ),
-            )
-            .into_any_element()
-    }
-
     pub(super) fn render_palette_overlay(
         &self,
         workspaces: &[Workspace],

@@ -1,3 +1,4 @@
+mod menu;
 mod panels;
 
 use std::collections::BTreeMap;
@@ -21,6 +22,7 @@ use gpui::{
 
 use crate::embedded_proxy::{resolve_or_start_proxy, ProxyHandle};
 use crate::layout::compute_pane_grid_sizes;
+use crate::menu_state::MenuEvent;
 use crate::metrics::{format_mib, process_rss_bytes};
 use crate::palette::{
     build_palette_entries, filter_palette, PaletteAction, MAX_VISIBLE_PALETTE_ITEMS,
@@ -38,6 +40,8 @@ pub(super) struct AlmuxView {
     pub(super) show_board: bool,
     pub(super) show_diff: bool,
     pub(super) show_palette: bool,
+    pub(super) show_menu: bool,
+    pub(super) show_sidebar: bool,
     pub(super) sync_input: bool,
     pub(super) zen_mode: bool,
     pub(super) zoomed_pane: Option<PaneId>,
@@ -168,6 +172,8 @@ impl AlmuxView {
             show_board: false,
             show_diff: false,
             show_palette: false,
+            show_menu: false,
+            show_sidebar: true,
             sync_input: false,
             zen_mode: false,
             zoomed_pane: None,
@@ -339,6 +345,18 @@ impl AlmuxView {
                 .map(|w| w.active_pane);
         }
         cx.notify();
+    }
+
+    pub(super) fn cycle_workspace(&mut self, delta: isize) {
+        let mut mgr = self.manager.lock().unwrap_or_else(|e| e.into_inner());
+        let ids: Vec<WorkspaceId> = mgr.workspaces().iter().map(|w| w.id).collect();
+        let cur = mgr
+            .active_workspace_id()
+            .and_then(|a| ids.iter().position(|id| *id == a))
+            .unwrap_or(0);
+        if let Some(next) = crate::menu_state::wrap_index(ids.len(), cur, delta) {
+            let _ = mgr.select_workspace(ids[next]);
+        }
     }
 
     pub(super) fn toggle_palette(&mut self, cx: &mut Context<Self>) {
@@ -750,6 +768,13 @@ impl AlmuxView {
             self.handle_palette_key(event, window, cx);
             return;
         }
+        if event.keystroke.key.eq_ignore_ascii_case("escape")
+            && crate::menu_state::escape_swallowed(self.show_menu)
+        {
+            self.show_menu = crate::menu_state::menu_after(self.show_menu, MenuEvent::Escape);
+            cx.notify();
+            return;
+        }
 
         let ks = &event.keystroke;
         let action = map_keystroke(
@@ -906,7 +931,7 @@ impl AlmuxView {
                 let border_color = if has_notif {
                     t.notify()
                 } else if self.sync_input {
-                    rgba(0xff5f5699)
+                    crate::theme::warm_orange(0x99)
                 } else if is_focused {
                     t.border_focus()
                 } else {
@@ -916,7 +941,7 @@ impl AlmuxView {
                 let dot_color = if has_notif {
                     t.notify()
                 } else if is_pulsing {
-                    rgba(0x27c93fff)
+                    crate::theme::warm_yellow(0xff)
                 } else if alive {
                     t.diff_add()
                 } else {
@@ -1071,7 +1096,7 @@ impl AlmuxView {
                                                 .px(px(6.))
                                                 .py(px(1.))
                                                 .rounded(Radius::pill())
-                                                .bg(t.notify())
+                                                .bg(crate::theme::warm_orange(0xff))
                                                 .text_color(t.bg_base())
                                                 .cursor_pointer()
                                                 .on_mouse_down(
@@ -1330,7 +1355,7 @@ impl Render for AlmuxView {
         let status_left = status_parts.join(" · ");
 
         let mut body = div().flex_1().min_h(px(0.)).w_full().flex().flex_row();
-        if !self.zen_mode {
+        if !self.zen_mode && self.show_sidebar {
             body = body.child(sidebar);
         }
         body = body.child(
@@ -1396,6 +1421,9 @@ impl Render for AlmuxView {
 
         if self.show_palette {
             root = root.child(self.render_palette_overlay(&workspaces, cx));
+        }
+        if self.show_menu {
+            root = root.child(self.render_menu_dropdown(cx));
         }
 
         root
