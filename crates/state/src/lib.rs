@@ -125,7 +125,6 @@ impl Store {
                 value TEXT NOT NULL,
                 PRIMARY KEY (login, idx)
             );
-            CREATE TABLE IF NOT EXISTS meter_notes (session TEXT, idx INTEGER, digest TEXT, note TEXT, PRIMARY KEY (session, idx, digest));
             CREATE TABLE IF NOT EXISTS calls (
                 session TEXT NOT NULL, login TEXT NOT NULL, input INTEGER, output INTEGER,
                 cache_read INTEGER, cache_write INTEGER, elapsed_ms INTEGER, complete INTEGER,
@@ -320,32 +319,9 @@ impl Store {
         }))
     }
 
-    pub fn note(&self, session: &str, idx: usize, digest: &str) -> Result<Option<String>> {
-        self.conn
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .query_row(
-                "SELECT note FROM meter_notes WHERE session=?1 AND idx=?2 AND digest=?3",
-                params![session, idx as i64, digest],
-                |r| r.get(0),
-            )
-            .optional()
-    }
-
-    pub fn save_note(&self, session: &str, idx: usize, digest: &str, note: &str) -> Result<()> {
-        self.conn
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .execute(
-                "INSERT OR REPLACE INTO meter_notes VALUES (?1,?2,?3,?4)",
-                params![session, idx as i64, digest, note],
-            )
-            .map(|_| ())
-    }
-
-    pub fn latest(&self, session: &str, feedback: bool) -> Result<Option<Call>> {
-        self.conn.lock().unwrap_or_else(|e| e.into_inner()).query_row("SELECT input,output,cache_read,cache_write,elapsed_ms,complete,retry,keepalive,cost_usd FROM calls WHERE session=?1 AND (?2=0 OR (complete AND NOT keepalive)) ORDER BY rowid DESC LIMIT 1",
-            params![session,feedback], |r| Ok(Call {
+    pub fn latest(&self, session: &str) -> Result<Option<Call>> {
+        self.conn.lock().unwrap_or_else(|e| e.into_inner()).query_row("SELECT input,output,cache_read,cache_write,elapsed_ms,complete,retry,keepalive,cost_usd FROM calls WHERE session=?1 ORDER BY rowid DESC LIMIT 1",
+            params![session], |r| Ok(Call {
                 tokens: Tokens {input:r.get(0)?,output:r.get(1)?,cache_read:r.get(2)?,cache_write:r.get(3)?},
                 elapsed_ms:r.get(4)?,complete:r.get(5)?,retry:r.get(6)?,keepalive:r.get(7)?,cost_usd:r.get(8)?
             })).optional()

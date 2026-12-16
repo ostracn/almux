@@ -152,7 +152,7 @@ fn trace_upgrade_preserves_old_calls_and_groups_interleaved_attempts_after_resta
         INSERT INTO calls VALUES ('old','a',5,0,0,0,0,1,0,0,NULL);").unwrap();
     drop(conn);
     let store = Store::open(&path).unwrap();
-    assert_eq!(store.latest("old", false).unwrap().unwrap().tokens.input, 5);
+    assert_eq!(store.latest("old").unwrap().unwrap().tokens.input, 5);
     assert!(store.recent_attempts("old").unwrap().is_empty());
     for (session, id, n, login, status) in [
         ("s", "retry", 1, "a", Some(429)),

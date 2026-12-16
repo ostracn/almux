@@ -365,78 +365,15 @@ impl Attempt {
     }
 }
 
-fn prepare_message(
-    app: &App,
-    session: &str,
-    body: Bytes,
-    keepalive: bool,
-) -> (Bytes, Option<[f64; 4]>) {
-    use serde_json::{json, Value};
-    let Ok(mut request) = serde_json::from_slice::<Value>(&body) else {
-        return (body, None);
-    };
-    let rates = request["model"].as_str().and_then(|model| {
-        let prices: HashMap<String, [f64; 4]> =
-            serde_json::from_str(&std::env::var("ALMUX_API_RATES").ok()?).ok()?;
-        prices
-            .get(model)
-            .copied()
-            .filter(|r| r.iter().all(|v| v.is_finite() && *v >= 0.))
-    });
-    if keepalive || session.is_empty() {
-        return (body, rates);
-    }
-    let Some(messages) = request.get_mut("messages").and_then(Value::as_array_mut) else {
-        return (body, rates);
-    };
-    let last = messages.len().saturating_sub(1);
-    let mut changed = false;
-    for (idx, message) in messages.iter_mut().enumerate() {
-        if message["role"] != "user" {
-            continue;
-        }
-        let digest = digest(message);
-        let note = match app.store.note(session, idx, &digest) {
-            Ok(Some(note)) => note,
-            _ if idx == last => {
-                let Ok(Some(snapshot)) = app.store.latest(session, true) else {
-                    continue;
-                };
-                let note = format!("[almux previous call] {}", json!(snapshot));
-                let _ = app.store.save_note(session, idx, &digest, &note);
-                note
-            }
-            _ => continue,
-        };
-        as_blocks(message);
-        let Some(blocks) = message["content"].as_array_mut() else {
-            continue;
-        };
-        blocks.push(json!({"type":"text","text":note}));
-        changed = true;
-    }
-    if !changed {
-        return (body, rates);
-    }
-    (Bytes::from(request.to_string()), rates)
-}
-
-fn as_blocks(message: &mut serde_json::Value) {
-    if let Some(text) = message["content"].as_str() {
-        message["content"] = serde_json::json!([{"type": "text", "text": text}]);
-    }
-}
-
-fn digest(message: &serde_json::Value) -> String {
-    use sha2::{Digest, Sha256};
-    let mut plain = message.clone();
-    as_blocks(&mut plain);
-    if let Some(blocks) = plain["content"].as_array_mut() {
-        for block in blocks.iter_mut().filter_map(|b| b.as_object_mut()) {
-            block.shift_remove("cache_control");
-        }
-    }
-    format!("{:x}", Sha256::digest(plain.to_string().as_bytes()))
+/// The per-token prices for the request's model from `ALMUX_API_RATES`, for cost accounting only.
+fn api_rates(body: &[u8]) -> Option<[f64; 4]> {
+    let request = serde_json::from_slice::<serde_json::Value>(body).ok()?;
+    let prices: HashMap<String, [f64; 4]> =
+        serde_json::from_str(&std::env::var("ALMUX_API_RATES").ok()?).ok()?;
+    prices
+        .get(request["model"].as_str()?)
+        .copied()
+        .filter(|r| r.iter().all(|v| v.is_finite() && *v >= 0.))
 }
 
 async fn handle(
@@ -632,7 +569,7 @@ where
                 (body.clone(), None)
             };
             Ok::<_, Response>(if messages {
-                let (sent, rates) = prepare_message(app, session, sent, keepalive);
+                let rates = api_rates(&sent);
                 (sent, rates, observe)
             } else {
                 (sent, None, observe)
@@ -965,7 +902,7 @@ async fn status(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
             recent_attempts: app.store.recent_attempts(&s.id).unwrap_or_default(),
             elapsed_ms: s.elapsed_ms,
             cost_usd: s.cost_usd,
-            latest: app.store.latest(&s.id, false).ok().flatten(),
+            latest: app.store.latest(&s.id).ok().flatten(),
             cache_write_tokens: s.tokens.cache_write,
             cwd: app.store.session_cwd(&s.id),
             identity: identity(&app, &s.id),
@@ -1241,17 +1178,9 @@ mod relay_tests {
         let second: Value = serde_json::from_slice(body(1)).unwrap();
         assert_eq!(first["messages"][0], second["messages"][0]);
         assert_eq!(first["system"], second["system"]);
-        assert_eq!(
-            second.to_string().matches("[almux previous call]").count(),
-            1
-        );
-        let latest = app.store.latest("s1", false).unwrap().unwrap();
+        let latest = app.store.latest("s1").unwrap().unwrap();
         assert!(latest.retry && !latest.complete);
         assert_eq!(latest.tokens.input, 7);
-        assert_eq!(
-            app.store.latest("s1", true).unwrap().unwrap().tokens.input,
-            12
-        );
         assert_eq!(app.store.session("s1").unwrap().unwrap().requests, 3);
     }
 }

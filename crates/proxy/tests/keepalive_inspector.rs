@@ -220,13 +220,11 @@ async fn a_tick_waits_while_a_real_reply_is_still_streaming() {
     assert_eq!(timers, vec![(lane, 5.0)]);
 }
 
-// almnc keys a lane on the client's own body. Here it is keyed on the body after the `[almux previous call]` note
-// was appended to the last user message, which on a conversation's first turn is also its first human text. The
-// first turn and every later turn then land in two lanes, and the stale one is pinged until the idle cap.
+// A conversation keeps one lane across a title call and its first turns.
 #[tokio::test(flavor = "multi_thread")]
-async fn the_feedback_note_does_not_split_a_conversation_into_two_lanes() {
+async fn a_title_call_does_not_split_a_conversation_into_two_lanes() {
     let rig = Rig::new().await;
-    // A title call (no tools, no lane) leaves a completed call behind, so the next turn gets the note.
+    // A title call (no tools, no lane) leaves a completed call behind.
     let mut title = turn(json!([{"role": "user", "content": "name this"}]), false);
     title["stream"] = json!(false);
     rig.real(&title, &[]).await;

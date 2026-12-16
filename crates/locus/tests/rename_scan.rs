@@ -27,7 +27,6 @@ const ALLOWED: &[(&str, &[&str])] = &[
         &[
             "x-almux-",
             "ALMUX_API_RATES",
-            "[almux previous call]",
             "ALMUX_MAILBOX_DIR",
             "plugins/almux",
             "almux-startup-v1",
