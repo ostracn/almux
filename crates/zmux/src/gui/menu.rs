@@ -258,6 +258,24 @@ impl ZmuxView {
                     .flex_row()
                     .items_center()
                     .gap(Space::xs())
+                    .child(icon("⇄", self.sync_input).on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            this.sync_input = !this.sync_input;
+                            cx.notify();
+                        }),
+                    ))
+                    .child(icon("▣", self.zen_mode).on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            this.zen_mode = !this.zen_mode;
+                            cx.notify();
+                        }),
+                    ))
+                    .child(icon("◈", self.theme.frosted).on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, window, cx| this.toggle_frosted(window, cx)),
+                    ))
                     .child(icon("▦", self.show_board).on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, _, _, cx| {
