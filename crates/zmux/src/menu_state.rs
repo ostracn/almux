@@ -22,6 +22,27 @@ pub fn escape_swallowed(open: bool) -> bool {
     open
 }
 
+/// What Escape closes first, topmost first: the dropdown menu, then the diff drawer (rightmost),
+/// then the board drawer. None means Escape goes to the terminal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Layer {
+    Menu,
+    Diff,
+    Board,
+}
+
+pub fn escape_layer(menu: bool, diff: bool, board: bool) -> Option<Layer> {
+    if menu {
+        Some(Layer::Menu)
+    } else if diff {
+        Some(Layer::Diff)
+    } else if board {
+        Some(Layer::Board)
+    } else {
+        None
+    }
+}
+
 /// Index reached from `cur` by `delta` steps, wrapping over `len`; None below 2 entries.
 pub fn wrap_index(len: usize, cur: usize, delta: isize) -> Option<usize> {
     if len < 2 {

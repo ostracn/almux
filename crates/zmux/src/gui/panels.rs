@@ -190,6 +190,34 @@ impl ZmuxView {
             .into_any_element()
     }
 
+    /// Header X that closes the board or diff drawer.
+    fn drawer_close(&self, board: bool, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let t = self.theme;
+        div()
+            .id(if board { "board-close" } else { "diff-close" })
+            .px(Space::sm())
+            .py(px(2.))
+            .rounded(Radius::sm())
+            .text_color(t.text_muted())
+            .cursor_pointer()
+            .hover(|s| s.bg(t.bg_card_active()).text_color(t.text_primary()))
+            .tooltip(tip(t, "Close (Esc)".to_string()))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    if board {
+                        this.show_board = false;
+                    } else {
+                        this.show_diff = false;
+                    }
+                    cx.notify();
+                }),
+            )
+            .child("✕")
+            .into_any_element()
+    }
+
     pub(super) fn render_board_drawer(
         &self,
         active_ws: Option<&Workspace>,
@@ -232,30 +260,40 @@ impl ZmuxView {
                             .text_color(t.text_primary())
                             .child(format!("Whiteboard ({})", entries.len())),
                     )
-                    .when_some(board_ws_id, |el, ws_id| {
-                        el.child(
-                            div()
-                                .px(Space::sm())
-                                .py(px(2.))
-                                .rounded(Radius::sm())
-                                .bg(t.bg_card())
-                                .border_1()
-                                .border_color(t.border())
-                                .text_color(t.text_muted())
-                                .cursor_pointer()
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(move |this, _, _, cx| {
-                                        let mut mgr =
-                                            this.manager.lock().unwrap_or_else(|e| e.into_inner());
-                                        let _ = mgr.whiteboard_clear(ws_id);
-                                        drop(mgr);
-                                        cx.notify();
-                                    }),
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(Space::xs())
+                            .when_some(board_ws_id, |el, ws_id| {
+                                el.child(
+                                    div()
+                                        .px(Space::sm())
+                                        .py(px(2.))
+                                        .rounded(Radius::sm())
+                                        .bg(t.bg_card())
+                                        .border_1()
+                                        .border_color(t.border())
+                                        .text_color(t.text_muted())
+                                        .cursor_pointer()
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(move |this, _, _, cx| {
+                                                let mut mgr = this
+                                                    .manager
+                                                    .lock()
+                                                    .unwrap_or_else(|e| e.into_inner());
+                                                let _ = mgr.whiteboard_clear(ws_id);
+                                                drop(mgr);
+                                                cx.notify();
+                                            }),
+                                        )
+                                        .child("Clear"),
                                 )
-                                .child("Clear"),
-                        )
-                    }),
+                            })
+                            .child(self.drawer_close(true, cx)),
+                    ),
             )
             .when(entries.is_empty() && feed_rows.is_empty(), |el| {
                 el.child(
@@ -374,7 +412,11 @@ impl ZmuxView {
             .into_any_element()
     }
 
-    pub(super) fn render_diff_drawer(&self, active_ws: Option<&Workspace>) -> gpui::AnyElement {
+    pub(super) fn render_diff_drawer(
+        &self,
+        active_ws: Option<&Workspace>,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
         let t = self.theme;
         let files = active_ws
             .and_then(|w| w.git.as_ref())
@@ -409,9 +451,17 @@ impl ZmuxView {
             .child(
                 div()
                     .pb(Space::xs())
-                    .text_sm()
-                    .text_color(t.text_primary())
-                    .child(format!("Git Diff ({} files)", files.len())),
+                    .flex()
+                    .flex_row()
+                    .justify_between()
+                    .items_center()
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(t.text_primary())
+                            .child(format!("Git Diff ({} files)", files.len())),
+                    )
+                    .child(self.drawer_close(false, cx)),
             )
             .when(!files.is_empty(), |el| {
                 el.child(

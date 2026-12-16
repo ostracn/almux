@@ -28,7 +28,7 @@ use zmux_mux::workspace::{
 use zmux_pty::{CellColor, PtyConfig, PtySession, ScreenSnapshot};
 
 use crate::layout::compute_pane_grid_sizes;
-use crate::menu_state::MenuEvent;
+use crate::menu_state::{escape_layer, Layer};
 use crate::metrics::{format_mib, process_rss_bytes, rss_changed};
 use crate::palette::{
     build_palette_entries, filter_palette, PaletteAction, MAX_VISIBLE_PALETTE_ITEMS,
@@ -759,12 +759,23 @@ impl ZmuxView {
         if self.escape_closes_menu(event, cx) {
             return;
         }
-        if event.keystroke.key.eq_ignore_ascii_case("escape")
-            && crate::menu_state::escape_swallowed(self.show_menu)
-        {
-            self.show_menu = crate::menu_state::menu_after(self.show_menu, MenuEvent::Escape);
-            cx.notify();
-            return;
+        if event.keystroke.key.eq_ignore_ascii_case("escape") {
+            let drawers = !self.zen_mode;
+            let layer = escape_layer(
+                self.show_menu,
+                self.show_diff && drawers,
+                self.show_board && drawers,
+            );
+            match layer {
+                Some(Layer::Menu) => self.show_menu = false,
+                Some(Layer::Diff) => self.show_diff = false,
+                Some(Layer::Board) => self.show_board = false,
+                None => {}
+            }
+            if layer.is_some() {
+                cx.notify();
+                return;
+            }
         }
 
         let ks = &event.keystroke;
@@ -1204,7 +1215,7 @@ impl Render for ZmuxView {
             body = body.child(self.render_board_drawer(active_ws.as_ref(), cx));
         }
         if !self.zen_mode && self.show_diff {
-            body = body.child(self.render_diff_drawer(active_ws.as_ref()));
+            body = body.child(self.render_diff_drawer(active_ws.as_ref(), cx));
         }
 
         let mut root = div()
