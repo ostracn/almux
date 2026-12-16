@@ -475,3 +475,24 @@ fn board_set_rejects_the_reserved_feed_prefix_with_a_clear_error() {
         .collect();
     assert!(zmux::cli::parse_args(&ok).is_ok());
 }
+
+#[test]
+fn cli_parses_rename_with_one_or_many_words_and_rejects_bad_input() {
+    assert_eq!(
+        parse_args(&args(&["rename", "3", "build"])),
+        Ok(Command::Rename {
+            workspace_id: 3,
+            name: "build".into()
+        })
+    );
+    assert_eq!(
+        parse_args(&args(&["rename", "3", "my", "api", "work"])),
+        Ok(Command::Rename {
+            workspace_id: 3,
+            name: "my api work".into()
+        })
+    );
+    assert!(parse_args(&args(&["rename", "3"])).is_err());
+    assert!(parse_args(&args(&["rename"])).is_err());
+    assert!(parse_args(&args(&["rename", "abc", "x"])).is_err());
+}

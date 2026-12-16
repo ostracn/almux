@@ -392,6 +392,22 @@ impl WorkspaceManager {
         Ok(())
     }
 
+    /// Rename a workspace. The name is trimmed and capped at `MAX_WORKSPACE_NAME_CHARS`; an
+    /// empty name is rejected. Renaming to the current name changes nothing.
+    pub fn rename_workspace(&mut self, ws_id: WorkspaceId, name: &str) -> Result<String, String> {
+        let Some(clean) = clean_workspace_name(name) else {
+            return Err("workspace name must not be empty".to_string());
+        };
+        let Some(ws) = self.workspaces.get_mut(&ws_id) else {
+            return Err(format!("workspace {ws_id} not found"));
+        };
+        if ws.name != clean {
+            ws.name = clean.clone();
+            self.bump();
+        }
+        Ok(clean)
+    }
+
     /// Resize the split at `path` below the workspace root (empty path = the root split).
     pub fn resize_split(
         &mut self,
@@ -807,6 +823,16 @@ impl FeedCall {
 
 /// Keys under this prefix belong to the tool-use feed and are refused from user writes.
 pub const FEED_KEY_PREFIX: &str = "feed/";
+
+/// Longest workspace name kept, in characters.
+pub const MAX_WORKSPACE_NAME_CHARS: usize = 48;
+
+/// Trim `raw` and cap it at `MAX_WORKSPACE_NAME_CHARS`; None when nothing is left.
+pub fn clean_workspace_name(raw: &str) -> Option<String> {
+    let name: String = raw.trim().chars().take(MAX_WORKSPACE_NAME_CHARS).collect();
+    let name = name.trim_end().to_string();
+    (!name.is_empty()).then_some(name)
+}
 
 pub fn is_reserved_key(key: &str) -> bool {
     key.trim().starts_with(FEED_KEY_PREFIX)

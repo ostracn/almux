@@ -1,4 +1,6 @@
-use gpui::{canvas, div, point, prelude::*, px, rgba, Context, MouseButton, PathBuilder};
+use gpui::{
+    canvas, div, point, prelude::*, px, rgba, Context, MouseButton, MouseDownEvent, PathBuilder,
+};
 use zmux_mux::workspace::{Workspace, WorkspaceId};
 
 use crate::gui::tooltips::tip;
@@ -591,6 +593,7 @@ impl ZmuxView {
                             .gap(Space::xs())
                             .children(workspaces.iter().map(|ws| {
                                 let ws_id = ws.id;
+                                let ws_name = ws.name.clone();
                                 let is_active = Some(ws_id) == active_ws_id;
                                 let has_unread =
                                     ws.panes.values().any(|p| p.notification.is_some());
@@ -624,16 +627,22 @@ impl ZmuxView {
                                     .cursor_pointer()
                                     .on_mouse_down(
                                         MouseButton::Left,
-                                        cx.listener(move |this, _, window, cx| {
-                                            let mut mgr = this
-                                                .manager
-                                                .lock()
-                                                .unwrap_or_else(|e| e.into_inner());
-                                            let _ = mgr.select_workspace(ws_id);
-                                            drop(mgr);
-                                            window.focus(&this.focus_handle, cx);
-                                            cx.notify();
-                                        }),
+                                        cx.listener(
+                                            move |this, ev: &MouseDownEvent, window, cx| {
+                                                let mut mgr = this
+                                                    .manager
+                                                    .lock()
+                                                    .unwrap_or_else(|e| e.into_inner());
+                                                let _ = mgr.select_workspace(ws_id);
+                                                drop(mgr);
+                                                this.rename_edit = None;
+                                                if ev.click_count >= 2 {
+                                                    this.begin_rename(ws_id, &ws_name);
+                                                }
+                                                window.focus(&this.focus_handle, cx);
+                                                cx.notify();
+                                            },
+                                        ),
                                     )
                                     .flex()
                                     .flex_col()
@@ -645,7 +654,7 @@ impl ZmuxView {
                                             .justify_between()
                                             .text_xs()
                                             .text_color(t.text_primary())
-                                            .child(ws.name.clone())
+                                            .child(self.sidebar_label(ws_id, &ws.name))
                                             .child(
                                                 div()
                                                     .flex()

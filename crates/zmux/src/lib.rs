@@ -10,6 +10,7 @@ pub mod menu_state;
 pub mod metrics;
 pub mod palette;
 pub mod refresh;
+pub mod rename;
 pub mod resize;
 pub mod selection;
 pub mod shortcuts;

@@ -4,6 +4,7 @@ mod mouse;
 use mouse::wire_pane_mouse;
 mod pane_header;
 mod panels;
+mod rename;
 mod resize;
 mod tooltips;
 
@@ -60,6 +61,7 @@ pub(super) struct ZmuxView {
     pub(super) theme: Theme,
     mouse: mouse::MouseState,
     resize: resize::ResizeState,
+    rename_edit: Option<crate::rename::NameEdit>,
     pub(super) focus_handle: FocusHandle,
     last_mux_revision: u64,
     wake: Wake,
@@ -179,6 +181,7 @@ impl ZmuxView {
             cached_snapshots: BTreeMap::new(),
             mouse: mouse::MouseState::default(),
             resize: Default::default(),
+            rename_edit: None,
             palette_query: String::new(),
             palette_selected: 0,
             theme,
@@ -756,6 +759,9 @@ impl ZmuxView {
             self.handle_palette_key(event, window, cx);
             return;
         }
+        if self.rename_key(event, window, cx) {
+            return;
+        }
         if self.escape_closes_menu(event, cx) {
             return;
         }
@@ -1017,6 +1023,7 @@ impl ZmuxView {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, _, window, cx| {
+                            this.rename_edit = None;
                             let mut mgr = this.manager.lock().unwrap_or_else(|e| e.into_inner());
                             let _ = mgr.focus_pane(ws_id, pid);
                             drop(mgr);
