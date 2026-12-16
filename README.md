@@ -1,6 +1,8 @@
+<p align="center"><img src="assets/zmux-icon-256.png" alt="zmux" width="160"></p>
+
 # zmux
 
-Pure-Rust, MIT-licensed native **GPUI** terminal multiplexer for agentic work — vertical workspaces, split panes, live git worktree & diff inspection, OSC notification rings.
+A GPUI terminal multiplexer with vertical workspaces, split panes, an in-memory mailbox and whiteboard, a live git diff drawer and a tool-use feed for agent CLIs.
 
 Account switching, credential handling and API failover are not part of this app; they live in the separate tool `zen` (a Windows command-line tool that pools Claude Code logins and shows usage with `zen status`; see its README for setup).
 
