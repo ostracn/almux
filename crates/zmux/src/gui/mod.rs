@@ -2,8 +2,10 @@ pub mod feed_view;
 mod menu;
 mod mouse;
 use mouse::wire_pane_mouse;
+mod pane_header;
 mod panels;
 mod resize;
+mod tooltips;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -1011,170 +1013,19 @@ impl ZmuxView {
                             cx.notify();
                         }),
                     )
-                    .child(
-                        div()
-                            .h(px(30.))
-                            .px(Space::sm())
-                            .bg(t.bg_header())
-                            .border_b_1()
-                            .border_color(t.border())
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .justify_between()
-                            .text_xs()
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_row()
-                                    .gap(Space::sm())
-                                    .items_center()
-                                    .child(
-                                        div()
-                                            .w(px(6.))
-                                            .h(px(6.))
-                                            .rounded(Radius::pill())
-                                            .bg(dot_color),
-                                    )
-                                    .child(div().text_color(t.text_primary()).child(title))
-                                    .child(
-                                        div()
-                                            .px(px(6.))
-                                            .py(px(1.))
-                                            .rounded(Radius::sm())
-                                            .bg(t.bg_card_active())
-                                            .text_color(t.text_secondary())
-                                            .child(agent_label),
-                                    )
-                                    .when(scrollback > 0, |el| {
-                                        el.child(
-                                            div()
-                                                .px(px(6.))
-                                                .py(px(1.))
-                                                .rounded(Radius::pill())
-                                                .bg(t.bg_card_active())
-                                                .border_1()
-                                                .border_color(t.border_focus())
-                                                .text_color(t.text_primary())
-                                                .cursor_pointer()
-                                                .on_mouse_down(
-                                                    MouseButton::Left,
-                                                    cx.listener(move |this, _, _, cx| {
-                                                        cx.stop_propagation();
-                                                        let ptys = this
-                                                            .ptys
-                                                            .lock()
-                                                            .unwrap_or_else(|e| e.into_inner());
-                                                        if let Some(s) = ptys.get(&pid) {
-                                                            s.scroll_to_bottom();
-                                                        }
-                                                        cx.notify();
-                                                    }),
-                                                )
-                                                .child(format!("↑{scrollback} · live")),
-                                        )
-                                    })
-                                    .when(unread_mail > 0, |el| {
-                                        el.child(
-                                            div()
-                                                .px(px(6.))
-                                                .py(px(1.))
-                                                .rounded(Radius::pill())
-                                                .bg(crate::theme::warm_orange(0xff))
-                                                .text_color(t.bg_base())
-                                                .cursor_pointer()
-                                                .on_mouse_down(
-                                                    MouseButton::Left,
-                                                    cx.listener(move |this, _, _, cx| {
-                                                        cx.stop_propagation();
-                                                        this.ack_all_pane_mail(ws_id, pid, cx);
-                                                    }),
-                                                )
-                                                .child(format!("mail:{unread_mail} · ack")),
-                                        )
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_row()
-                                    .gap(Space::xs())
-                                    .text_color(t.text_muted())
-                                    .child(
-                                        div()
-                                            .px(Space::xs())
-                                            .cursor_pointer()
-                                            .on_mouse_down(
-                                                MouseButton::Left,
-                                                cx.listener(move |this, _, window, cx| {
-                                                    cx.stop_propagation();
-                                                    let mut mgr = this
-                                                        .manager
-                                                        .lock()
-                                                        .unwrap_or_else(|e| e.into_inner());
-                                                    let _ = mgr.focus_pane(ws_id, pid);
-                                                    drop(mgr);
-                                                    this.toggle_zoom(cx);
-                                                    window.focus(&this.focus_handle, cx);
-                                                }),
-                                            )
-                                            .child(if is_zoomed { "[-]" } else { "[+]" }),
-                                    )
-                                    .child(
-                                        div()
-                                            .px(Space::xs())
-                                            .cursor_pointer()
-                                            .on_mouse_down(
-                                                MouseButton::Left,
-                                                cx.listener(move |this, _, window, cx| {
-                                                    cx.stop_propagation();
-                                                    this.split_pane_by_id(
-                                                        ws_id,
-                                                        pid,
-                                                        SplitAxis::Horizontal,
-                                                        window,
-                                                        cx,
-                                                    );
-                                                }),
-                                            )
-                                            .child("|"),
-                                    )
-                                    .child(
-                                        div()
-                                            .px(Space::xs())
-                                            .cursor_pointer()
-                                            .on_mouse_down(
-                                                MouseButton::Left,
-                                                cx.listener(move |this, _, window, cx| {
-                                                    cx.stop_propagation();
-                                                    this.split_pane_by_id(
-                                                        ws_id,
-                                                        pid,
-                                                        SplitAxis::Vertical,
-                                                        window,
-                                                        cx,
-                                                    );
-                                                }),
-                                            )
-                                            .child("-"),
-                                    )
-                                    .child(
-                                        div()
-                                            .px(Space::xs())
-                                            .cursor_pointer()
-                                            .on_mouse_down(
-                                                MouseButton::Left,
-                                                cx.listener(move |this, _, window, cx| {
-                                                    cx.stop_propagation();
-                                                    this.close_pane_or_workspace(
-                                                        ws_id, pid, window, cx,
-                                                    );
-                                                }),
-                                            )
-                                            .child("x"),
-                                    ),
-                            ),
-                    )
+                    .child(self.render_pane_header(
+                        ws_id,
+                        pid,
+                        pane_header::HeaderInfo {
+                            title,
+                            agent_label,
+                            dot_color,
+                            scrollback,
+                            unread_mail,
+                            is_zoomed,
+                        },
+                        cx,
+                    ))
                     .child(
                         wire_pane_mouse(
                             div().id(("pane-scroll", pid)),
@@ -1266,10 +1117,30 @@ impl Render for ZmuxView {
             None => div()
                 .flex_1()
                 .flex()
+                .flex_col()
                 .items_center()
                 .justify_center()
+                .gap(Space::md())
                 .text_color(t.text_muted())
-                .child("No active workspace — click + Workspace or press Ctrl+Shift+N.")
+                .child("No active workspace.")
+                .child(
+                    div()
+                        .px(Space::md())
+                        .py(Space::sm())
+                        .rounded(Radius::md())
+                        .bg(t.bg_card_active())
+                        .text_color(t.text_primary())
+                        .cursor_pointer()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, window, cx| this.spawn_new_workspace(window, cx)),
+                        )
+                        .child("+ New workspace"),
+                )
+                .child(format!(
+                    "or press {}",
+                    crate::shortcuts::long_label(AppShortcut::NewWorkspace).unwrap_or_default()
+                ))
                 .into_any_element(),
         };
 
@@ -1325,7 +1196,7 @@ impl Render for ZmuxView {
                         .text_xs()
                         .text_color(t.text_muted())
                         .child(status_left)
-                        .child("^⇧P palette · ^⇧S sync · ^⇧M zoom · ^⇧Z zen · ^⇧T glass"),
+                        .child(crate::shortcuts::status_hint()),
                 ),
         );
 

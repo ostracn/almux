@@ -1,9 +1,11 @@
 use gpui::{canvas, div, point, prelude::*, px, rgba, Context, MouseButton, PathBuilder};
 use zmux_mux::workspace::{Workspace, WorkspaceId};
 
+use crate::gui::tooltips::tip;
 use crate::gui::{feed_view, ZmuxView};
 use crate::logo::{piece_colors, snapped_pieces};
 use crate::palette::{build_palette_entries, filter_palette, MAX_VISIBLE_PALETTE_ITEMS};
+use crate::terminal_input::AppShortcut;
 use crate::theme::{Radius, Space};
 
 /// Ribbon Z (titlebar brand glyph): three filled GPUI paths, bars in `bar`, diagonal in `diagonal`.
@@ -262,7 +264,7 @@ impl ZmuxView {
                         .child("Empty — run `zmux board set <key> <value>` from any pane."),
                 )
             })
-            .children(entries.into_iter().map(|entry| {
+            .children(entries.into_iter().enumerate().map(|(entry_idx, entry)| {
                 let pin_label = if entry.pinned { "unpin" } else { "pin" };
                 let key_for_pin = entry.key.clone();
                 let val_for_pin = entry.value.clone();
@@ -303,8 +305,18 @@ impl ZmuxView {
                                     .when_some(board_ws_id, |el, ws_id| {
                                         el.child(
                                             div()
+                                                .id(("board-pin", entry_idx))
                                                 .px(Space::xs())
                                                 .cursor_pointer()
+                                                .tooltip(tip(
+                                                    t,
+                                                    if next_pinned {
+                                                        "Pin entry"
+                                                    } else {
+                                                        "Unpin entry"
+                                                    }
+                                                    .to_string(),
+                                                ))
                                                 .on_mouse_down(
                                                     MouseButton::Left,
                                                     cx.listener(move |this, _, _, cx| {
@@ -328,8 +340,10 @@ impl ZmuxView {
                                         )
                                         .child(
                                             div()
+                                                .id(("board-rm", entry_idx))
                                                 .px(Space::xs())
                                                 .cursor_pointer()
+                                                .tooltip(tip(t, "Remove entry".to_string()))
                                                 .on_mouse_down(
                                                     MouseButton::Left,
                                                     cx.listener(move |this, _, _, cx| {
@@ -485,7 +499,37 @@ impl ZmuxView {
                             .text_xs()
                             .text_color(t.text_muted())
                             .child("WORKSPACES")
-                            .child(format!("{}", workspaces.len())),
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(Space::sm())
+                                    .child(format!("{}", workspaces.len()))
+                                    .child(
+                                        div()
+                                            .id("ws-new")
+                                            .px(Space::xs())
+                                            .rounded(Radius::sm())
+                                            .text_color(t.text_primary())
+                                            .cursor_pointer()
+                                            .hover(|s| s.bg(t.bg_card_active()))
+                                            .tooltip(tip(
+                                                t,
+                                                crate::shortcuts::tip(
+                                                    "New workspace",
+                                                    Some(AppShortcut::NewWorkspace),
+                                                ),
+                                            ))
+                                            .on_mouse_down(
+                                                MouseButton::Left,
+                                                cx.listener(|this, _, window, cx| {
+                                                    this.spawn_new_workspace(window, cx)
+                                                }),
+                                            )
+                                            .child("+"),
+                                    ),
+                            ),
                     )
                     .child(
                         div()
@@ -561,8 +605,13 @@ impl ZmuxView {
                                                     .child(format!("{}p", ws.panes.len()))
                                                     .child(
                                                         div()
+                                                            .id(("ws-close", ws_id))
                                                             .px(px(3.))
                                                             .cursor_pointer()
+                                                            .tooltip(tip(
+                                                                t,
+                                                                "Close workspace".to_string(),
+                                                            ))
                                                             .on_mouse_down(
                                                                 MouseButton::Left,
                                                                 cx.listener(

@@ -12,6 +12,7 @@ pub mod palette;
 pub mod refresh;
 pub mod resize;
 pub mod selection;
+pub mod shortcuts;
 pub mod terminal_input;
 pub mod theme;
 pub mod wheel;

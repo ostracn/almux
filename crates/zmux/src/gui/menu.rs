@@ -2,8 +2,11 @@ use gpui::{div, prelude::*, px, Context, MouseButton, Window, WindowControlArea}
 use zmux_mux::workspace::{AgentKind, SplitAxis, Workspace};
 
 use crate::gui::panels::render_zmux_mark;
+use crate::gui::tooltips::tip as tip_for;
 use crate::gui::ZmuxView;
 use crate::menu_state::{menu_after, MenuEvent};
+use crate::shortcuts::{label as chord_label, tip as chord_tip};
+use crate::terminal_input::AppShortcut;
 use crate::theme::{warm_orange, Radius, Space};
 use crate::window_controls::{controls_for, Os, CONTROL_H, CONTROL_W};
 
@@ -26,35 +29,71 @@ enum MenuItem {
 /// ribbon is drawn at 10 px centred in the same 16 px slot.
 const MARK_PX: f32 = 10.0;
 
-type Row = (MenuItem, &'static str, &'static str);
+type Row = (MenuItem, &'static str, Option<AppShortcut>);
 
 const SECTIONS: [(&str, &[Row]); 4] = [
     (
         "Workspace",
         &[
-            (MenuItem::NewWorkspace, "New Workspace", "^⇧N"),
-            (MenuItem::NewWorktree, "New Git Worktree", "^⇧W"),
+            (
+                MenuItem::NewWorkspace,
+                "New Workspace",
+                Some(AppShortcut::NewWorkspace),
+            ),
+            (MenuItem::NewWorktree, "New Git Worktree", None),
         ],
     ),
     (
         "Panes",
         &[
-            (MenuItem::SplitRight, "Split Right", "^⇧D"),
-            (MenuItem::SplitDown, "Split Down", "^⇧E"),
-            (MenuItem::Sync, "Broadcast Sync Input", "^⇧S"),
-            (MenuItem::Zoom, "Zoom Active Pane", "^⇧M"),
+            (
+                MenuItem::SplitRight,
+                "Split Right",
+                Some(AppShortcut::SplitRight),
+            ),
+            (
+                MenuItem::SplitDown,
+                "Split Down",
+                Some(AppShortcut::SplitDown),
+            ),
+            (
+                MenuItem::Sync,
+                "Broadcast Sync Input",
+                Some(AppShortcut::ToggleSync),
+            ),
+            (
+                MenuItem::Zoom,
+                "Zoom Active Pane",
+                Some(AppShortcut::ToggleZoom),
+            ),
         ],
     ),
     (
         "View",
         &[
-            (MenuItem::Frosted, "Frosted Glass", "^⇧T"),
-            (MenuItem::Zen, "Zen Focus Mode", "^⇧Z"),
-            (MenuItem::Board, "Workspace Whiteboard", "^⇧B"),
-            (MenuItem::Diff, "Git Diff Inspector", "^⇧G"),
+            (
+                MenuItem::Frosted,
+                "Frosted Glass",
+                Some(AppShortcut::ToggleFrost),
+            ),
+            (
+                MenuItem::Zen,
+                "Zen Focus Mode",
+                Some(AppShortcut::ToggleZen),
+            ),
+            (
+                MenuItem::Board,
+                "Workspace Whiteboard",
+                Some(AppShortcut::ToggleBoard),
+            ),
+            (
+                MenuItem::Diff,
+                "Git Diff Inspector",
+                Some(AppShortcut::ToggleDiff),
+            ),
         ],
     ),
-    ("App", &[(MenuItem::Quit, "Quit zmux", "")]),
+    ("App", &[(MenuItem::Quit, "Quit zmux", None)]),
 ];
 
 impl ZmuxView {
@@ -95,8 +134,9 @@ impl ZmuxView {
         let t = self.theme;
         let os = Os::current();
         let maximized = window.is_maximized();
-        let icon = |glyph: &'static str, active: bool| {
+        let icon = |glyph: &'static str, active: bool, id: &'static str, tip: String| {
             div()
+                .id(id)
                 .w(px(26.))
                 .h(px(26.))
                 .flex()
@@ -115,6 +155,7 @@ impl ZmuxView {
                     t.bg_menubar()
                 })
                 .cursor_pointer()
+                .tooltip(tip_for(t, tip))
                 .child(glyph)
         };
         let (crumb, agent) = match active_ws {
@@ -167,12 +208,14 @@ impl ZmuxView {
                     .child(
                         div()
                             .px(Space::sm())
+                            .id("tb-menu")
                             .h(px(26.))
                             .rounded(Radius::sm())
                             .flex()
                             .flex_row()
                             .items_center()
                             .gap(Space::xs())
+                            .tooltip(tip_for(t, "Menu".to_string()))
                             .bg(if self.show_menu {
                                 t.bg_card_active()
                             } else {
@@ -202,31 +245,51 @@ impl ZmuxView {
                             ),
                     )
                     .child(div().w(px(1.)).h(px(16.)).mx(Space::xs()).bg(t.border()))
-                    .child(icon("▤", self.show_sidebar).on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, _, cx| {
-                            this.show_sidebar = !this.show_sidebar;
-                            cx.notify();
-                        }),
-                    ))
-                    .child(icon("←", false).on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, _, cx| {
-                            this.cycle_workspace(-1);
-                            cx.notify();
-                        }),
-                    ))
-                    .child(icon("→", false).on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, _, cx| {
-                            this.cycle_workspace(1);
-                            cx.notify();
-                        }),
-                    ))
-                    .child(icon("⌕", self.show_palette).on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, _, cx| this.toggle_palette(cx)),
-                    )),
+                    .child(
+                        icon(
+                            "▤",
+                            self.show_sidebar,
+                            "tb-sidebar",
+                            "Toggle sidebar".into(),
+                        )
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, cx| {
+                                this.show_sidebar = !this.show_sidebar;
+                                cx.notify();
+                            }),
+                        ),
+                    )
+                    .child(
+                        icon("←", false, "tb-prev", "Previous workspace".into()).on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, cx| {
+                                this.cycle_workspace(-1);
+                                cx.notify();
+                            }),
+                        ),
+                    )
+                    .child(
+                        icon("→", false, "tb-next", "Next workspace".into()).on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, cx| {
+                                this.cycle_workspace(1);
+                                cx.notify();
+                            }),
+                        ),
+                    )
+                    .child(
+                        icon(
+                            "⌕",
+                            self.show_palette,
+                            "tb-palette",
+                            chord_tip("Command palette", Some(AppShortcut::TogglePalette)),
+                        )
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, cx| this.toggle_palette(cx)),
+                        ),
+                    ),
             )
             .child(
                 div()
@@ -258,38 +321,78 @@ impl ZmuxView {
                     .flex_row()
                     .items_center()
                     .gap(Space::xs())
-                    .child(icon("⇄", self.sync_input).on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, _, cx| {
-                            this.sync_input = !this.sync_input;
-                            cx.notify();
-                        }),
-                    ))
-                    .child(icon("▣", self.zen_mode).on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, _, cx| {
-                            this.zen_mode = !this.zen_mode;
-                            cx.notify();
-                        }),
-                    ))
-                    .child(icon("◈", self.theme.frosted).on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, window, cx| this.toggle_frosted(window, cx)),
-                    ))
-                    .child(icon("▦", self.show_board).on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, _, cx| {
-                            this.show_board = !this.show_board;
-                            cx.notify();
-                        }),
-                    ))
-                    .child(icon("±", self.show_diff).on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, _, cx| {
-                            this.show_diff = !this.show_diff;
-                            cx.notify();
-                        }),
-                    ))
+                    .child(
+                        icon(
+                            "⇄",
+                            self.sync_input,
+                            "tb-sync",
+                            chord_tip("Broadcast sync input", Some(AppShortcut::ToggleSync)),
+                        )
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, cx| {
+                                this.sync_input = !this.sync_input;
+                                cx.notify();
+                            }),
+                        ),
+                    )
+                    .child(
+                        icon(
+                            "▣",
+                            self.zen_mode,
+                            "tb-zen",
+                            chord_tip("Zen focus mode", Some(AppShortcut::ToggleZen)),
+                        )
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, cx| {
+                                this.zen_mode = !this.zen_mode;
+                                cx.notify();
+                            }),
+                        ),
+                    )
+                    .child(
+                        icon(
+                            "◈",
+                            self.theme.frosted,
+                            "tb-glass",
+                            chord_tip("Frosted glass", Some(AppShortcut::ToggleFrost)),
+                        )
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, window, cx| this.toggle_frosted(window, cx)),
+                        ),
+                    )
+                    .child(
+                        icon(
+                            "▦",
+                            self.show_board,
+                            "tb-board",
+                            chord_tip("Whiteboard", Some(AppShortcut::ToggleBoard)),
+                        )
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, cx| {
+                                this.show_board = !this.show_board;
+                                cx.notify();
+                            }),
+                        ),
+                    )
+                    .child(
+                        icon(
+                            "±",
+                            self.show_diff,
+                            "tb-diff",
+                            chord_tip("Git diff", Some(AppShortcut::ToggleDiff)),
+                        )
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, cx| {
+                                this.show_diff = !this.show_diff;
+                                cx.notify();
+                            }),
+                        ),
+                    )
                     .when(os == Os::MacOs, |el| el.pr(Space::md()))
                     .children(controls_for(os).into_iter().map(|c| {
                         let glyph = |w: f32, h: f32| {
@@ -339,6 +442,7 @@ impl ZmuxView {
                             .justify_center()
                             .cursor_pointer()
                             .window_control_area(c.area)
+                            .tooltip(tip_for(t, label.to_string()))
                             .hover(move |s| {
                                 s.bg(if c.danger {
                                     gpui::rgb(0xe81123)
@@ -420,7 +524,11 @@ impl ZmuxView {
                                     )
                                 }),
                         )
-                        .child(div().text_color(t.text_muted()).child(keys)),
+                        .child(
+                            div()
+                                .text_color(t.text_muted())
+                                .child(keys.and_then(chord_label).unwrap_or_default()),
+                        ),
                 );
             }
         }
