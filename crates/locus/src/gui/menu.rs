@@ -16,7 +16,6 @@ enum MenuItem {
     Zoom,
     Frosted,
     Zen,
-    Overview,
     Board,
     Diff,
 }
@@ -45,7 +44,6 @@ const SECTIONS: [(&str, &[Row]); 3] = [
         &[
             (MenuItem::Frosted, "Frosted Glass", "^⇧T"),
             (MenuItem::Zen, "Zen Focus Mode", "^⇧Z"),
-            (MenuItem::Overview, "Overview & Accounts", "^⇧O"),
             (MenuItem::Board, "Workspace Whiteboard", "^⇧B"),
             (MenuItem::Diff, "Git Diff Inspector", "^⇧G"),
         ],
@@ -63,7 +61,6 @@ impl LocusView {
             MenuItem::Zoom => self.toggle_zoom(cx),
             MenuItem::Frosted => self.toggle_frosted(window, cx),
             MenuItem::Zen => self.zen_mode = !self.zen_mode,
-            MenuItem::Overview => self.show_overview = !self.show_overview,
             MenuItem::Board => self.show_board = !self.show_board,
             MenuItem::Diff => self.show_diff = !self.show_diff,
         }
@@ -84,7 +81,6 @@ impl LocusView {
     pub(super) fn render_menubar(
         &self,
         active_ws: Option<&Workspace>,
-        unread_total: usize,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let t = self.theme;
@@ -231,29 +227,6 @@ impl LocusView {
                     .flex_row()
                     .items_center()
                     .gap(Space::xs())
-                    .child(
-                        icon("◫", self.show_overview)
-                            .relative()
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, _, _, cx| {
-                                    this.show_overview = !this.show_overview;
-                                    cx.notify();
-                                }),
-                            )
-                            .when(unread_total > 0, |el| {
-                                el.child(
-                                    div()
-                                        .absolute()
-                                        .top(px(3.))
-                                        .right(px(3.))
-                                        .w(px(6.))
-                                        .h(px(6.))
-                                        .rounded(Radius::pill())
-                                        .bg(warm_orange(0xff)),
-                                )
-                            }),
-                    )
                     .child(icon("▦", self.show_board).on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, _, _, cx| {

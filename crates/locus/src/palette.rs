@@ -10,7 +10,6 @@ pub enum PaletteAction {
     SplitRight,
     SplitDown,
     ClosePane,
-    ToggleOverview,
     ToggleBoard,
     ToggleDiff,
     ToggleGlass,
@@ -59,12 +58,6 @@ pub fn build_palette_entries(workspaces: &[Workspace]) -> Vec<PaletteEntry> {
             subtitle: "Split active pane vertically".into(),
             shortcut: Some("Ctrl+Shift+E"),
             action: PaletteAction::SplitDown,
-        },
-        PaletteEntry {
-            title: "Toggle Overview & Account Switcher".into(),
-            subtitle: "Inspect Claude/Codex/Agy pools and rotate pane accounts".into(),
-            shortcut: Some("Ctrl+Shift+O"),
-            action: PaletteAction::ToggleOverview,
         },
         PaletteEntry {
             title: "Toggle Workspace Whiteboard".into(),
