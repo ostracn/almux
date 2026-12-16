@@ -234,6 +234,7 @@ impl ZmuxView {
         entries.retain(|e| !feed_view::is_feed_key(&e.key));
         entries.sort_by(|a, b| b.pinned.cmp(&a.pinned).then_with(|| a.key.cmp(&b.key)));
         let feed_section = feed_view::render_feed_section(t, &feed_rows, self.feed_filter, cx);
+        let mail_section = active_ws.and_then(|w| self.render_mail_section(w, cx));
 
         div()
             .id("board-scroll")
@@ -411,6 +412,7 @@ impl ZmuxView {
                     )
             }))
             .children(feed_section)
+            .children(mail_section)
             .into_any_element()
     }
 

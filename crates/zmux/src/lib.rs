@@ -6,6 +6,7 @@ pub mod hook;
 pub mod layout;
 pub mod links;
 pub mod logo;
+pub mod mail_view;
 pub mod menu_state;
 pub mod metrics;
 pub mod palette;

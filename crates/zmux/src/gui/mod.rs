@@ -1,4 +1,5 @@
 pub mod feed_view;
+mod mail_view;
 mod menu;
 mod mouse;
 use mouse::wire_pane_mouse;
@@ -62,6 +63,7 @@ pub(super) struct ZmuxView {
     mouse: mouse::MouseState,
     resize: resize::ResizeState,
     rename_edit: Option<crate::rename::NameEdit>,
+    selected_mail: Option<zmux_mux::mailbox::MessageId>,
     pub(super) focus_handle: FocusHandle,
     last_mux_revision: u64,
     wake: Wake,
@@ -182,6 +184,7 @@ impl ZmuxView {
             mouse: mouse::MouseState::default(),
             resize: Default::default(),
             rename_edit: None,
+            selected_mail: None,
             palette_query: String::new(),
             palette_selected: 0,
             theme,
