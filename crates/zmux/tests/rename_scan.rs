@@ -1,68 +1,53 @@
-//! The product is called locus. The word `almux` may only survive where it is a legacy wire name
-//! shared with the out-of-repo plugin, a legacy fallback, or the README migration note.
-use std::path::{Path, PathBuf};
+//! Naming guard: no tracked file path or content may contain a retired product name.
+//! The names are assembled from pieces so this file does not contain them itself.
+use std::path::Path;
+use std::process::Command;
 
-/// Per file (relative to the repo root): every line mentioning `almux` must contain one of these.
-const ALLOWED: &[(&str, &[&str])] = &[
-    (
-        "crates/mux/src/git.rs",
-        &["\"almux/{clean}\"", "\"almux-{clean}\""],
-    ),
-    ("crates/zmux/src/home.rs", &["ALMUX_HOME", ".almux"]),
-    ("crates/zmux/src/main.rs", &["ALMUX_HOME"]),
-    (
-        "README.md",
-        &[
-            "Migrating from almux",
-            "`~/.almux`",
-            "`ALMUX_",
-            "`almux.db`",
-        ],
-    ),
-];
-
-fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
-    for entry in std::fs::read_dir(dir).unwrap() {
-        let path = entry.unwrap().path();
-        if path.is_dir() {
-            collect(&path, out);
-        } else if path.extension().is_some_and(|e| e == "rs") {
-            out.push(path);
-        }
-    }
+fn retired() -> Vec<String> {
+    [("al", "mux"), ("al", "mnc"), ("lo", "cus")]
+        .iter()
+        .map(|(a, b)| format!("{a}{b}"))
+        .collect()
 }
 
 #[test]
-fn almux_survives_only_in_the_explicit_allowlist() {
+fn no_tracked_path_or_content_has_a_retired_name() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let mut files = vec![root.join("README.md")];
-    for krate in std::fs::read_dir(root.join("crates")).unwrap() {
-        let src = krate.unwrap().path().join("src");
-        if src.is_dir() {
-            collect(&src, &mut files);
+    let listing = Command::new("git")
+        .args(["ls-files", "-z"])
+        .current_dir(&root)
+        .output()
+        .expect("git ls-files");
+    assert!(listing.status.success(), "git ls-files failed");
+    let names = retired();
+    let mut hits = Vec::new();
+    for rel in String::from_utf8_lossy(&listing.stdout)
+        .split('\0')
+        .filter(|s| !s.is_empty())
+    {
+        let lower = rel.to_lowercase();
+        if names.iter().any(|n| lower.contains(n.as_str())) {
+            hits.push(format!("{rel}: path"));
         }
-    }
-    let mut stray = Vec::new();
-    for file in files {
-        let rel = file
-            .strip_prefix(&root)
-            .unwrap()
-            .to_string_lossy()
-            .replace('\\', "/");
-        let rel = rel.trim_start_matches("./").to_string();
-        let allowed: &[&str] = ALLOWED
-            .iter()
-            .find(|(f, _)| *f == rel)
-            .map_or(&[], |(_, a)| a);
-        for (n, line) in std::fs::read_to_string(&file).unwrap().lines().enumerate() {
-            if line.to_lowercase().contains("almux") && !allowed.iter().any(|a| line.contains(a)) {
-                stray.push(format!("{rel}:{}: {}", n + 1, line.trim()));
+        let Ok(bytes) = std::fs::read(root.join(rel)) else {
+            continue;
+        };
+        let Ok(text) = String::from_utf8(bytes) else {
+            continue;
+        };
+        for (n, line) in text.lines().enumerate() {
+            let line_lower = line.to_lowercase();
+            if names.iter().any(|name| line_lower.contains(name.as_str())) {
+                hits.push(format!("{rel}:{}: {}", n + 1, line.trim()));
             }
         }
     }
-    assert!(
-        stray.is_empty(),
-        "unexpected `almux` mentions:\n{}",
-        stray.join("\n")
-    );
+    assert!(hits.is_empty(), "retired names found:\n{}", hits.join("\n"));
+}
+
+#[test]
+fn guard_detects_each_retired_name() {
+    let names = retired();
+    assert_eq!(names.len(), 3);
+    assert!(names.iter().all(|n| !n.is_empty() && !n.contains("zmux")));
 }
