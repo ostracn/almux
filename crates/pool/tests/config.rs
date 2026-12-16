@@ -75,10 +75,6 @@ fn unknown_fields_and_logins_typo_are_rejected() {
         parse("[keepalive]\nenabled = true\nbogus = 1\n").is_err(),
         "unknown key inside [keepalive] must fail fast"
     );
-    assert!(
-        parse("[compaction]\nenabled = true\nbogus = 1\n").is_err(),
-        "unknown key inside [compaction] must fail fast"
-    );
 }
 
 #[test]
@@ -175,4 +171,19 @@ fn codex_login_rejects_bad_names_dups_and_unknown_fields() {
     assert!(parse("[[login]]\nname = \"codex:x\"\ndir = \"/x\"\n").is_err());
     assert!(parse("[[login]]\nname = \"a:b\"\ndir = \"/x\"\n").is_err());
     assert!(parse("[[codex_login]]\nname = \"a\"\ndir = \"/x\"\nextra = 1\n").is_err());
+}
+
+#[test]
+fn a_removed_compaction_table_gets_a_clear_error() {
+    for text in [
+        "[compaction]\nenabled = true\n",
+        "[compaction]\nenabled = false\nbogus = 1\n",
+    ] {
+        let error = parse(text).unwrap_err().to_string();
+        assert!(
+            error.contains("[compaction]") && error.contains("removed"),
+            "{error}"
+        );
+    }
+    assert!(parse("[keepalive]\nenabled = true\n").is_ok());
 }

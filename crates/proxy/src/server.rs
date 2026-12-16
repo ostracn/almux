@@ -56,16 +56,8 @@ const CLIENT_KEY: &str = "x-api-key";
 const MAX_REQUEST_BYTES: usize = 32 * 1024 * 1024;
 const REFRESH_RETRY_SECS: f64 = 15.0 * 60.0;
 
-#[derive(Clone, Copy)]
-struct Footprint {
-    tokens: u64,
-    at: f64,
-}
-
 struct App {
     startup: crate::startup::Startup,
-    compaction: crate::compaction::Compaction,
-    footprints: Mutex<HashMap<String, Footprint>>,
     config: Config,
     home: PathBuf,
     upstream: String,
@@ -278,15 +270,8 @@ fn upstream_request(
     parts: &axum::http::request::Parts,
     body: &Bytes,
     authorization: HeaderValue,
-    identity: bool,
 ) -> reqwest::RequestBuilder {
-    let mut headers = upstream_headers(&parts.headers, authorization);
-    if identity {
-        headers.insert(
-            header::ACCEPT_ENCODING,
-            HeaderValue::from_static("identity"),
-        );
-    }
+    let headers = upstream_headers(&parts.headers, authorization);
     let pq = parts.uri.path_and_query().map(|p| p.as_str()).unwrap_or("");
     app.client
         .post(format!("{}{}", app.upstream, pq))
@@ -315,8 +300,6 @@ struct Attempt {
     http_status: Option<u16>,
     keepalive: bool,
     rates: Option<[f64; 4]>,
-    lane: Option<String>,
-    observe: Option<String>,
 }
 
 impl Attempt {
@@ -339,16 +322,6 @@ impl Attempt {
             keepalive: self.keepalive,
             cost_usd,
         };
-        if let (Some(lane), true) = (&self.lane, complete) {
-            let footprint = Footprint {
-                tokens: tokens.input + tokens.cache_read + tokens.cache_write,
-                at: now(),
-            };
-            app.footprints
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .insert(lane.clone(), footprint);
-        }
         let total = tokens.input + tokens.output + tokens.cache_read + tokens.cache_write;
         if total > 0 {
             let _ = app.store.record_window(login, now(), total, false);
@@ -365,78 +338,15 @@ impl Attempt {
     }
 }
 
-fn prepare_message(
-    app: &App,
-    session: &str,
-    body: Bytes,
-    keepalive: bool,
-) -> (Bytes, Option<[f64; 4]>) {
-    use serde_json::{json, Value};
-    let Ok(mut request) = serde_json::from_slice::<Value>(&body) else {
-        return (body, None);
-    };
-    let rates = request["model"].as_str().and_then(|model| {
-        let prices: HashMap<String, [f64; 4]> =
-            serde_json::from_str(&std::env::var("ALMUX_API_RATES").ok()?).ok()?;
-        prices
-            .get(model)
-            .copied()
-            .filter(|r| r.iter().all(|v| v.is_finite() && *v >= 0.))
-    });
-    if keepalive || session.is_empty() {
-        return (body, rates);
-    }
-    let Some(messages) = request.get_mut("messages").and_then(Value::as_array_mut) else {
-        return (body, rates);
-    };
-    let last = messages.len().saturating_sub(1);
-    let mut changed = false;
-    for (idx, message) in messages.iter_mut().enumerate() {
-        if message["role"] != "user" {
-            continue;
-        }
-        let digest = digest(message);
-        let note = match app.store.note(session, idx, &digest) {
-            Ok(Some(note)) => note,
-            _ if idx == last => {
-                let Ok(Some(snapshot)) = app.store.latest(session, true) else {
-                    continue;
-                };
-                let note = format!("[almux previous call] {}", json!(snapshot));
-                let _ = app.store.save_note(session, idx, &digest, &note);
-                note
-            }
-            _ => continue,
-        };
-        as_blocks(message);
-        let Some(blocks) = message["content"].as_array_mut() else {
-            continue;
-        };
-        blocks.push(json!({"type":"text","text":note}));
-        changed = true;
-    }
-    if !changed {
-        return (body, rates);
-    }
-    (Bytes::from(request.to_string()), rates)
-}
-
-fn as_blocks(message: &mut serde_json::Value) {
-    if let Some(text) = message["content"].as_str() {
-        message["content"] = serde_json::json!([{"type": "text", "text": text}]);
-    }
-}
-
-fn digest(message: &serde_json::Value) -> String {
-    use sha2::{Digest, Sha256};
-    let mut plain = message.clone();
-    as_blocks(&mut plain);
-    if let Some(blocks) = plain["content"].as_array_mut() {
-        for block in blocks.iter_mut().filter_map(|b| b.as_object_mut()) {
-            block.shift_remove("cache_control");
-        }
-    }
-    format!("{:x}", Sha256::digest(plain.to_string().as_bytes()))
+/// The per-token prices for the request's model from `ALMUX_API_RATES`, for cost accounting only.
+fn api_rates(body: &[u8]) -> Option<[f64; 4]> {
+    let request = serde_json::from_slice::<serde_json::Value>(body).ok()?;
+    let prices: HashMap<String, [f64; 4]> =
+        serde_json::from_str(&std::env::var("ALMUX_API_RATES").ok()?).ok()?;
+    prices
+        .get(request["model"].as_str()?)
+        .copied()
+        .filter(|r| r.iter().all(|v| v.is_finite() && *v >= 0.))
 }
 
 async fn handle(
@@ -481,9 +391,6 @@ async fn handle(
         if let Some(entry) = arm {
             app.keepalive.arm(app, entry, 429);
         }
-        if let Some(id) = attempt.observe.take() {
-            app.compaction.observe(&id, 429, login, &bytes).await;
-        }
         return (
             builder.body(Body::from(bytes)).expect("valid error body"),
             limited,
@@ -500,7 +407,6 @@ async fn handle(
         let mut eof = false;
         let mut stream = resp.bytes_stream();
         let mut scanner = UsageScanner::new(encoding.as_deref());
-        let mut reply = attempt.observe.as_ref().map(|_| Vec::new());
         loop {
             let chunk = tokio::select! {
                 _ = tx.closed() => break,
@@ -513,9 +419,6 @@ async fn handle(
             match chunk {
                 Ok(b) => {
                     scanner.feed(&b);
-                    if let Some(reply) = reply.as_mut() {
-                        reply.extend_from_slice(&b);
-                    }
                     if tx.send(Ok(b)).await.is_err() {
                         break;
                     }
@@ -532,9 +435,6 @@ async fn handle(
             app.keepalive.arm(&app, entry, status);
         }
         drop(tx);
-        if let (Some(id), Some(reply)) = (attempt.observe.take(), reply) {
-            app.compaction.observe(&id, status, &login, &reply).await;
-        }
     });
     let body = Body::from_stream(tokio_stream_from(rx));
     (builder.body(body).expect("valid response body"), false)
@@ -607,41 +507,9 @@ where
         body
     };
     let client = body.clone();
-    let compacting = messages && !keepalive && !session.is_empty() && app.config.compaction.enabled;
-    let lane = compacting
-        .then(|| serde_json::from_slice(&client).ok())
-        .flatten()
-        .and_then(|request| keepalive::lane_for(&parts.headers, &session, &request));
+    let rates = if messages { api_rates(&body) } else { None };
     let Ok(request_id) = random_key() else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-    };
-    let outbound = |number: u32, login: String, recompact: bool| {
-        let (app, parts, session, lane, request_id, body) =
-            (&app, &parts, &session, &lane, &request_id, &body);
-        async move {
-            let (sent, observe) = if compacting {
-                let attempt = Compacting {
-                    request_id,
-                    number,
-                    session,
-                    lane: lane.as_deref(),
-                    login: &login,
-                };
-                compact(app, &parts.headers, attempt, body, recompact).await?
-            } else {
-                (body.clone(), None)
-            };
-            Ok::<_, Response>(if messages {
-                let (sent, rates) = prepare_message(app, session, sent, keepalive);
-                (sent, rates, observe)
-            } else {
-                (sent, None, observe)
-            })
-        }
-    };
-    let (body, rates, first_observe) = match outbound(1, login.clone(), false).await {
-        Ok(prepared) => prepared,
-        Err(reply) => return reply,
     };
     let kept = keepalive::Kept::new(
         &app,
@@ -656,21 +524,18 @@ where
         kept.as_ref()
             .map(|k| k.entry(login, upstream_headers(&parts.headers, auth.clone()), body))
     };
-    let attempt = |number, observe| Attempt {
+    let attempt = |number| Attempt {
         started: std::time::Instant::now(),
         number,
         request_id: request_id.clone(),
         http_status: None,
         keepalive,
         rates,
-        lane: lane.clone(),
-        observe,
     };
-    let identity = first_observe.is_some();
-    let first_attempt = attempt(1, first_observe);
+    let first_attempt = attempt(1);
     let first_arm = arm(&login, &auth, &body);
     let first_busy = kept.as_ref().map(|k| k.busy(&app));
-    let Ok(resp) = send(upstream_request(&app, &parts, &body, auth, identity)).await else {
+    let Ok(resp) = send(upstream_request(&app, &parts, &body, auth)).await else {
         first_attempt.record(&app, &session, &login, Default::default(), false);
         return StatusCode::BAD_GATEWAY.into_response();
     };
@@ -690,15 +555,11 @@ where
     let Some((next, auth)) = pick(&app, &session, &[login.as_str()]).await else {
         return first;
     };
-    let Ok((body, _, retry_observe)) = outbound(2, next.clone(), true).await else {
-        return first;
-    };
-    // Like almnc: the second login's reply replaces the first 429 only when it succeeded.
-    let identity = retry_observe.is_some();
-    let retry = attempt(2, retry_observe);
+    // The second login's reply replaces the first 429 only when it succeeded.
+    let retry = attempt(2);
     let retry_arm = arm(&next, &auth, &body);
     let retry_busy = kept.as_ref().map(|k| k.busy(&app));
-    match send(upstream_request(&app, &parts, &body, auth, identity)).await {
+    match send(upstream_request(&app, &parts, &body, auth)).await {
         Ok(resp) => {
             let use_reply = resp.status().as_u16() < 400;
             let (response, _) =
@@ -716,91 +577,9 @@ where
     }
 }
 
-struct Compacting<'a> {
-    request_id: &'a str,
-    number: u32,
-    session: &'a str,
-    lane: Option<&'a str>,
-    login: &'a str,
-}
-
-/// One compaction decision for one outbound attempt, always from the body Claude Code sent.
-/// Ok((body to send, almnc's id for observe)), or Err(the refusal to answer with instead).
+/// The identity a session registered, if any.
 fn identity(app: &App, session: &str) -> Option<serde_json::Value> {
     serde_json::from_str(&app.store.session_identity(session)?).ok()
-}
-
-async fn compact(
-    app: &App,
-    headers: &HeaderMap,
-    attempt: Compacting<'_>,
-    body: &Bytes,
-    recompact: bool,
-) -> Result<(Bytes, Option<String>), Response> {
-    let seen = attempt.lane.and_then(|lane| {
-        app.footprints
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(lane)
-            .copied()
-    });
-    let ttl = serde_json::from_slice(body)
-        .ok()
-        .and_then(|request| keepalive::ttl_for(&request));
-    let hints = crate::compaction::Hints {
-        context_tokens: seen.map(|s| s.tokens),
-        cold: if recompact {
-            Some(true)
-        } else {
-            seen.zip(ttl).map(|(s, ttl)| now() - s.at > ttl)
-        },
-        recompact,
-    };
-    let id = format!("{}-{}", attempt.request_id, attempt.number);
-    let (outcome, result) = match app
-        .compaction
-        .rewrite(
-            &id,
-            headers,
-            body,
-            attempt.login,
-            hints,
-            identity(app, attempt.session),
-        )
-        .await
-    {
-        Ok(crate::compaction::Outcome::Body(sent)) => {
-            let outcome = if sent == *body {
-                "unchanged"
-            } else {
-                "rewritten"
-            };
-            (outcome, Ok((sent, Some(id))))
-        }
-        Ok(crate::compaction::Outcome::Reply(status, reply)) => {
-            let response = Response::builder()
-                .status(status)
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(reply))
-                .unwrap_or_else(|_| StatusCode::BAD_GATEWAY.into_response());
-            ("refused", Err(response))
-        }
-        Err(_) => ("degraded", Ok((body.clone(), None))),
-    };
-    let record = state::CompactionRecord {
-        request_id: attempt.request_id.to_string(),
-        attempt: attempt.number,
-        session: attempt.session.to_string(),
-        context_tokens: hints.context_tokens,
-        cold: hints.cold,
-        recompact,
-        outcome: outcome.into(),
-        at: now(),
-    };
-    if let Err(err) = app.store.record_compaction(&record) {
-        eprintln!("locus: recording compaction failed: {err}");
-    }
-    result
 }
 
 #[derive(serde::Deserialize, serde::Serialize)]
@@ -965,7 +744,7 @@ async fn status(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
             recent_attempts: app.store.recent_attempts(&s.id).unwrap_or_default(),
             elapsed_ms: s.elapsed_ms,
             cost_usd: s.cost_usd,
-            latest: app.store.latest(&s.id, false).ok().flatten(),
+            latest: app.store.latest(&s.id).ok().flatten(),
             cache_write_tokens: s.tokens.cache_write,
             cwd: app.store.session_cwd(&s.id),
             identity: identity(&app, &s.id),
@@ -978,18 +757,9 @@ async fn status(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
             last_seen: s.last_seen,
         })
         .collect();
-    let (worker_restarts, worker_lost) = app.compaction.worker_lost();
-    let compaction = crate::status::CompactionStatus {
-        enabled: app.config.compaction.enabled,
-        degraded: app.compaction.degraded(),
-        worker_restarts,
-        worker_lost,
-        recent: app.store.recent_compactions(10).unwrap_or_default(),
-    };
     Json(StatusReport {
         logins,
         sessions,
-        compaction,
         panes: crate::status::pane_status(&app.home, &app.store),
     })
     .into_response()
@@ -1032,8 +802,6 @@ pub async fn start(options: Options) -> std::io::Result<Running> {
         .collect();
     let app = Arc::new(App {
         startup: Default::default(),
-        compaction: Default::default(),
-        footprints: Mutex::default(),
         config: options.config,
         home: options.home,
         upstream: options.upstream.trim_end_matches('/').to_string(),
@@ -1081,8 +849,6 @@ mod pane_tests {
         let home = tempfile::tempdir().unwrap();
         let app = Arc::new(App {
             startup: Default::default(),
-            compaction: Default::default(),
-            footprints: Default::default(),
             config: pool::config::parse("").unwrap(),
             home: home.path().to_owned(),
             upstream: String::new(),
@@ -1179,8 +945,6 @@ mod relay_tests {
         let app = Arc::new(App {
             config,
             startup: Default::default(),
-            compaction: Default::default(),
-            footprints: Default::default(),
             home: home.path().into(),
             upstream: "http://upstream.invalid".into(),
             codex_upstream: String::new(),
@@ -1241,17 +1005,9 @@ mod relay_tests {
         let second: Value = serde_json::from_slice(body(1)).unwrap();
         assert_eq!(first["messages"][0], second["messages"][0]);
         assert_eq!(first["system"], second["system"]);
-        assert_eq!(
-            second.to_string().matches("[almux previous call]").count(),
-            1
-        );
-        let latest = app.store.latest("s1", false).unwrap().unwrap();
+        let latest = app.store.latest("s1").unwrap().unwrap();
         assert!(latest.retry && !latest.complete);
         assert_eq!(latest.tokens.input, 7);
-        assert_eq!(
-            app.store.latest("s1", true).unwrap().unwrap().tokens.input,
-            12
-        );
         assert_eq!(app.store.session("s1").unwrap().unwrap().requests, 3);
     }
 }

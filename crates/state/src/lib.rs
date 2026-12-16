@@ -40,18 +40,6 @@ pub struct Call {
     pub cost_usd: Option<f64>,
 }
 
-#[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
-pub struct CompactionRecord {
-    pub request_id: String,
-    pub attempt: u32,
-    pub session: String,
-    pub context_tokens: Option<u64>,
-    pub cold: Option<bool>,
-    pub recompact: bool,
-    pub outcome: String,
-    pub at: f64,
-}
-
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct AttemptTrace {
     pub request_id: String,
@@ -125,7 +113,6 @@ impl Store {
                 value TEXT NOT NULL,
                 PRIMARY KEY (login, idx)
             );
-            CREATE TABLE IF NOT EXISTS meter_notes (session TEXT, idx INTEGER, digest TEXT, note TEXT, PRIMARY KEY (session, idx, digest));
             CREATE TABLE IF NOT EXISTS calls (
                 session TEXT NOT NULL, login TEXT NOT NULL, input INTEGER, output INTEGER,
                 cache_read INTEGER, cache_write INTEGER, elapsed_ms INTEGER, complete INTEGER,
@@ -136,11 +123,6 @@ impl Store {
                 hit_limit INTEGER NOT NULL, closed INTEGER NOT NULL
             );
             CREATE INDEX IF NOT EXISTS calls_session ON calls(session);
-            CREATE TABLE IF NOT EXISTS compactions (
-                request_id TEXT NOT NULL, attempt INTEGER NOT NULL, session TEXT NOT NULL,
-                context_tokens INTEGER, cold INTEGER, recompact INTEGER NOT NULL,
-                outcome TEXT NOT NULL, at REAL NOT NULL
-            );
             CREATE TABLE IF NOT EXISTS sessions (
                 id TEXT PRIMARY KEY,
                 login TEXT NOT NULL,
@@ -320,74 +302,12 @@ impl Store {
         }))
     }
 
-    pub fn note(&self, session: &str, idx: usize, digest: &str) -> Result<Option<String>> {
-        self.conn
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .query_row(
-                "SELECT note FROM meter_notes WHERE session=?1 AND idx=?2 AND digest=?3",
-                params![session, idx as i64, digest],
-                |r| r.get(0),
-            )
-            .optional()
-    }
-
-    pub fn save_note(&self, session: &str, idx: usize, digest: &str, note: &str) -> Result<()> {
-        self.conn
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .execute(
-                "INSERT OR REPLACE INTO meter_notes VALUES (?1,?2,?3,?4)",
-                params![session, idx as i64, digest, note],
-            )
-            .map(|_| ())
-    }
-
-    pub fn latest(&self, session: &str, feedback: bool) -> Result<Option<Call>> {
-        self.conn.lock().unwrap_or_else(|e| e.into_inner()).query_row("SELECT input,output,cache_read,cache_write,elapsed_ms,complete,retry,keepalive,cost_usd FROM calls WHERE session=?1 AND (?2=0 OR (complete AND NOT keepalive)) ORDER BY rowid DESC LIMIT 1",
-            params![session,feedback], |r| Ok(Call {
+    pub fn latest(&self, session: &str) -> Result<Option<Call>> {
+        self.conn.lock().unwrap_or_else(|e| e.into_inner()).query_row("SELECT input,output,cache_read,cache_write,elapsed_ms,complete,retry,keepalive,cost_usd FROM calls WHERE session=?1 ORDER BY rowid DESC LIMIT 1",
+            params![session], |r| Ok(Call {
                 tokens: Tokens {input:r.get(0)?,output:r.get(1)?,cache_read:r.get(2)?,cache_write:r.get(3)?},
                 elapsed_ms:r.get(4)?,complete:r.get(5)?,retry:r.get(6)?,keepalive:r.get(7)?,cost_usd:r.get(8)?
             })).optional()
-    }
-
-    pub fn record_compaction(&self, record: &CompactionRecord) -> Result<()> {
-        self.conn.lock().unwrap_or_else(|e| e.into_inner()).execute(
-            "INSERT INTO compactions (request_id,attempt,session,context_tokens,cold,recompact,outcome,at)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
-            params![
-                record.request_id,
-                record.attempt,
-                record.session,
-                record.context_tokens.map(|t| t as i64),
-                record.cold,
-                record.recompact,
-                record.outcome,
-                record.at
-            ],
-        )?;
-        Ok(())
-    }
-
-    pub fn recent_compactions(&self, limit: u32) -> Result<Vec<CompactionRecord>> {
-        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
-        let mut stmt = conn.prepare(
-            "SELECT request_id,attempt,session,context_tokens,cold,recompact,outcome,at
-             FROM compactions ORDER BY rowid DESC LIMIT ?1",
-        )?;
-        let rows = stmt.query_map([limit], |r| {
-            Ok(CompactionRecord {
-                request_id: r.get(0)?,
-                attempt: r.get(1)?,
-                session: r.get(2)?,
-                context_tokens: r.get::<_, Option<i64>>(3)?.map(|t| t as u64),
-                cold: r.get(4)?,
-                recompact: r.get(5)?,
-                outcome: r.get(6)?,
-                at: r.get(7)?,
-            })
-        })?;
-        rows.collect()
     }
 
     pub fn record_call(&self, session: &str, login: &str, call: &Call, now: f64) -> Result<()> {

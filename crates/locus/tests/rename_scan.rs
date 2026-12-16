@@ -19,15 +19,10 @@ const ALLOWED: &[(&str, &[&str])] = &[
     ("crates/locus/src/embedded_proxy.rs", &["ALMUX_UPSTREAM"]),
     ("crates/creds/src/refresh.rs", &["ALMUX_HOME", "\"ALMUX_\""]),
     (
-        "crates/proxy/src/compaction.rs",
-        &["ALMUX_ALMNC", "concat!(\"almux \""],
-    ),
-    (
         "crates/proxy/src/server.rs",
         &[
             "x-almux-",
             "ALMUX_API_RATES",
-            "[almux previous call]",
             "ALMUX_MAILBOX_DIR",
             "plugins/almux",
             "almux-startup-v1",
@@ -39,7 +34,6 @@ const ALLOWED: &[(&str, &[&str])] = &[
         &[
             "ALMUX_PYTHON",
             "ALMUX_MAILBOX_DIR",
-            "ALMUX_ALMNC",
             "plugins/almux",
             "x-almux-startup",
         ],
