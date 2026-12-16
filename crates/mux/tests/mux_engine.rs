@@ -2,11 +2,12 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::sync::{Arc, Mutex};
 
-use locus_mux::account::{detect_agent_from_hint, AccountRouter, AgyProfile};
 use locus_mux::git::{allocate_worktree, inspect_git};
 use locus_mux::ipc::{IpcClient, IpcCommand, IpcResponse, IpcServer};
 use locus_mux::osc::{OscEvent, OscParser};
-use locus_mux::workspace::{AgentKind, SplitAxis, WorkspaceManager};
+use locus_mux::workspace::{
+    detect_agent_from_hint, pane_env, AgentKind, SplitAxis, WorkspaceManager,
+};
 use tempfile::tempdir;
 
 #[test]
@@ -53,34 +54,49 @@ fn workspace_split_focus_close_and_notification_rings_maintain_invariants() {
 }
 
 #[test]
-fn account_router_injects_claude_proxy_and_agy_profile_env_automatically() {
+fn pane_env_has_only_locus_vars_and_no_agent_account_or_endpoint_vars() {
     let dir = tempdir().unwrap();
-    let mut router = AccountRouter::new(dir.path().to_path_buf(), Some(7878));
-    router.add_agy_profile(AgyProfile {
-        name: "pro-work".into(),
-        config_dir: dir.path().join("agy-work"),
-        api_key: None,
-    });
+    let env = pane_env(dir.path(), Some("ws-1"), Some("pane-1"));
+    assert_eq!(env.get("LOCUS_WORKSPACE").map(String::as_str), Some("ws-1"));
+    assert_eq!(env.get("LOCUS_PANE").map(String::as_str), Some("pane-1"));
+    assert!(env.contains_key("LOCUS_HOME"));
+    assert_eq!(pane_env(dir.path(), None, None).len(), 1);
+    for key in env.keys() {
+        let k = key.to_ascii_uppercase();
+        assert!(k.starts_with("LOCUS_"), "unexpected pane env var {key}");
+        assert!(
+            !k.starts_with("ANTHROPIC_")
+                && !k.starts_with("OPENAI_")
+                && !k.starts_with("GEMINI_")
+                && !k.ends_with("_ACCOUNT")
+                && k != "CODEX_HOME",
+            "pane env leaks agent var {key}"
+        );
+    }
+}
 
-    let env = router.pane_env(Some("pro-work"), Some("ws-1"), Some("pane-1"));
+#[test]
+fn detects_claude_codex_and_agy_hints_without_false_positives() {
     assert_eq!(
-        env.get("ANTHROPIC_BASE_URL").map(String::as_str),
-        Some("http://127.0.0.1:7878")
-    );
-    assert_eq!(
-        env.get("LOCUS_AGY_ACCOUNT").map(String::as_str),
-        Some("pro-work")
-    );
-    assert_eq!(
-        env.get("GEMINI_CLI_HOME").map(String::as_str),
-        Some(dir.path().join("agy-work").to_string_lossy().as_ref())
-    );
-    assert_eq!(
-        detect_agent_from_hint("claude --statusline"),
+        detect_agent_from_hint("claude --resume"),
         Some(AgentKind::Claude)
     );
-    assert_eq!(detect_agent_from_hint("agy -p fix"), Some(AgentKind::Agy));
-    assert_eq!(detect_agent_from_hint("powershell"), None);
+    assert_eq!(
+        detect_agent_from_hint("claude-code"),
+        Some(AgentKind::Claude)
+    );
+    assert_eq!(
+        detect_agent_from_hint("codex --full-auto"),
+        Some(AgentKind::Codex)
+    );
+    assert_eq!(
+        detect_agent_from_hint("openai-codex"),
+        Some(AgentKind::Codex)
+    );
+    assert_eq!(detect_agent_from_hint("agy chat"), Some(AgentKind::Agy));
+    assert_eq!(detect_agent_from_hint("antigravity"), Some(AgentKind::Agy));
+    assert_eq!(detect_agent_from_hint("pwsh"), None);
+    assert_eq!(detect_agent_from_hint("bash"), None);
 }
 
 #[test]

@@ -6,21 +6,18 @@ use locus_pty::{render_ansi_spans, CellColor, PtyConfig, PtySession};
 use tempfile::tempdir;
 
 #[test]
-fn pty_session_injects_account_env_and_captures_vt100_output() {
+fn pty_session_injects_env_and_captures_vt100_output() {
     let dir = tempdir().unwrap();
     let mut env = BTreeMap::new();
-    env.insert(
-        "ANTHROPIC_BASE_URL".to_string(),
-        "http://127.0.0.1:7878".to_string(),
-    );
-    env.insert("LOCUS_AGY_ACCOUNT".to_string(), "pro-work".to_string());
+    env.insert("LOCUS_HOME".to_string(), "/tmp/locus-home".to_string());
+    env.insert("LOCUS_PANE".to_string(), "p7".to_string());
 
     #[cfg(windows)]
     let (program, args) = (
         "cmd.exe".to_string(),
         vec![
             "/C".to_string(),
-            "echo URL=%ANTHROPIC_BASE_URL% AGY=%LOCUS_AGY_ACCOUNT%".to_string(),
+            "echo HOME=%LOCUS_HOME% PANE=%LOCUS_PANE%".to_string(),
         ],
     );
     #[cfg(not(windows))]
@@ -28,7 +25,7 @@ fn pty_session_injects_account_env_and_captures_vt100_output() {
         "sh".to_string(),
         vec![
             "-c".to_string(),
-            "echo URL=$ANTHROPIC_BASE_URL AGY=$LOCUS_AGY_ACCOUNT".to_string(),
+            "echo HOME=$LOCUS_HOME PANE=$LOCUS_PANE".to_string(),
         ],
     );
 
@@ -48,13 +45,13 @@ fn pty_session_injects_account_env_and_captures_vt100_output() {
     while Instant::now() < deadline {
         let snap = session.snapshot();
         seen = snap.lines.join("\n");
-        if seen.contains("URL=http://127.0.0.1:7878") && seen.contains("AGY=pro-work") {
+        if seen.contains("HOME=/tmp/locus-home") && seen.contains("PANE=p7") {
             break;
         }
         std::thread::sleep(Duration::from_millis(50));
     }
     assert!(
-        seen.contains("URL=http://127.0.0.1:7878") && seen.contains("AGY=pro-work"),
+        seen.contains("HOME=/tmp/locus-home") && seen.contains("PANE=p7"),
         "expected injected env in PTY output, got:\n{seen}"
     );
 }

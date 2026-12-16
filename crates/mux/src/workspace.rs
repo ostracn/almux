@@ -41,7 +41,6 @@ pub struct PaneState {
     pub title: String,
     pub cwd: PathBuf,
     pub agent: Option<AgentKind>,
-    pub account: Option<String>,
     pub notification: Option<Notification>,
     pub listening_ports: Vec<u16>,
     pub alive: bool,
@@ -226,7 +225,6 @@ impl WorkspaceManager {
             title: title.clone(),
             cwd: cwd.clone(),
             agent: None,
-            account: None,
             notification: None,
             listening_ports: Vec::new(),
             alive: true,
@@ -298,7 +296,6 @@ impl WorkspaceManager {
                 title: format!("pane-{new_id}"),
                 cwd: source.cwd,
                 agent: None,
-                account: source.account,
                 notification: None,
                 listening_ports: Vec::new(),
                 alive: true,
@@ -764,4 +761,36 @@ pub const FEED_KEY_PREFIX: &str = "feed/";
 
 pub fn is_reserved_key(key: &str) -> bool {
     key.trim().starts_with(FEED_KEY_PREFIX)
+}
+
+/// Guess the agent from a terminal title or command line.
+pub fn detect_agent_from_hint(hint: &str) -> Option<AgentKind> {
+    let lower = hint.to_ascii_lowercase();
+    for token in lower.split(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_') {
+        match token {
+            "claude" | "claude-code" => return Some(AgentKind::Claude),
+            "codex" | "openai-codex" => return Some(AgentKind::Codex),
+            "agy" | "antigravity" => return Some(AgentKind::Agy),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Environment injected into a pane: only the `LOCUS_*` coordination variables.
+/// Agent credentials and endpoints are never set here; a pane sees only what the app inherited.
+pub fn pane_env(
+    home: &std::path::Path,
+    workspace_id: Option<&str>,
+    pane_id: Option<&str>,
+) -> BTreeMap<String, String> {
+    let mut env = BTreeMap::new();
+    env.insert("LOCUS_HOME".to_string(), home.display().to_string());
+    if let Some(ws) = workspace_id {
+        env.insert("LOCUS_WORKSPACE".to_string(), ws.to_string());
+    }
+    if let Some(pane) = pane_id {
+        env.insert("LOCUS_PANE".to_string(), pane.to_string());
+    }
+    env
 }
