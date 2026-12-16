@@ -1,13 +1,13 @@
 use gpui::{div, prelude::*, px, rgba, Context, MouseButton};
 use zmux_mux::workspace::{Workspace, WorkspaceId};
 
-use crate::gui::{feed_view, LocusView};
+use crate::gui::{feed_view, ZmuxView};
 use crate::logo::logo_rects;
 use crate::palette::{build_palette_entries, filter_palette, MAX_VISIBLE_PALETTE_ITEMS};
 use crate::theme::{Radius, Space};
 
 /// Monotone, pixel-snapped Architectural L mark (titlebar brand glyph).
-pub(super) fn render_locus_mark(color: gpui::Rgba, size: f32) -> gpui::AnyElement {
+pub(super) fn render_zmux_mark(color: gpui::Rgba, size: f32) -> gpui::AnyElement {
     let stroke = (size / 16.0).round().max(1.0);
     div()
         .relative()
@@ -27,7 +27,7 @@ pub(super) fn render_locus_mark(color: gpui::Rgba, size: f32) -> gpui::AnyElemen
         .into_any_element()
 }
 
-impl LocusView {
+impl ZmuxView {
     pub(super) fn render_palette_overlay(
         &self,
         workspaces: &[Workspace],
@@ -245,7 +245,7 @@ impl LocusView {
                 el.child(
                     div()
                         .text_color(t.text_muted())
-                        .child("Empty — run `locus board set <key> <value>` from any pane."),
+                        .child("Empty — run `zmux board set <key> <value>` from any pane."),
                 )
             })
             .children(entries.into_iter().map(|entry| {

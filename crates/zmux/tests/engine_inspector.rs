@@ -56,7 +56,7 @@ fn render_split_inverse_video_does_not_leave_transparent_fg() {
         .find("fn render_split(")
         .expect("crates/zmux/src/gui/mod.rs should define fn render_split");
     let fn_end = src[fn_start..]
-        .find("impl Render for LocusView")
+        .find("impl Render for ZmuxView")
         .map(|off| fn_start + off)
         .unwrap_or(src.len());
     let body = &src[fn_start..fn_end];

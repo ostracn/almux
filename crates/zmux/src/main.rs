@@ -10,8 +10,8 @@ fn main() {
             let env = |k| std::env::var(k).ok();
             let note = zmux::hook::run(
                 &home(),
-                env("LOCUS_WORKSPACE"),
-                env("LOCUS_PANE"),
+                env("ZMUX_WORKSPACE"),
+                env("ZMUX_PANE"),
                 std::io::stdin(),
             );
             if let Some(line) = note {
@@ -44,9 +44,5 @@ fn home() -> PathBuf {
         .or_else(|| std::env::var_os("USERPROFILE"))
         .map(PathBuf::from)
         .unwrap_or_default();
-    zmux::home::locus_home(
-        std::env::var("LOCUS_HOME").ok().as_deref(),
-        std::env::var("ALMUX_HOME").ok().as_deref(), // legacy name
-        &user_home,
-    )
+    zmux::home::zmux_home(std::env::var("ZMUX_HOME").ok().as_deref(), &user_home)
 }

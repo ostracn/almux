@@ -5,34 +5,34 @@ use zmux_mux::ipc::{IpcClient, IpcCommand, IpcResponse};
 use zmux_mux::mailbox::{MailRecipient, MessageId};
 use zmux_mux::workspace::{PaneId, SplitAxis, WorkspaceId};
 
-const USAGE: &str = "usage: locus | locus new [name] [--worktree <slug>] [--cwd <dir>] | locus split [--right|--down] | locus ls [--json] | locus focus <ws> <pane> | locus close <ws> <pane> | locus notify [--workspace <ws>] [--pane <pane>] [--title <t>] <body> | locus mail send [--workspace <ws>] [--from <pane>] --to <pane|all> [--subject <t>] <body> | locus mail inbox [--workspace <ws>] [--pane <pane>] [--unread] [--json] | locus mail ack [--workspace <ws>] [--pane <pane>] <id> | locus board set [--workspace <ws>] [--pane <pane>] [--pin] <key> <value> | locus board ls [--workspace <ws>] [--json] | locus board rm [--workspace <ws>] <key> | locus board clear [--workspace <ws>] | locus diff [path] | locus hook [--json] | locus skill";
+const USAGE: &str = "usage: zmux | zmux new [name] [--worktree <slug>] [--cwd <dir>] | zmux split [--right|--down] | zmux ls [--json] | zmux focus <ws> <pane> | zmux close <ws> <pane> | zmux notify [--workspace <ws>] [--pane <pane>] [--title <t>] <body> | zmux mail send [--workspace <ws>] [--from <pane>] --to <pane|all> [--subject <t>] <body> | zmux mail inbox [--workspace <ws>] [--pane <pane>] [--unread] [--json] | zmux mail ack [--workspace <ws>] [--pane <pane>] <id> | zmux board set [--workspace <ws>] [--pane <pane>] [--pin] <key> <value> | zmux board ls [--workspace <ws>] [--json] | zmux board rm [--workspace <ws>] <key> | zmux board clear [--workspace <ws>] | zmux diff [path] | zmux hook [--json] | zmux skill";
 
 pub const AGENT_SKILL_MARKDOWN: &str = r#"---
-name: locus-tools
-description: Coordinate multi-pane agent work inside locus using the workspace whiteboard, pane mailbox, split controls, and git diff tools.
+name: zmux-tools
+description: Coordinate multi-pane agent work inside zmux using the workspace whiteboard, pane mailbox, split controls, and git diff tools.
 ---
 
-# locus Agent Tools
+# zmux Agent Tools
 
-Every pane spawned by `locus` receives `LOCUS_HOME`, `LOCUS_WORKSPACE`, and `LOCUS_PANE`. Use the `locus` CLI directly from your shell to coordinate with sibling panes in the same workspace (the whiteboard and mailbox are in-memory and are lost when locus exits).
+Every pane spawned by `zmux` receives `ZMUX_HOME`, `ZMUX_WORKSPACE`, and `ZMUX_PANE`. Use the `zmux` CLI directly from your shell to coordinate with sibling panes in the same workspace (the whiteboard and mailbox are in-memory and are lost when zmux exits).
 
 ## Workspace Whiteboard (shared scratchpad & context)
-- Read shared workspace context: `locus board ls --json`
-- Post or update a note (use `--pin` for plans/decisions): `locus board set --pin plan "1. parser 2. tests"`
-- Remove a stale note: `locus board rm <key>`
-- Clear workspace board: `locus board clear`
+- Read shared workspace context: `zmux board ls --json`
+- Post or update a note (use `--pin` for plans/decisions): `zmux board set --pin plan "1. parser 2. tests"`
+- Remove a stale note: `zmux board rm <key>`
+- Clear workspace board: `zmux board clear`
 
 ## Pane Mailbox (directed handoffs & broadcasts)
-- Send to a specific sibling pane: `locus mail send --to <pane_id> --subject review "ready for checks"`
-- Broadcast to all sibling panes in this workspace: `locus mail send --to all "build is green"`
-- Check unread messages: `locus mail inbox --unread --json`
-- Acknowledge a message: `locus mail ack <msg_id>`
+- Send to a specific sibling pane: `zmux mail send --to <pane_id> --subject review "ready for checks"`
+- Broadcast to all sibling panes in this workspace: `zmux mail send --to all "build is green"`
+- Check unread messages: `zmux mail inbox --unread --json`
+- Acknowledge a message: `zmux mail ack <msg_id>`
 
 ## Workspace & Git Overview
-- List workspaces and panes: `locus ls --json`
-- Split active pane: `locus split --right` or `locus split --down`
-- Notify user with unread ring: `locus notify --title Done "Tests passed"`
-- Inspect staged + unstaged git diff: `locus diff`
+- List workspaces and panes: `zmux ls --json`
+- Split active pane: `zmux split --right` or `zmux split --down`
+- Notify user with unread ring: `zmux notify --title Done "Tests passed"`
+- Inspect staged + unstaged git diff: `zmux diff`
 "#;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -371,11 +371,11 @@ fn parse_mail_ack(rest: &[&str]) -> Result<Command, String> {
 fn resolve_ws(workspace_id: Option<WorkspaceId>) -> Result<WorkspaceId, String> {
     workspace_id
         .or_else(|| {
-            std::env::var("LOCUS_WORKSPACE")
+            std::env::var("ZMUX_WORKSPACE")
                 .ok()
                 .and_then(|s| s.parse().ok())
         })
-        .ok_or_else(|| "specify --workspace or set LOCUS_WORKSPACE".to_string())
+        .ok_or_else(|| "specify --workspace or set ZMUX_WORKSPACE".to_string())
 }
 
 fn parse_board_set(rest: &[&str]) -> Result<Command, String> {
@@ -511,12 +511,8 @@ fn resolve_ws_pane(
 ) -> Result<(WorkspaceId, PaneId), String> {
     let ws_id = resolve_ws(workspace_id)?;
     let p_id = pane_id
-        .or_else(|| {
-            std::env::var("LOCUS_PANE")
-                .ok()
-                .and_then(|s| s.parse().ok())
-        })
-        .ok_or_else(|| "specify --pane/--from or set LOCUS_PANE".to_string())?;
+        .or_else(|| std::env::var("ZMUX_PANE").ok().and_then(|s| s.parse().ok()))
+        .ok_or_else(|| "specify --pane/--from or set ZMUX_PANE".to_string())?;
     Ok((ws_id, p_id))
 }
 
@@ -730,14 +726,12 @@ pub async fn run_ipc_command(home: &Path, cmd: &Command) -> Result<String, Strin
             value,
         } => {
             let ws_id = resolve_ws(*workspace_id)?;
-            let env_ws = std::env::var("LOCUS_WORKSPACE")
+            let env_ws = std::env::var("ZMUX_WORKSPACE")
                 .ok()
                 .and_then(|s| s.parse::<WorkspaceId>().ok());
             let author = (*author_pane).or_else(|| {
                 if env_ws == Some(ws_id) {
-                    std::env::var("LOCUS_PANE")
-                        .ok()
-                        .and_then(|s| s.parse().ok())
+                    std::env::var("ZMUX_PANE").ok().and_then(|s| s.parse().ok())
                 } else {
                     None
                 }

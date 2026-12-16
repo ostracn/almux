@@ -1,6 +1,6 @@
 //! Class-level leak tests: token shapes, every copied field, escapes and multi-line values.
-use zmux_feed::{parse_hook, redact, to_value};
 use serde_json::{json, Value};
+use zmux_feed::{parse_hook, redact, to_value};
 
 const S: &str = "Zq81xY07wV93uT55rQ29pN41mL63kJ87";
 

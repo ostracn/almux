@@ -29,7 +29,7 @@ fn manifest_names_the_plugin() {
 }
 
 #[test]
-fn hooks_run_locus_hook_for_both_events() {
+fn hooks_run_zmux_hook_for_both_events() {
     let h = json("hooks/hooks.json");
     for event in ["PreToolUse", "PostToolUse"] {
         let groups = h["hooks"][event]
@@ -42,7 +42,7 @@ fn hooks_run_locus_hook_for_both_events() {
             .unwrap_or_else(|| panic!("{event} hooks"));
         assert_eq!(cmds.len(), 1, "{event}");
         assert_eq!(cmds[0]["type"], "command", "{event}");
-        assert_eq!(cmds[0]["command"], "locus hook", "{event}");
+        assert_eq!(cmds[0]["command"], "zmux hook", "{event}");
     }
 }
 
@@ -82,24 +82,24 @@ fn commands(groups: &Value, event: &str) -> Vec<(String, String)> {
 }
 
 #[test]
-fn codex_template_runs_locus_hook_for_both_events() {
+fn codex_template_runs_zmux_hook_for_both_events() {
     let h = json("codex/hooks.json");
     for event in ["PreToolUse", "PostToolUse"] {
         assert_eq!(
             commands(&h["hooks"], event),
-            [("*".to_string(), "locus hook".to_string())],
+            [("*".to_string(), "zmux hook".to_string())],
             "{event}"
         );
     }
 }
 
 #[test]
-fn agy_template_runs_locus_hook_json_for_both_events() {
+fn agy_template_runs_zmux_hook_json_for_both_events() {
     let h = json("agy/hooks.json");
     for event in ["PreToolUse", "PostToolUse"] {
         assert_eq!(
             commands(&h["zmux-feed"], event),
-            [("*".to_string(), "locus hook --json".to_string())],
+            [("*".to_string(), "zmux hook --json".to_string())],
             "{event}"
         );
     }

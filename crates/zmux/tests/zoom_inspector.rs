@@ -52,13 +52,13 @@ fn zoomed_pane_reconciles_against_active_pane_in_render() {
         .unwrap_or_else(|e| panic!("read {}: {e}", gui_path.display()));
 
     let render_start = src
-        .find("impl Render for LocusView")
-        .expect("crates/zmux/src/gui/mod.rs should implement Render for LocusView");
+        .find("impl Render for ZmuxView")
+        .expect("crates/zmux/src/gui/mod.rs should implement Render for ZmuxView");
     let render_body = &src[render_start..];
 
     let layout_pos = render_body
         .find("let zoomed_node")
-        .expect("LocusView::render should derive zoomed_node from self.zoomed_pane");
+        .expect("ZmuxView::render should derive zoomed_node from self.zoomed_pane");
     let reconcile_section = &render_body[..layout_pos];
 
     // Before building `zoomed_node` / `effective_layout`, render() must reconcile
@@ -70,7 +70,7 @@ fn zoomed_pane_reconciles_against_active_pane_in_render() {
     let checks_active_pane = reconcile_section.contains("active_pane");
     assert!(
         checks_active_pane,
-        "LocusView::render only checks `ws.panes.contains_key(&zpid)` and never reconciles \
+        "ZmuxView::render only checks `ws.panes.contains_key(&zpid)` and never reconciles \
          `self.zoomed_pane` against `ws.active_pane` before rendering `zoomed_node`; \
          splitting a zoomed pane, focusing another pane via Palette/IPC, or jumping to an \
          unread pane leaves the old pane zoomed on screen while typing goes to the hidden active_pane"

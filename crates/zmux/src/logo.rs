@@ -1,4 +1,4 @@
-//! Locus "Architectural L" brand mark.
+//! Zmux "Architectural L" brand mark.
 //!
 //! One geometry, two renderings:
 //! - a pixel-snapped monotone mark for the 16px titlebar ([`logo_rects`]), and
@@ -241,7 +241,7 @@ pub fn encode_ico(images: &[(u32, Vec<u8>)]) -> Vec<u8> {
 }
 
 /// The full `assets/zmux.ico` contents, generated deterministically from [`LOGO_SEGMENTS`].
-pub fn build_locus_ico() -> Vec<u8> {
+pub fn build_zmux_ico() -> Vec<u8> {
     let images: Vec<(u32, Vec<u8>)> = ICO_SIZES
         .iter()
         .map(|&s| (s, render_icon_rgba(s)))

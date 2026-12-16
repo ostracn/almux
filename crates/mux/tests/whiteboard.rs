@@ -1,12 +1,12 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
+use tempfile::tempdir;
 use zmux_mux::ipc::{IpcClient, IpcCommand, IpcResponse, IpcServer};
 use zmux_mux::whiteboard::{
     MAX_WHITEBOARD_ENTRIES, MAX_WHITEBOARD_KEY_BYTES, MAX_WHITEBOARD_VALUE_BYTES,
 };
 use zmux_mux::workspace::{SplitAxis, WorkspaceManager};
-use tempfile::tempdir;
 
 #[test]
 fn whiteboard_set_get_list_pin_revision_delete_and_clear_are_workspace_scoped() {

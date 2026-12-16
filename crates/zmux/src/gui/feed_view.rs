@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use gpui::{div, prelude::*, px, Context, MouseButton};
 use zmux_mux::whiteboard::WhiteboardEntry;
 
-use crate::gui::LocusView;
+use crate::gui::ZmuxView;
 use crate::theme::{warm_orange, Radius, Space, Theme};
 
 pub const FEED_PREFIX: &str = "feed/";
@@ -155,7 +155,7 @@ pub(super) fn render_feed_section(
     t: Theme,
     rows: &[FeedRow],
     filter: Option<u64>,
-    cx: &mut Context<LocusView>,
+    cx: &mut Context<ZmuxView>,
 ) -> Option<gpui::AnyElement> {
     if rows.is_empty() {
         return None;

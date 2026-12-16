@@ -1,8 +1,8 @@
 use gpui::{div, prelude::*, px, Context, MouseButton, Window};
 use zmux_mux::workspace::{AgentKind, SplitAxis, Workspace};
 
-use crate::gui::panels::render_locus_mark;
-use crate::gui::LocusView;
+use crate::gui::panels::render_zmux_mark;
+use crate::gui::ZmuxView;
 use crate::menu_state::{menu_after, MenuEvent};
 use crate::theme::{warm_orange, Radius, Space};
 
@@ -50,7 +50,7 @@ const SECTIONS: [(&str, &[Row]); 3] = [
     ),
 ];
 
-impl LocusView {
+impl ZmuxView {
     fn run_menu_item(&mut self, item: MenuItem, window: &mut Window, cx: &mut Context<Self>) {
         match item {
             MenuItem::NewWorkspace => self.spawn_new_workspace(window, cx),
@@ -176,7 +176,7 @@ impl LocusView {
                                     cx.notify();
                                 }),
                             )
-                            .child(render_locus_mark(t.text_primary(), 16.0))
+                            .child(render_zmux_mark(t.text_primary(), 16.0))
                             .child(div().text_xs().text_color(t.text_muted()).child("⌄")),
                     )
                     .child(div().w(px(1.)).h(px(16.)).mx(Space::xs()).bg(t.border()))

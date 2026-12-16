@@ -1,4 +1,4 @@
-//! `locus hook`: post one agent tool-use event to the workspace whiteboard.
+//! `zmux hook`: post one agent tool-use event to the workspace whiteboard.
 //!
 //! This is an agent hook, so it must never block or fail the agent: every path
 //! ends in exit status 0, nothing goes to stdout, and the input is never echoed.
@@ -41,7 +41,7 @@ pub fn run<R: Read + Send + 'static>(
     let ws_id: u64 = workspace?.parse().ok()?;
     let pane_id: u64 = pane?.parse().ok()?;
     let deadline = Instant::now() + TOTAL_DEADLINE;
-    let msg = |e: String| Some(format!("locus hook: {e}"));
+    let msg = |e: String| Some(format!("zmux hook: {e}"));
     let raw = match read_stdin_bounded(input, TOTAL_DEADLINE) {
         Ok(raw) => raw,
         Err(e) => return msg(e),
@@ -51,7 +51,7 @@ pub fn run<R: Read + Send + 'static>(
     };
     let client = match IpcClient::from_home(home) {
         Ok(c) => c,
-        Err(_) => return msg("locus is not running".to_string()),
+        Err(_) => return msg("zmux is not running".to_string()),
     };
     let command = IpcCommand::FeedPost {
         workspace_id: ws_id,

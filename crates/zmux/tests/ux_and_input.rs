@@ -2,13 +2,13 @@ use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use gpui::WindowBackgroundAppearance;
+use tempfile::tempdir;
 use zmux::layout::compute_pane_grid_sizes;
 use zmux::palette::{build_palette_entries, filter_palette, PaletteAction};
 use zmux::terminal_input::{insert_cursor_marker, map_keystroke, AppShortcut, InputAction};
 use zmux::theme::{load_ui_prefs, save_ui_prefs, Radius, Space, Theme, UiPrefs};
 use zmux_mux::workspace::{SplitAxis, SplitNode};
 use zmux_pty::{PtyConfig, PtySession};
-use tempfile::tempdir;
 
 #[test]
 fn terminal_input_maps_printable_special_ctrl_and_app_shortcuts() {
@@ -155,7 +155,7 @@ fn typing_mapped_keystrokes_executes_command_in_real_pty() {
     })
     .unwrap();
 
-    for ch in "echo LOCUS_TYPING_WORKS".chars() {
+    for ch in "echo ZMUX_TYPING_WORKS".chars() {
         let s = ch.to_string();
         if let InputAction::WritePty(bytes) = map_keystroke(&s, Some(&s), false, false, false) {
             session.write_input(&bytes).unwrap();
@@ -169,13 +169,13 @@ fn typing_mapped_keystrokes_executes_command_in_real_pty() {
     let mut screen_text = String::new();
     while Instant::now() < deadline {
         screen_text = session.snapshot().lines.join("\n");
-        if screen_text.contains("LOCUS_TYPING_WORKS") {
+        if screen_text.contains("ZMUX_TYPING_WORKS") {
             break;
         }
         std::thread::sleep(Duration::from_millis(50));
     }
     assert!(
-        screen_text.contains("LOCUS_TYPING_WORKS"),
+        screen_text.contains("ZMUX_TYPING_WORKS"),
         "expected typed command output in PTY, got:\n{screen_text}"
     );
 }

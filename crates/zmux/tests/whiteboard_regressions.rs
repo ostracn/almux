@@ -2,10 +2,10 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use tokio::process::Command as ProcessCommand;
 
+use tempfile::tempdir;
 use zmux::cli::{parse_args, Command};
 use zmux_mux::ipc::IpcServer;
 use zmux_mux::workspace::WorkspaceManager;
-use tempfile::tempdir;
 
 fn args(items: &[&str]) -> Vec<String> {
     items.iter().map(|s| (*s).to_string()).collect()
@@ -76,7 +76,7 @@ fn parse_board_set_preserves_flag_like_tokens_in_value() {
             "--workspace",
             "1",
             "mail-help",
-            "locus",
+            "zmux",
             "mail",
             "inbox",
             "--pane",
@@ -87,7 +87,7 @@ fn parse_board_set_preserves_flag_like_tokens_in_value() {
             author_pane: None,
             pinned: false,
             key: "mail-help".into(),
-            value: "locus mail inbox --pane 2".into(),
+            value: "zmux mail inbox --pane 2".into(),
         })
     );
 
@@ -135,12 +135,12 @@ async fn board_set_cross_workspace_ignores_caller_pane_env_and_preserves_same_wo
     let server = IpcServer::start(home.path(), mgr.clone()).await.unwrap();
     let bin = env!("CARGO_BIN_EXE_zmux");
 
-    // 1. Same-workspace via LOCUS_WORKSPACE + LOCUS_PANE attributes author_pane to caller pane.
+    // 1. Same-workspace via ZMUX_WORKSPACE + ZMUX_PANE attributes author_pane to caller pane.
     let out = ProcessCommand::new(bin)
         .args(["board", "set", "local", "hello"])
-        .env("LOCUS_HOME", home.path())
-        .env("LOCUS_WORKSPACE", ws1.to_string())
-        .env("LOCUS_PANE", p1.to_string())
+        .env("ZMUX_HOME", home.path())
+        .env("ZMUX_WORKSPACE", ws1.to_string())
+        .env("ZMUX_PANE", p1.to_string())
         .output()
         .await
         .unwrap();
@@ -159,7 +159,7 @@ async fn board_set_cross_workspace_ignores_caller_pane_env_and_preserves_same_wo
         Some(p1)
     );
 
-    // 2. Explicit --workspace matching LOCUS_WORKSPACE still preserves LOCUS_PANE.
+    // 2. Explicit --workspace matching ZMUX_WORKSPACE still preserves ZMUX_PANE.
     let out = ProcessCommand::new(bin)
         .args([
             "board",
@@ -169,9 +169,9 @@ async fn board_set_cross_workspace_ignores_caller_pane_env_and_preserves_same_wo
             "explicit-same",
             "hello",
         ])
-        .env("LOCUS_HOME", home.path())
-        .env("LOCUS_WORKSPACE", ws1.to_string())
-        .env("LOCUS_PANE", p1.to_string())
+        .env("ZMUX_HOME", home.path())
+        .env("ZMUX_WORKSPACE", ws1.to_string())
+        .env("ZMUX_PANE", p1.to_string())
         .output()
         .await
         .unwrap();
@@ -191,7 +191,7 @@ async fn board_set_cross_workspace_ignores_caller_pane_env_and_preserves_same_wo
     );
 
     // 3. Cross-workspace --workspace 2 from inside ws1/p1 must succeed with author_pane = None,
-    //    not fail by sending ws1's LOCUS_PANE to ws2.
+    //    not fail by sending ws1's ZMUX_PANE to ws2.
     let out = ProcessCommand::new(bin)
         .args([
             "board",
@@ -201,9 +201,9 @@ async fn board_set_cross_workspace_ignores_caller_pane_env_and_preserves_same_wo
             "handoff",
             "ready for review",
         ])
-        .env("LOCUS_HOME", home.path())
-        .env("LOCUS_WORKSPACE", ws1.to_string())
-        .env("LOCUS_PANE", p1.to_string())
+        .env("ZMUX_HOME", home.path())
+        .env("ZMUX_WORKSPACE", ws1.to_string())
+        .env("ZMUX_PANE", p1.to_string())
         .output()
         .await
         .unwrap();
@@ -221,7 +221,7 @@ async fn board_set_cross_workspace_ignores_caller_pane_env_and_preserves_same_wo
     assert_eq!(entry.value, "ready for review");
     assert_eq!(entry.author_pane, None);
 
-    // 4. Explicit --workspace 2 with LOCUS_WORKSPACE unset but LOCUS_PANE=p1 in env must not
+    // 4. Explicit --workspace 2 with ZMUX_WORKSPACE unset but ZMUX_PANE=p1 in env must not
     //    blindly attach p1 to ws2.
     let out = ProcessCommand::new(bin)
         .args([
@@ -232,15 +232,15 @@ async fn board_set_cross_workspace_ignores_caller_pane_env_and_preserves_same_wo
             "orphan-env",
             "note",
         ])
-        .env("LOCUS_HOME", home.path())
-        .env_remove("LOCUS_WORKSPACE")
-        .env("LOCUS_PANE", p1.to_string())
+        .env("ZMUX_HOME", home.path())
+        .env_remove("ZMUX_WORKSPACE")
+        .env("ZMUX_PANE", p1.to_string())
         .output()
         .await
         .unwrap();
     assert!(
         out.status.success(),
-        "board set with explicit --workspace and orphan LOCUS_PANE failed: {}",
+        "board set with explicit --workspace and orphan ZMUX_PANE failed: {}",
         String::from_utf8_lossy(&out.stderr)
     );
     assert_eq!(
@@ -265,9 +265,9 @@ async fn board_set_cross_workspace_ignores_caller_pane_env_and_preserves_same_wo
             "bad-pane",
             "nope",
         ])
-        .env("LOCUS_HOME", home.path())
-        .env("LOCUS_WORKSPACE", ws1.to_string())
-        .env("LOCUS_PANE", p1.to_string())
+        .env("ZMUX_HOME", home.path())
+        .env("ZMUX_WORKSPACE", ws1.to_string())
+        .env("ZMUX_PANE", p1.to_string())
         .output()
         .await
         .unwrap();
@@ -288,9 +288,9 @@ async fn board_set_cross_workspace_ignores_caller_pane_env_and_preserves_same_wo
             "explicit-valid",
             "ok",
         ])
-        .env("LOCUS_HOME", home.path())
-        .env("LOCUS_WORKSPACE", ws1.to_string())
-        .env("LOCUS_PANE", p1.to_string())
+        .env("ZMUX_HOME", home.path())
+        .env("ZMUX_WORKSPACE", ws1.to_string())
+        .env("ZMUX_PANE", p1.to_string())
         .output()
         .await
         .unwrap();
@@ -334,9 +334,9 @@ async fn board_set_cli_end_to_end_roundtrips_flag_like_values() {
             "test",
             "--workspace",
         ])
-        .env("LOCUS_HOME", home.path())
-        .env_remove("LOCUS_WORKSPACE")
-        .env_remove("LOCUS_PANE")
+        .env("ZMUX_HOME", home.path())
+        .env_remove("ZMUX_WORKSPACE")
+        .env_remove("ZMUX_PANE")
         .output()
         .await
         .unwrap();
@@ -348,7 +348,7 @@ async fn board_set_cli_end_to_end_roundtrips_flag_like_values() {
 
     let ls = ProcessCommand::new(bin)
         .args(["board", "ls", "--workspace", &ws1.to_string(), "--json"])
-        .env("LOCUS_HOME", home.path())
+        .env("ZMUX_HOME", home.path())
         .output()
         .await
         .unwrap();

@@ -790,7 +790,7 @@ pub fn detect_agent_from_hint(hint: &str) -> Option<AgentKind> {
     None
 }
 
-/// Environment injected into a pane: only the `LOCUS_*` coordination variables.
+/// Environment injected into a pane: only the `ZMUX_*` coordination variables.
 /// Agent credentials and endpoints are never set here; a pane sees only what the app inherited.
 pub fn pane_env(
     home: &std::path::Path,
@@ -798,12 +798,12 @@ pub fn pane_env(
     pane_id: Option<&str>,
 ) -> BTreeMap<String, String> {
     let mut env = BTreeMap::new();
-    env.insert("LOCUS_HOME".to_string(), home.display().to_string());
+    env.insert("ZMUX_HOME".to_string(), home.display().to_string());
     if let Some(ws) = workspace_id {
-        env.insert("LOCUS_WORKSPACE".to_string(), ws.to_string());
+        env.insert("ZMUX_WORKSPACE".to_string(), ws.to_string());
     }
     if let Some(pane) = pane_id {
-        env.insert("LOCUS_PANE".to_string(), pane.to_string());
+        env.insert("ZMUX_PANE".to_string(), pane.to_string());
     }
     env
 }

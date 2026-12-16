@@ -1,11 +1,11 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+use tempfile::tempdir;
 use zmux::metrics::{format_mib, process_rss_bytes};
 use zmux_mux::mailbox::MailRecipient;
 use zmux_mux::workspace::{SplitAxis, WorkspaceManager};
 use zmux_pty::{PtyConfig, PtySession, DEFAULT_SCROLLBACK_LINES};
-use tempfile::tempdir;
 
 #[test]
 fn measure_per_pane_ram_efficiency_beats_jcode_ten_mb_per_session_budget() {
@@ -71,7 +71,7 @@ fn measure_per_pane_ram_efficiency_beats_jcode_ten_mb_per_session_budget() {
         per_pane_mib,
     );
 
-    // Real measured per-pane host RAM overhead inside locus must stay well under jcode's ~10 MB/session.
+    // Real measured per-pane host RAM overhead inside zmux must stay well under jcode's ~10 MB/session.
     assert!(
         per_pane_mib < 10.0,
         "per-pane RAM overhead ({per_pane_mib:.2} MB) exceeded 10.0 MB target"

@@ -32,7 +32,7 @@ use crate::refresh::git_refresh_due;
 use crate::terminal_input::{insert_cursor_marker, map_keystroke, AppShortcut, InputAction};
 use crate::theme::{load_ui_prefs, save_ui_prefs, Radius, Space, Theme, UiPrefs};
 
-pub(super) struct LocusView {
+pub(super) struct ZmuxView {
     home: PathBuf,
     pub(super) manager: Arc<Mutex<WorkspaceManager>>,
     pub(super) ptys: Arc<Mutex<BTreeMap<PaneId, PtySession>>>,
@@ -64,7 +64,7 @@ pub(super) struct LocusView {
     _runtime: Arc<tokio::runtime::Runtime>,
 }
 
-impl LocusView {
+impl ZmuxView {
     fn new(home: PathBuf, frosted: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
         let runtime = Arc::new(
@@ -275,10 +275,7 @@ impl LocusView {
                                     }
                                     OscEvent::Notification { title, body } => {
                                         pane.notification =
-                                            Some(zmux_mux::workspace::Notification {
-                                                title,
-                                                body,
-                                            });
+                                            Some(zmux_mux::workspace::Notification { title, body });
                                     }
                                 }
                             }
@@ -1254,7 +1251,7 @@ fn cell_color_to_rgba(color: CellColor, fallback: Rgba) -> Rgba {
     }
 }
 
-impl Render for LocusView {
+impl Render for ZmuxView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
         let (workspaces, active_ws_id) = {
@@ -1406,7 +1403,7 @@ pub fn launch_gui(home: PathBuf) -> Result<(), String> {
                         }),
                         ..Default::default()
                     },
-                    move |window, cx| cx.new(|cx| LocusView::new(h, frosted, window, cx)),
+                    move |window, cx| cx.new(|cx| ZmuxView::new(h, frosted, window, cx)),
                 )
                 .await;
         })

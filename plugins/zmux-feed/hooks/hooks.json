@@ -1,10 +1,10 @@
 {
   "hooks": {
     "PreToolUse": [
-      { "matcher": "*", "hooks": [{ "type": "command", "command": "locus hook" }] }
+      { "matcher": "*", "hooks": [{ "type": "command", "command": "zmux hook" }] }
     ],
     "PostToolUse": [
-      { "matcher": "*", "hooks": [{ "type": "command", "command": "locus hook" }] }
+      { "matcher": "*", "hooks": [{ "type": "command", "command": "zmux hook" }] }
     ]
   }
 }

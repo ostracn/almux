@@ -1,9 +1,9 @@
 use std::path::Path;
 use std::process::Command as ProcessCommand;
 
+use tempfile::tempdir;
 use zmux::cli::{run_ipc_command, Command};
 use zmux_mux::workspace::SplitAxis;
-use tempfile::tempdir;
 
 fn git(dir: &Path, args: &[&str]) {
     let out = ProcessCommand::new("git")
@@ -50,7 +50,7 @@ async fn diff_command_runs_locally_without_ipc_json() {
         },
     )
     .await
-    .expect("locus diff should not require a running IPC server");
+    .expect("zmux diff should not require a running IPC server");
 
     assert!(
         out.contains("branch: main"),
@@ -67,49 +67,49 @@ async fn diff_command_runs_locally_without_ipc_json() {
 }
 
 #[test]
-fn locus_binary_diff_works_without_running_gui_for_explicit_and_cwd_paths() {
+fn zmux_binary_diff_works_without_running_gui_for_explicit_and_cwd_paths() {
     let home = tempdir().unwrap();
     let repo = tempdir().unwrap();
     init_repo_with_diff(repo.path());
 
     let bin = env!("CARGO_BIN_EXE_zmux");
 
-    // 1. Explicit path argument: `locus diff <repo>`
+    // 1. Explicit path argument: `zmux diff <repo>`
     let explicit = ProcessCommand::new(bin)
-        .env("LOCUS_HOME", home.path())
+        .env("ZMUX_HOME", home.path())
         .arg("diff")
         .arg(repo.path())
         .output()
-        .expect("run locus diff <path>");
+        .expect("run zmux diff <path>");
     assert!(
         explicit.status.success(),
-        "locus diff <path> failed without ipc.json (exit {:?}): stderr={}",
+        "zmux diff <path> failed without ipc.json (exit {:?}): stderr={}",
         explicit.status.code(),
         String::from_utf8_lossy(&explicit.stderr)
     );
     let stdout = String::from_utf8_lossy(&explicit.stdout);
     assert!(
         stdout.contains("branch: main") && stdout.contains("+line2-edited"),
-        "unexpected stdout from `locus diff <path>`:\n{stdout}"
+        "unexpected stdout from `zmux diff <path>`:\n{stdout}"
     );
 
-    // 2. Implicit cwd: `locus diff` inside repo
+    // 2. Implicit cwd: `zmux diff` inside repo
     let implicit = ProcessCommand::new(bin)
         .current_dir(repo.path())
-        .env("LOCUS_HOME", home.path())
+        .env("ZMUX_HOME", home.path())
         .arg("diff")
         .output()
-        .expect("run locus diff in cwd");
+        .expect("run zmux diff in cwd");
     assert!(
         implicit.status.success(),
-        "locus diff (cwd) failed without ipc.json (exit {:?}): stderr={}",
+        "zmux diff (cwd) failed without ipc.json (exit {:?}): stderr={}",
         implicit.status.code(),
         String::from_utf8_lossy(&implicit.stderr)
     );
     let cwd_stdout = String::from_utf8_lossy(&implicit.stdout);
     assert!(
         cwd_stdout.contains("branch: main") && cwd_stdout.contains("+brand new"),
-        "unexpected stdout from `locus diff`:\n{cwd_stdout}"
+        "unexpected stdout from `zmux diff`:\n{cwd_stdout}"
     );
 }
 

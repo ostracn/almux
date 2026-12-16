@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use zmux::logo::{
-    build_locus_ico, encode_ico, logo_rects, render_icon_rgba, LogoRect, ICO_SIZES, LOGO_AMBER,
+    build_zmux_ico, encode_ico, logo_rects, render_icon_rgba, LogoRect, ICO_SIZES, LOGO_AMBER,
     LOGO_GRID, LOGO_ORANGE, LOGO_RED, LOGO_SEGMENTS, LOGO_TILE, LOGO_WHITE,
 };
 
@@ -157,7 +157,7 @@ fn icon_raster_places_each_warm_stroke_on_an_obsidian_rounded_tile() {
 
 #[test]
 fn ico_encoding_has_valid_header_directory_and_bottom_up_bitmaps() {
-    let ico = build_locus_ico();
+    let ico = build_zmux_ico();
     assert_eq!(&ico[0..4], &[0, 0, 1, 0], "ICO magic");
     assert_eq!(u16_at(&ico, 4) as usize, ICO_SIZES.len());
 
@@ -198,16 +198,16 @@ fn ico_encoding_has_valid_header_directory_and_bottom_up_bitmaps() {
 }
 
 #[test]
-fn committed_locus_ico_matches_the_generator() {
+fn committed_zmux_ico_matches_the_generator() {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets/zmux.ico");
-    let generated = build_locus_ico();
-    if std::env::var_os("LOCUS_REGEN_ICON").is_some() {
+    let generated = build_zmux_ico();
+    if std::env::var_os("ZMUX_REGEN_ICON").is_some() {
         std::fs::write(&path, &generated).expect("write assets/zmux.ico");
     }
     let committed = std::fs::read(&path).expect("assets/zmux.ico must be committed");
     assert!(
         committed == generated,
-        "assets/zmux.ico is stale; regenerate with LOCUS_REGEN_ICON=1 cargo test -p zmux --test logo"
+        "assets/zmux.ico is stale; regenerate with ZMUX_REGEN_ICON=1 cargo test -p zmux --test logo"
     );
 
     let rc =

@@ -1,32 +1,21 @@
-use zmux::home::locus_home;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use zmux::home::zmux_home;
 
 #[test]
-fn locus_home_precedence_table() {
+fn zmux_home_precedence_table() {
+    let user = Path::new("/u");
+    let default = user.join(".zmux");
+    assert_eq!(zmux_home(None, user), default);
+    assert_eq!(zmux_home(Some(""), user), default);
+    assert_eq!(zmux_home(Some("/tmp/x"), user), PathBuf::from("/tmp/x"));
+}
+
+#[test]
+fn existing_dot_dirs_of_other_names_are_ignored() {
     let tmp = tempfile::tempdir().unwrap();
     let user = tmp.path();
-    let (new, old) = (user.join(".locus"), user.join(".almux"));
-    // neither exists: fresh install default
-    assert_eq!(locus_home(None, None, user), new);
-    assert_eq!(locus_home(Some(""), Some(""), user), new);
-    // only the legacy directory exists: use it as a whole
-    std::fs::create_dir(&old).unwrap();
-    assert_eq!(locus_home(None, None, user), old);
-    // both exist: the new one wins
-    std::fs::create_dir(&new).unwrap();
-    assert_eq!(locus_home(None, None, user), new);
-    // legacy env beats the directories, new env beats legacy env
-    assert_eq!(
-        locus_home(None, Some("/tmp/legacy"), user),
-        PathBuf::from("/tmp/legacy")
-    );
-    assert_eq!(
-        locus_home(Some("/tmp/x"), Some("/tmp/legacy"), user),
-        PathBuf::from("/tmp/x")
-    );
-    // empty new env falls through to the legacy env
-    assert_eq!(
-        locus_home(Some(""), Some("/tmp/legacy"), user),
-        PathBuf::from("/tmp/legacy")
-    );
+    for old in [concat!(".al", "mux"), concat!(".lo", "cus")] {
+        std::fs::create_dir(user.join(old)).unwrap();
+    }
+    assert_eq!(zmux_home(None, user), user.join(".zmux"));
 }

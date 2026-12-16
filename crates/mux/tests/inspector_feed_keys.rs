@@ -1,6 +1,6 @@
 //! Feed posts must never overwrite or unpin an entry they did not create.
-use zmux_mux::workspace::WorkspaceManager;
 use std::path::PathBuf;
+use zmux_mux::workspace::WorkspaceManager;
 
 #[test]
 fn feed_post_never_clobbers_a_hand_written_entry_under_feed_prefix() {

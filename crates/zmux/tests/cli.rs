@@ -1,11 +1,11 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
+use tempfile::tempdir;
 use zmux::cli::{parse_args, run_ipc_command, Command};
 use zmux_mux::ipc::IpcServer;
 use zmux_mux::mailbox::MailRecipient;
 use zmux_mux::workspace::{SplitAxis, WorkspaceManager};
-use tempfile::tempdir;
 
 fn args(items: &[&str]) -> Vec<String> {
     items.iter().map(|s| (*s).to_string()).collect()
@@ -171,8 +171,8 @@ async fn diff_does_not_require_ipc_server() {
     assert!(out.contains("0 files"));
 
     let skill_out = run_ipc_command(home.path(), &Command::Skill).await.unwrap();
-    assert!(skill_out.contains("locus board set"));
-    assert!(skill_out.contains("locus mail send"));
+    assert!(skill_out.contains("zmux board set"));
+    assert!(skill_out.contains("zmux mail send"));
 }
 
 #[test]
@@ -450,12 +450,12 @@ fn cli_parses_board_set_ls_rm_and_clear_commands() {
 fn skill_text_says_state_is_in_memory_and_mentions_no_proxy() {
     use zmux::cli::AGENT_SKILL_MARKDOWN as s;
     assert!(s.contains("in-memory"));
-    assert!(!s.contains("locus.db") && !s.to_lowercase().contains("proxy"));
+    assert!(!s.contains("zmux.db") && !s.to_lowercase().contains("proxy"));
     for cmd in [
-        "locus board set",
-        "locus board ls",
-        "locus mail send",
-        "locus mail inbox",
+        "zmux board set",
+        "zmux board ls",
+        "zmux mail send",
+        "zmux mail inbox",
     ] {
         assert!(s.contains(cmd), "{cmd}");
     }
