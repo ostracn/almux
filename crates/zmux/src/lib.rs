@@ -1,4 +1,5 @@
 pub mod cli;
+pub mod context_menu;
 pub mod gui;
 pub mod home;
 pub mod hook;

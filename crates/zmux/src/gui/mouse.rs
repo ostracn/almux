@@ -5,14 +5,16 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use gpui::{
-    div, font, prelude::*, px, AnyElement, Bounds, Context, MouseButton, MouseDownEvent,
-    MouseMoveEvent, Pixels, Point, ScrollDelta, ScrollEvent, Window,
+    div, font, prelude::*, px, AnyElement, Bounds, ClipboardItem, Context, Div, KeyDownEvent,
+    MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, ScrollDelta, ScrollEvent, Stateful,
+    Window,
 };
-use zmux_mux::workspace::PaneId;
+use zmux_mux::workspace::{PaneId, SplitAxis, WorkspaceId};
 
 use super::ZmuxView;
-use crate::selection::{char_at_col, word_range, Pos, Selection};
-use crate::theme::{Space, Theme};
+use crate::context_menu::{menu_entries, MenuAction};
+use crate::selection::{char_at_col, select_all, word_range, Pos, Selection};
+use crate::theme::{Radius, Space, Theme};
 use crate::wheel::{wheel_to_lines, WheelDelta};
 
 /// Row height of the pane text (`text_xs` line height).
@@ -22,6 +24,8 @@ const FALLBACK_CELL_PX: f32 = 7.2;
 #[derive(Default)]
 pub(super) struct MouseState {
     pub selection: Option<(PaneId, Selection)>,
+    /// Open right-click menu: workspace, pane and window position.
+    context_menu: Option<(WorkspaceId, PaneId, Point<Pixels>)>,
     dragging: bool,
     /// Text-area bounds per pane, written during prepaint by the pane's canvas.
     pub bounds: Rc<RefCell<BTreeMap<PaneId, Bounds<Pixels>>>>,
@@ -64,7 +68,7 @@ impl MouseState {
 }
 
 /// Invisible child that records the pane text area so pixels map to cells.
-pub(super) fn mouse_bounds_probe(
+fn mouse_bounds_probe(
     store: &Rc<RefCell<BTreeMap<PaneId, Bounds<Pixels>>>>,
     pid: PaneId,
 ) -> impl IntoElement {
@@ -77,6 +81,44 @@ pub(super) fn mouse_bounds_probe(
     )
     .absolute()
     .size_full()
+}
+
+/// Attach every mouse handler a terminal pane needs to its scroll area.
+pub(super) fn wire_pane_mouse(
+    el: Stateful<Div>,
+    pid: PaneId,
+    bounds: &Rc<RefCell<BTreeMap<PaneId, Bounds<Pixels>>>>,
+    cx: &mut Context<ZmuxView>,
+) -> Stateful<Div> {
+    el.on_scroll(cx.listener(move |this, ev, _, cx| this.wheel_pane(pid, ev, cx)))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, ev, w, cx| this.mouse_down_left(pid, ev, w, cx)),
+        )
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                this.open_context_menu(pid, ev.position, cx)
+            }),
+        )
+        .on_mouse_down(
+            MouseButton::Middle,
+            cx.listener(move |this, _, _, cx| {
+                this.focus_pane_by_id(pid);
+                this.paste_clipboard(cx);
+            }),
+        )
+        .on_mouse_move(cx.listener(move |this, ev, w, cx| this.mouse_move(pid, ev, w, cx)))
+        .on_mouse_up(
+            MouseButton::Left,
+            cx.listener(|this, _, _, cx| this.mouse_up_left(cx)),
+        )
+        .on_mouse_up_out(
+            MouseButton::Left,
+            cx.listener(|this, _, _, cx| this.mouse_up_left(cx)),
+        )
+        .relative()
+        .child(mouse_bounds_probe(bounds, pid))
 }
 
 impl ZmuxView {
@@ -206,5 +248,164 @@ impl ZmuxView {
             self.mouse.selection = None;
             cx.notify();
         }
+    }
+
+    fn focus_pane_by_id(&self, pid: PaneId) -> Option<WorkspaceId> {
+        let mut mgr = self.manager.lock().unwrap_or_else(|e| e.into_inner());
+        let ws = mgr.active_workspace_id()?;
+        let _ = mgr.focus_pane(ws, pid);
+        Some(ws)
+    }
+
+    pub(super) fn paste_clipboard(&mut self, cx: &mut Context<Self>) {
+        if let Some(text) = cx.read_from_clipboard().and_then(|i| i.text()) {
+            self.mouse.selection = None;
+            self.write_active_pty(text.as_bytes());
+        }
+        cx.notify();
+    }
+
+    /// Copy the selection to the clipboard; false when nothing is selected.
+    fn copy_selection(&self, cx: &mut Context<Self>) -> bool {
+        let Some((pid, sel)) = self.mouse.selection else {
+            return false;
+        };
+        let Some((_, snap)) = self.cached_snapshots.get(&pid) else {
+            return false;
+        };
+        let text = sel.extract(&snap.lines, &snap.wrapped);
+        if text.is_empty() {
+            return false;
+        }
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        true
+    }
+
+    /// Ctrl+Shift+C: the selection if there is one, otherwise the whole buffer as before.
+    pub(super) fn copy_selection_or_buffer(&self, cx: &mut Context<Self>) {
+        if !self.copy_selection(cx) {
+            self.copy_active_buffer(cx);
+        }
+    }
+
+    fn open_context_menu(&mut self, pid: PaneId, at: Point<Pixels>, cx: &mut Context<Self>) {
+        if let Some(ws) = self.focus_pane_by_id(pid) {
+            self.mouse.context_menu = Some((ws, pid, at));
+            cx.notify();
+        }
+    }
+
+    /// Esc closes the context menu first; true when it did.
+    pub(super) fn escape_closes_menu(&mut self, ev: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
+        if self.mouse.context_menu.is_none() || !ev.keystroke.key.eq_ignore_ascii_case("escape") {
+            return false;
+        }
+        self.mouse.context_menu = None;
+        cx.notify();
+        true
+    }
+
+    fn run_menu_action(
+        &mut self,
+        action: MenuAction,
+        ws: WorkspaceId,
+        pid: PaneId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.mouse.context_menu = None;
+        match action {
+            MenuAction::Copy => {
+                self.copy_selection(cx);
+            }
+            MenuAction::Paste => self.paste_clipboard(cx),
+            MenuAction::SelectAll => self.select_all_in(pid, cx),
+            MenuAction::ClearSelection => self.mouse.selection = None,
+            MenuAction::SplitRight => {
+                self.split_pane_by_id(ws, pid, SplitAxis::Horizontal, window, cx)
+            }
+            MenuAction::SplitDown => {
+                self.split_pane_by_id(ws, pid, SplitAxis::Vertical, window, cx)
+            }
+            MenuAction::ClosePane => self.close_pane_or_workspace(ws, pid, window, cx),
+        }
+        cx.notify();
+    }
+
+    fn select_all_in(&mut self, pid: PaneId, cx: &mut Context<Self>) {
+        let all = self
+            .cached_snapshots
+            .get(&pid)
+            .and_then(|(_, s)| select_all(&s.lines));
+        self.mouse.selection = all.map(|s| (pid, s));
+        cx.notify();
+    }
+
+    /// The right-click menu overlay, if open. A click outside it closes it.
+    pub(super) fn render_context_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (ws, pid, at) = self.mouse.context_menu?;
+        let t = self.theme;
+        let has_sel = self.mouse.selection.is_some_and(|(_, s)| !s.caret);
+        let mut panel = div()
+            .absolute()
+            .left(at.x)
+            .top(at.y)
+            .w(px(180.))
+            .py(Space::xs())
+            .rounded(Radius::md())
+            .bg(t.bg_dropdown())
+            .border_1()
+            .border_color(t.border_focus())
+            .flex()
+            .flex_col()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation());
+        for e in menu_entries(has_sel) {
+            if e.divider {
+                panel = panel.child(div().my(Space::xs()).h(px(1.)).bg(t.border()));
+            }
+            let mut row = div()
+                .px(Space::md())
+                .py(px(4.))
+                .text_xs()
+                .text_color(if e.enabled {
+                    t.text_primary()
+                } else {
+                    t.text_muted()
+                })
+                .child(e.label);
+            if e.enabled {
+                row = row
+                    .cursor_pointer()
+                    .hover(|s| s.bg(t.bg_card_active()))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.run_menu_action(e.action, ws, pid, window, cx);
+                        }),
+                    );
+            }
+            panel = panel.child(row);
+        }
+        let close = |this: &mut Self, cx: &mut Context<Self>| {
+            this.mouse.context_menu = None;
+            cx.notify();
+        };
+        Some(
+            div()
+                .absolute()
+                .size_full()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, _, cx| close(this, cx)),
+                )
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, _, _, cx| close(this, cx)),
+                )
+                .child(panel)
+                .into_any_element(),
+        )
     }
 }

@@ -1,7 +1,7 @@
 pub mod feed_view;
 mod menu;
 mod mouse;
-use mouse::mouse_bounds_probe;
+use mouse::wire_pane_mouse;
 mod panels;
 
 use std::collections::BTreeMap;
@@ -751,6 +751,9 @@ impl ZmuxView {
             self.handle_palette_key(event, window, cx);
             return;
         }
+        if self.escape_closes_menu(event, cx) {
+            return;
+        }
         if event.keystroke.key.eq_ignore_ascii_case("escape")
             && crate::menu_state::escape_swallowed(self.show_menu)
         {
@@ -812,15 +815,8 @@ impl ZmuxView {
                 AppShortcut::ScrollUp => self.scroll_active_pty(true, 10, cx),
                 AppShortcut::ScrollDown => self.scroll_active_pty(false, 10, cx),
                 AppShortcut::NextUnread => self.jump_next_unread(window, cx),
-                AppShortcut::CopyBuffer => self.copy_active_buffer(cx),
-                AppShortcut::PasteClipboard => {
-                    if let Some(item) = cx.read_from_clipboard() {
-                        if let Some(text) = item.text() {
-                            self.write_active_pty(text.as_bytes());
-                            cx.notify();
-                        }
-                    }
-                }
+                AppShortcut::CopyBuffer => self.copy_selection_or_buffer(cx),
+                AppShortcut::PasteClipboard => self.paste_clipboard(cx),
             },
             InputAction::Ignore => {}
         }
@@ -1176,39 +1172,21 @@ impl ZmuxView {
                             ),
                     )
                     .child(
-                        div()
-                            .id(("pane-scroll", pid))
-                            .on_scroll(
-                                cx.listener(move |this, ev, _, cx| this.wheel_pane(pid, ev, cx)),
-                            )
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, ev, w, cx| {
-                                    this.mouse_down_left(pid, ev, w, cx)
-                                }),
-                            )
-                            .on_mouse_move(
-                                cx.listener(move |this, ev, w, cx| this.mouse_move(pid, ev, w, cx)),
-                            )
-                            .on_mouse_up(
-                                MouseButton::Left,
-                                cx.listener(|this, _, _, cx| this.mouse_up_left(cx)),
-                            )
-                            .on_mouse_up_out(
-                                MouseButton::Left,
-                                cx.listener(|this, _, _, cx| this.mouse_up_left(cx)),
-                            )
-                            .relative()
-                            .child(mouse_bounds_probe(&self.mouse.bounds, pid))
-                            .flex_1()
-                            .overflow_scroll()
-                            .p(Space::sm())
-                            .flex()
-                            .flex_col()
-                            .font_family("Consolas")
-                            .text_xs()
-                            .text_color(t.text_primary())
-                            .children(rendered_rows),
+                        wire_pane_mouse(
+                            div().id(("pane-scroll", pid)),
+                            pid,
+                            &self.mouse.bounds,
+                            cx,
+                        )
+                        .flex_1()
+                        .overflow_scroll()
+                        .p(Space::sm())
+                        .flex()
+                        .flex_col()
+                        .font_family("Consolas")
+                        .text_xs()
+                        .text_color(t.text_primary())
+                        .children(rendered_rows),
                     )
                     .into_any_element()
             }
@@ -1412,6 +1390,9 @@ impl Render for ZmuxView {
         }
         if self.show_menu {
             root = root.child(self.render_menu_dropdown(cx));
+        }
+        if let Some(menu) = self.render_context_menu(cx) {
+            root = root.child(menu);
         }
 
         root
