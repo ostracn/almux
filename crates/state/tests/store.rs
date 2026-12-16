@@ -224,3 +224,30 @@ fn active_panes_is_empty_before_the_mailbox_creates_its_tables() {
     let (_dir, path) = db();
     assert!(Store::open(&path).unwrap().active_panes().is_empty());
 }
+
+#[test]
+fn a_database_that_still_has_the_removed_tables_opens_and_works() {
+    let (_dir, path) = db();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute_batch(
+        "CREATE TABLE meter_notes (session TEXT, idx INTEGER, digest TEXT, note TEXT, PRIMARY KEY (session, idx, digest));
+        INSERT INTO meter_notes VALUES ('s',0,'d','n');
+        CREATE TABLE compactions (request_id TEXT NOT NULL, attempt INTEGER NOT NULL, session TEXT NOT NULL,
+            context_tokens INTEGER, cold INTEGER, recompact INTEGER NOT NULL, outcome TEXT NOT NULL, at REAL NOT NULL);
+        INSERT INTO compactions VALUES ('r',1,'s',5,0,0,'unchanged',1.0);",
+    )
+    .unwrap();
+    drop(conn);
+    let store = Store::open(&path).unwrap();
+    store
+        .record_call("s", "a", &Default::default(), 1.)
+        .unwrap();
+    assert!(store.latest("s").unwrap().is_some());
+    drop(store);
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    let rows: i64 = conn
+        .query_row("SELECT count(*) FROM compactions", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(rows, 1, "old rows are left alone");
+}

@@ -383,14 +383,6 @@ async fn tick(app: &Arc<App>, entry: Arc<Entry>) {
         if tokens.cache_read == 0 {
             return state.remove(&entry.lane); // nothing was read: the entry is already gone
         }
-        if let Some(seen) = app
-            .footprints
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get_mut(&entry.lane)
-        {
-            seen.at = now();
-        }
     } else if entry.fails.fetch_add(1, Ordering::SeqCst) + 1 >= MAX_FAILS {
         return state.remove(&entry.lane);
     }

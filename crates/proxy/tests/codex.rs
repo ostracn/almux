@@ -103,7 +103,6 @@ impl Rig {
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let home = tempfile::tempdir().unwrap();
         let mut config = Config {
-            compaction: Default::default(),
             mode,
             cooldown_minutes: 30.0,
             codex_logins: vec![],

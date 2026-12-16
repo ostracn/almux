@@ -45,16 +45,9 @@ impl Default for Keepalive {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Default, serde::Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct Compaction {
-    pub enabled: bool,
-}
-
 #[derive(Debug, Clone, PartialEq)]
 pub struct Config {
     pub keepalive: Keepalive,
-    pub compaction: Compaction,
     pub mode: Mode,
     pub cooldown_minutes: f64,
     pub logins: Vec<LoginConfig>,
@@ -88,8 +81,8 @@ struct Raw {
     cooldown_minutes: Option<f64>,
     #[serde(default)]
     keepalive: Keepalive,
-    #[serde(default)]
-    compaction: Compaction,
+    /// Removed feature: kept only to give a clear error instead of an unknown-field one.
+    compaction: Option<toml::Value>,
     #[serde(default, rename = "login")]
     logins: Vec<LoginConfig>,
     #[serde(default, rename = "codex_login")]
@@ -98,6 +91,12 @@ struct Raw {
 
 pub fn parse(text: &str) -> Result<Config, ConfigError> {
     let raw: Raw = toml::from_str(text).map_err(|e| ConfigError(e.to_string()))?;
+    if raw.compaction.is_some() {
+        return Err(ConfigError(
+            "the [compaction] table was removed: compaction no longer exists, delete it from config.toml"
+                .into(),
+        ));
+    }
     for (i, login) in raw.logins.iter().enumerate() {
         if raw.logins[..i].iter().any(|other| other.name == login.name) {
             return Err(ConfigError(format!(
@@ -130,7 +129,6 @@ pub fn parse(text: &str) -> Result<Config, ConfigError> {
     }
     Ok(Config {
         keepalive: raw.keepalive,
-        compaction: raw.compaction,
         mode: raw.mode,
         cooldown_minutes: raw.cooldown_minutes.unwrap_or(30.0),
         logins: raw.logins,

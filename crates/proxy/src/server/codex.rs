@@ -203,8 +203,6 @@ pub(super) async fn proxy(State(app): State<Arc<App>>, req: Request) -> Response
         http_status: None,
         keepalive: false,
         rates: None,
-        lane: None,
-        observe: None,
     };
     let send = |auth: HeaderValue| {
         app.client

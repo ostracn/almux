@@ -46,17 +46,6 @@ pub struct SessionStatus {
     pub identity: Option<serde_json::Value>,
 }
 
-#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
-pub struct CompactionStatus {
-    pub enabled: bool,
-    pub degraded: Option<String>,
-    #[serde(default)]
-    pub worker_restarts: u64,
-    #[serde(default)]
-    pub worker_lost: Option<String>,
-    pub recent: Vec<state::CompactionRecord>,
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PaneLimits {
     pub max_concurrent: u64,
@@ -144,8 +133,6 @@ pub fn pane_status(home: &std::path::Path, store: &state::Store) -> Vec<PaneStat
 pub struct StatusReport {
     pub logins: Vec<LoginStatus>,
     pub sessions: Vec<SessionStatus>,
-    #[serde(default)]
-    pub compaction: CompactionStatus,
     #[serde(default)]
     pub panes: Vec<PaneStatus>,
 }
