@@ -1,30 +1,36 @@
-use gpui::{div, prelude::*, px, rgba, Context, MouseButton};
+use gpui::{canvas, div, point, prelude::*, px, rgba, Context, MouseButton, PathBuilder};
 use zmux_mux::workspace::{Workspace, WorkspaceId};
 
 use crate::gui::{feed_view, ZmuxView};
-use crate::logo::logo_rects;
+use crate::logo::{LOGO_GRID, LOGO_STROKE, MARK_STROKES};
 use crate::palette::{build_palette_entries, filter_palette, MAX_VISIBLE_PALETTE_ITEMS};
 use crate::theme::{Radius, Space};
 
-/// Monotone, pixel-snapped Architectural L mark (titlebar brand glyph).
+/// Single-colour Z-in-brackets mark (titlebar brand glyph), stroked as GPUI paths.
 pub(super) fn render_zmux_mark(color: gpui::Rgba, size: f32) -> gpui::AnyElement {
-    let stroke = (size / 16.0).round().max(1.0);
-    div()
-        .relative()
-        .flex_shrink_0()
-        .w(px(size))
-        .h(px(size))
-        .children(logo_rects(size, stroke).into_iter().map(move |r| {
-            div()
-                .absolute()
-                .left(px(r.left))
-                .top(px(r.top))
-                .w(px(r.width))
-                .h(px(r.height))
-                .rounded(px(stroke / 2.0))
-                .bg(color)
-        }))
-        .into_any_element()
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            let k = f32::from(bounds.size.width) / LOGO_GRID;
+            for stroke in &MARK_STROKES {
+                let mut b = PathBuilder::stroke(px(LOGO_STROKE * k));
+                for (i, &(x, y)) in stroke.iter().enumerate() {
+                    let at = bounds.origin + point(px(x * k), px(y * k));
+                    if i == 0 {
+                        b.move_to(at);
+                    } else {
+                        b.line_to(at);
+                    }
+                }
+                if let Ok(path) = b.build() {
+                    window.paint_path(path, color);
+                }
+            }
+        },
+    )
+    .flex_shrink_0()
+    .size(px(size))
+    .into_any_element()
 }
 
 impl ZmuxView {
