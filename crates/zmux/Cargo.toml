@@ -17,6 +17,7 @@ tokio.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+png = "0.18"
 
 [build-dependencies]
 embed-resource = "3"

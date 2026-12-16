@@ -6085,6 +6085,7 @@ dependencies = [
  "embed-resource",
  "gpui",
  "gpui_platform",
+ "png",
  "serde",
  "serde_json",
  "tempfile",

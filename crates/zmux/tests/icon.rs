@@ -63,3 +63,31 @@ fn rc_embeds_the_ico_as_resource_one() {
     let rc = std::fs::read_to_string(assets().join("zmux.rc")).expect("zmux.rc committed");
     assert!(rc.contains("1 ICON \"zmux.ico\""));
 }
+
+fn rgba_at(png_bytes: &[u8], x: usize, y: usize) -> [u8; 4] {
+    let mut reader = png::Decoder::new(std::io::Cursor::new(png_bytes)).read_info().expect("decode png");
+    let mut buf = vec![0; reader.output_buffer_size().expect("buffer size")];
+    reader.next_frame(&mut buf).expect("frame");
+    let i = (y * 256 + x) * 4;
+    [buf[i], buf[i + 1], buf[i + 2], buf[i + 3]]
+}
+
+#[test]
+fn artwork_pixels_match_the_ribbon_svg() {
+    let art = std::fs::read(assets().join("zmux-icon-256.png")).expect("artwork committed");
+    assert_eq!(rgba_at(&art, 128, 76), [0xfa, 0xcc, 0x15, 255], "amber top bar");
+    assert_eq!(rgba_at(&art, 128, 180), [0xfa, 0xcc, 0x15, 255], "amber bottom bar");
+    assert_eq!(rgba_at(&art, 128, 128), [0xfb, 0x92, 0x3c, 255], "orange diagonal");
+    assert_eq!(rgba_at(&art, 20, 128), [0x17, 0x18, 0x1b, 255], "ink tile");
+    assert_eq!(rgba_at(&art, 2, 2)[3], 0, "transparent corner");
+    assert_eq!(rgba_at(&art, 253, 253)[3], 0, "transparent corner");
+}
+
+#[test]
+fn svg_source_is_committed_beside_the_png() {
+    let svg = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets/zmux-icon.svg");
+    let svg = std::fs::read_to_string(svg).expect("svg source committed");
+    for c in ["#17181b", "#facc15", "#fb923c"] {
+        assert!(svg.contains(c), "svg lacks {c}");
+    }
+}
