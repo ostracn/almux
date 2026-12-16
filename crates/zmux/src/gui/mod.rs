@@ -1,5 +1,6 @@
 pub mod feed_view;
 mod menu;
+mod mouse;
 mod panels;
 
 use std::collections::BTreeMap;
@@ -1166,6 +1167,9 @@ impl ZmuxView {
                     .child(
                         div()
                             .id(("pane-scroll", pid))
+                            .on_scroll(
+                                cx.listener(move |this, ev, _, cx| this.wheel_pane(pid, ev, cx)),
+                            )
                             .flex_1()
                             .overflow_scroll()
                             .p(Space::sm())

@@ -10,4 +10,5 @@ pub mod palette;
 pub mod refresh;
 pub mod terminal_input;
 pub mod theme;
+pub mod wheel;
 pub mod window_controls;

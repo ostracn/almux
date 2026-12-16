@@ -265,6 +265,12 @@ impl PtySession {
         }
     }
 
+    /// True while a full-screen app (alternate screen) is running.
+    pub fn in_alternate_screen(&self) -> bool {
+        let vt = self.parser.lock().unwrap_or_else(|e| e.into_inner());
+        vt.screen().alternate_screen()
+    }
+
     pub fn scrollback_offset(&self) -> usize {
         let vt = self.parser.lock().unwrap_or_else(|e| e.into_inner());
         vt.screen().scrollback()
