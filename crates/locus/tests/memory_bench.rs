@@ -53,6 +53,7 @@ fn measure_per_pane_ram_efficiency_beats_jcode_ten_mb_per_session_budget() {
             rows: 30,
             scrollback_lines: DEFAULT_SCROLLBACK_LINES,
             env: BTreeMap::new(),
+            wake: None,
         })
         .unwrap();
         sessions.push(session);

@@ -7,6 +7,7 @@ use crate::git::GitSummary;
 use crate::mailbox::{
     cap_utf8, MailMessage, MailRecipient, MessageId, MAX_BODY_BYTES, MAX_MESSAGES_PER_WORKSPACE,
 };
+use crate::wake::Wake;
 use crate::whiteboard::{
     WhiteboardEntry, MAX_WHITEBOARD_ENTRIES, MAX_WHITEBOARD_KEY_BYTES, MAX_WHITEBOARD_VALUE_BYTES,
 };
@@ -163,6 +164,8 @@ pub struct WorkspaceManager {
     feed_owned: BTreeSet<(WorkspaceId, String)>,
     #[serde(default)]
     revision: u64,
+    #[serde(skip)]
+    wake: Wake,
     active_workspace: Option<WorkspaceId>,
     order: Vec<WorkspaceId>,
     workspaces: BTreeMap<WorkspaceId, Workspace>,
@@ -179,11 +182,21 @@ impl WorkspaceManager {
         self.revision
     }
 
+    /// Signal fired on every revision bump so the UI can sleep until something changes.
+    pub fn wake(&self) -> Wake {
+        self.wake.clone()
+    }
+
+    fn bump(&mut self) {
+        self.revision += 1;
+        self.wake.notify();
+    }
+
     pub fn set_workspace_git(&mut self, ws_id: WorkspaceId, git: GitSummary) -> bool {
         if let Some(ws) = self.workspaces.get_mut(&ws_id) {
             if ws.git.as_ref() != Some(&git) {
                 ws.git = Some(git);
-                self.revision += 1;
+                self.bump();
                 return true;
             }
         }
@@ -247,7 +260,7 @@ impl WorkspaceManager {
         self.order.push(ws_id);
         self.workspaces.insert(ws_id, ws);
         self.active_workspace = Some(ws_id);
-        self.revision += 1;
+        self.bump();
         (ws_id, pane_id)
     }
 
@@ -256,7 +269,7 @@ impl WorkspaceManager {
             return Err(format!("workspace {ws_id} not found"));
         }
         self.active_workspace = Some(ws_id);
-        self.revision += 1;
+        self.bump();
         Ok(())
     }
 
@@ -268,7 +281,7 @@ impl WorkspaceManager {
         if self.active_workspace == Some(ws_id) {
             self.active_workspace = self.order.first().copied();
         }
-        self.revision += 1;
+        self.bump();
         Ok(())
     }
 
@@ -302,7 +315,7 @@ impl WorkspaceManager {
             },
         );
         ws.active_pane = new_id;
-        self.revision += 1;
+        self.bump();
         Ok(new_id)
     }
 
@@ -331,7 +344,7 @@ impl WorkspaceManager {
         if ws.active_pane == pane_id {
             ws.active_pane = ws.layout.first_leaf();
         }
-        self.revision += 1;
+        self.bump();
         Ok(())
     }
 
@@ -345,7 +358,7 @@ impl WorkspaceManager {
         pane.notification = None;
         ws.active_pane = pane_id;
         self.active_workspace = Some(ws_id);
-        self.revision += 1;
+        self.bump();
         Ok(())
     }
 
@@ -359,7 +372,7 @@ impl WorkspaceManager {
         if !ws.layout.set_ratio(ratio) {
             return Err(format!("workspace {ws_id} has no split to resize"));
         }
-        self.revision += 1;
+        self.bump();
         Ok(())
     }
 
@@ -377,7 +390,7 @@ impl WorkspaceManager {
             return Err(format!("pane {pane_id} not found in workspace {ws_id}"));
         };
         pane.notification = Some(Notification { title, body });
-        self.revision += 1;
+        self.bump();
         Ok(())
     }
 
@@ -464,7 +477,7 @@ impl WorkspaceManager {
             }
         }
 
-        self.revision += 1;
+        self.bump();
         Ok(msg)
     }
 
@@ -518,7 +531,7 @@ impl WorkspaceManager {
             ));
         }
         msg.read_by.insert(pane_id);
-        self.revision += 1;
+        self.bump();
         Ok(())
     }
 
@@ -609,7 +622,7 @@ impl WorkspaceManager {
             order_seq: self.next_board_seq,
         };
         ws.whiteboard.insert(norm_key, entry.clone());
-        self.revision += 1;
+        self.bump();
         Ok(entry)
     }
 
@@ -720,7 +733,7 @@ impl WorkspaceManager {
         let removed = ws.whiteboard.remove(&norm_key).is_some();
         self.feed_owned.remove(&(ws_id, norm_key));
         if removed {
-            self.revision += 1;
+            self.bump();
         }
         Ok(removed)
     }
@@ -733,7 +746,7 @@ impl WorkspaceManager {
         ws.whiteboard.clear();
         self.feed_owned.retain(|(w, _)| *w != ws_id);
         if removed > 0 {
-            self.revision += 1;
+            self.bump();
         }
         Ok(removed)
     }

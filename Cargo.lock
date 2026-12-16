@@ -2566,6 +2566,7 @@ dependencies = [
  "locus-mux",
  "portable-pty",
  "tempfile",
+ "tokio",
  "vt100",
 ]
 

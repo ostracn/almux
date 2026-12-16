@@ -188,3 +188,38 @@ fn pty_session_tracks_dirty_generation_and_bounded_scrollback() {
     session.scroll_to_bottom();
     assert_eq!(session.scrollback_offset(), 0);
 }
+
+#[tokio::test]
+async fn pty_output_wakes_signal_and_idle_pty_stays_silent() {
+    use locus_mux::wake::Wake;
+    let wake = Wake::new();
+    let dir = tempdir().unwrap();
+    #[cfg(windows)]
+    let (program, args) = (
+        "cmd.exe".to_string(),
+        vec!["/C".to_string(), "echo hi".to_string()],
+    );
+    #[cfg(not(windows))]
+    let (program, args) = (
+        "sh".to_string(),
+        vec!["-c".to_string(), "echo hi".to_string()],
+    );
+    let _session = PtySession::spawn(PtyConfig {
+        program: Some(program),
+        args,
+        cwd: dir.path().to_path_buf(),
+        wake: Some(wake.clone()),
+        ..Default::default()
+    })
+    .unwrap();
+    let first = tokio::time::timeout(Duration::from_secs(10), wake.notified()).await;
+    assert!(first.is_ok(), "pty output must fire the wake signal");
+    // Drain trailing wakes from exit, then it must go quiet.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let _ = tokio::time::timeout(Duration::from_millis(50), wake.notified()).await;
+    assert!(
+        tokio::time::timeout(Duration::from_millis(300), wake.notified())
+            .await
+            .is_err()
+    );
+}

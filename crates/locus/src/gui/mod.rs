@@ -15,6 +15,7 @@ use gpui::{
 use locus_mux::git::{allocate_worktree, inspect_git};
 use locus_mux::ipc::IpcServer;
 use locus_mux::osc::OscEvent;
+use locus_mux::wake::Wake;
 use locus_mux::workspace::{
     detect_agent_from_hint, pane_env, AgentKind, PaneId, SplitAxis, SplitNode, WorkspaceId,
     WorkspaceManager,
@@ -27,6 +28,7 @@ use crate::metrics::{format_mib, process_rss_bytes};
 use crate::palette::{
     build_palette_entries, filter_palette, PaletteAction, MAX_VISIBLE_PALETTE_ITEMS,
 };
+use crate::refresh::git_refresh_due;
 use crate::terminal_input::{insert_cursor_marker, map_keystroke, AppShortcut, InputAction};
 use crate::theme::{load_ui_prefs, save_ui_prefs, Radius, Space, Theme, UiPrefs};
 
@@ -52,6 +54,9 @@ pub(super) struct LocusView {
     pub(super) theme: Theme,
     pub(super) focus_handle: FocusHandle,
     last_mux_revision: u64,
+    wake: Wake,
+    git_last: Option<(WorkspaceId, Instant)>,
+    git_focus_gained: bool,
     last_pty_gens: BTreeMap<PaneId, u64>,
     last_pty_sizes: BTreeMap<PaneId, (u16, u16)>,
     _ipc: Option<IpcServer>,
@@ -86,11 +91,14 @@ impl LocusView {
             cols: 110,
             rows: 32,
             env,
+            wake: Some(mgr.wake()),
             ..Default::default()
         }) {
             ptys.insert(pane_id, session);
         }
 
+        let wake = mgr.wake();
+        let git_last = Some((ws_id, Instant::now()));
         let manager = Arc::new(Mutex::new(mgr));
         let ptys = Arc::new(Mutex::new(ptys));
 
@@ -98,34 +106,15 @@ impl LocusView {
             .block_on(IpcServer::start(&home, Arc::clone(&manager)))
             .ok();
 
-        // Offload git diff polling to Tokio background threads so the GPUI thread never stalls.
-        let bg_mgr = Arc::clone(&manager);
-        runtime.spawn(async move {
-            loop {
-                tokio::time::sleep(Duration::from_millis(2500)).await;
-                let target = {
-                    let m = bg_mgr.lock().unwrap_or_else(|e| e.into_inner());
-                    m.active_workspace_id()
-                        .and_then(|id| m.workspace(id).map(|w| (id, w.cwd.clone())))
-                };
-                if let Some((active_id, active_cwd)) = target {
-                    if let Ok(Ok(git)) =
-                        tokio::task::spawn_blocking(move || inspect_git(&active_cwd)).await
-                    {
-                        let mut m = bg_mgr.lock().unwrap_or_else(|e| e.into_inner());
-                        m.set_workspace_git(active_id, git);
-                    }
-                }
-            }
-        });
-
         let focus_handle = cx.focus_handle();
         window.focus(&focus_handle, cx);
         let theme = Theme::from_frosted(frosted);
         window.set_background_appearance(theme.window_background());
 
-        // 16ms (60fps) dirty-generation poll: notifies GPUI ONLY when PTY output or mux state changed.
+        // Sleep until a PTY or the mux signals; the 16ms pause coalesces bursts to <= 60 redraws/s.
+        let loop_wake = wake.clone();
         cx.spawn(async move |view, cx| loop {
+            loop_wake.notified().await;
             cx.background_executor()
                 .timer(Duration::from_millis(16))
                 .await;
@@ -138,6 +127,24 @@ impl LocusView {
                 .is_ok();
             if !keep_going {
                 break;
+            }
+        })
+        .detach();
+
+        // Coarse 2s tick, only for what has no event source: the RSS label and the 30s git refresh.
+        let tick_wake = wake.clone();
+        cx.spawn(async move |view, cx| loop {
+            cx.background_executor().timer(Duration::from_secs(2)).await;
+            if view.update(cx, |_, _| tick_wake.notify()).is_err() {
+                break;
+            }
+        })
+        .detach();
+
+        cx.observe_window_activation(window, |this, window, _cx| {
+            if window.is_window_active() {
+                this.git_focus_gained = true;
+                this.wake.notify();
             }
         })
         .detach();
@@ -166,6 +173,9 @@ impl LocusView {
             theme,
             focus_handle,
             last_mux_revision: 0,
+            wake,
+            git_last,
+            git_focus_gained: false,
             last_pty_gens: BTreeMap::new(),
             last_pty_sizes: BTreeMap::new(),
             _ipc: ipc,
@@ -219,6 +229,7 @@ impl LocusView {
                 cols: 100,
                 rows: 30,
                 env,
+                wake: Some(self.wake.clone()),
                 ..Default::default()
             }) {
                 self.last_pty_gens.insert(pid, session.generation());
@@ -282,6 +293,25 @@ impl LocusView {
             if next_rss != self.rss_label {
                 self.rss_label = next_rss;
                 dirty = true;
+            }
+        }
+        let active = mgr.active_workspace_id();
+        let now = Instant::now();
+        if git_refresh_due(self.git_last, active, self.git_focus_gained, now) {
+            let target = active.and_then(|id| mgr.workspace(id).map(|w| (id, w.cwd.clone())));
+            if let Some((id, cwd)) = target {
+                self.git_last = Some((id, now));
+                self.git_focus_gained = false;
+                let bg_mgr = Arc::clone(&self.manager);
+                // inspect_git spawns git children: keep it off the GPUI thread.
+                self._runtime.spawn(async move {
+                    if let Ok(Ok(git)) =
+                        tokio::task::spawn_blocking(move || inspect_git(&cwd)).await
+                    {
+                        let mut m = bg_mgr.lock().unwrap_or_else(|e| e.into_inner());
+                        m.set_workspace_git(id, git);
+                    }
+                });
             }
         }
         dirty
