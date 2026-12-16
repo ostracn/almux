@@ -74,6 +74,8 @@ pub struct ScreenSnapshot {
     pub rows: u16,
     pub lines: Vec<String>,
     pub styled_lines: Vec<Vec<StyledSpan>>,
+    /// Per row: true when the row soft-wraps into the next one.
+    pub wrapped: Vec<bool>,
     pub cursor_row: u16,
     pub cursor_col: u16,
     pub scrollback_offset: usize,
@@ -286,7 +288,9 @@ impl PtySession {
         let lines: Vec<String> = screen.rows(0, cols).collect();
         let styled_lines = extract_styled_lines(screen);
         let scrollback_offset = screen.scrollback();
+        let wrapped = (0..rows).map(|r| screen.row_wrapped(r)).collect();
         ScreenSnapshot {
+            wrapped,
             cols,
             rows,
             lines,

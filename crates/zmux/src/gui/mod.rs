@@ -1,6 +1,7 @@
 pub mod feed_view;
 mod menu;
 mod mouse;
+use mouse::mouse_bounds_probe;
 mod panels;
 
 use std::collections::BTreeMap;
@@ -54,6 +55,7 @@ pub(super) struct ZmuxView {
     pub(super) palette_query: String,
     pub(super) palette_selected: usize,
     pub(super) theme: Theme,
+    mouse: mouse::MouseState,
     pub(super) focus_handle: FocusHandle,
     last_mux_revision: u64,
     wake: Wake,
@@ -171,6 +173,7 @@ impl ZmuxView {
             last_rss_bytes: process_rss_bytes().unwrap_or(0),
             last_activity: BTreeMap::new(),
             cached_snapshots: BTreeMap::new(),
+            mouse: mouse::MouseState::default(),
             palette_query: String::new(),
             palette_selected: 0,
             theme,
@@ -767,6 +770,7 @@ impl ZmuxView {
 
         match action {
             InputAction::WritePty(bytes) => {
+                self.mouse.selection = None;
                 self.write_active_pty(&bytes);
                 cx.notify();
             }
@@ -927,6 +931,13 @@ impl ZmuxView {
                         .iter()
                         .enumerate()
                         .map(|(row_idx, spans)| {
+                            if let Some(el) = s
+                                .lines
+                                .get(row_idx)
+                                .and_then(|l| self.mouse.row_override(pid, row_idx, l, &t))
+                            {
+                                return el;
+                            }
                             if is_focused && scrollback == 0 && row_idx == cursor_row {
                                 let plain =
                                     s.lines.get(row_idx).map(String::as_str).unwrap_or_default();
@@ -1170,6 +1181,25 @@ impl ZmuxView {
                             .on_scroll(
                                 cx.listener(move |this, ev, _, cx| this.wheel_pane(pid, ev, cx)),
                             )
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, ev, w, cx| {
+                                    this.mouse_down_left(pid, ev, w, cx)
+                                }),
+                            )
+                            .on_mouse_move(
+                                cx.listener(move |this, ev, w, cx| this.mouse_move(pid, ev, w, cx)),
+                            )
+                            .on_mouse_up(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _, cx| this.mouse_up_left(cx)),
+                            )
+                            .on_mouse_up_out(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _, cx| this.mouse_up_left(cx)),
+                            )
+                            .relative()
+                            .child(mouse_bounds_probe(&self.mouse.bounds, pid))
                             .flex_1()
                             .overflow_scroll()
                             .p(Space::sm())
