@@ -24,7 +24,7 @@ use locus_pty::{CellColor, PtyConfig, PtySession, ScreenSnapshot};
 
 use crate::layout::compute_pane_grid_sizes;
 use crate::menu_state::MenuEvent;
-use crate::metrics::{format_mib, process_rss_bytes};
+use crate::metrics::{format_mib, process_rss_bytes, rss_changed};
 use crate::palette::{
     build_palette_entries, filter_palette, PaletteAction, MAX_VISIBLE_PALETTE_ITEMS,
 };
@@ -47,6 +47,7 @@ pub(super) struct LocusView {
     pub(super) zoomed_pane: Option<PaneId>,
     pub(super) rss_label: String,
     last_rss_refresh: Instant,
+    last_rss_bytes: u64,
     pub(super) last_activity: BTreeMap<PaneId, Instant>,
     pub(super) cached_snapshots: BTreeMap<PaneId, (u64, Arc<ScreenSnapshot>)>,
     pub(super) palette_query: String,
@@ -166,6 +167,7 @@ impl LocusView {
                 .map(format_mib)
                 .unwrap_or_else(|| "n/a".to_string()),
             last_rss_refresh: Instant::now(),
+            last_rss_bytes: process_rss_bytes().unwrap_or(0),
             last_activity: BTreeMap::new(),
             cached_snapshots: BTreeMap::new(),
             palette_query: String::new(),
@@ -287,12 +289,12 @@ impl LocusView {
         }
         if self.last_rss_refresh.elapsed() >= Duration::from_secs(2) {
             self.last_rss_refresh = Instant::now();
-            let next_rss = process_rss_bytes()
-                .map(format_mib)
-                .unwrap_or_else(|| "n/a".to_string());
-            if next_rss != self.rss_label {
-                self.rss_label = next_rss;
-                dirty = true;
+            if let Some(bytes) = process_rss_bytes() {
+                if rss_changed(self.last_rss_bytes, bytes) {
+                    self.last_rss_bytes = bytes;
+                    self.rss_label = format_mib(bytes);
+                    dirty = true;
+                }
             }
         }
         let active = mgr.active_workspace_id();
