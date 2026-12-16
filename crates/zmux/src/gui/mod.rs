@@ -3,6 +3,7 @@ mod menu;
 mod mouse;
 use mouse::wire_pane_mouse;
 mod panels;
+mod resize;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -56,6 +57,7 @@ pub(super) struct ZmuxView {
     pub(super) palette_selected: usize,
     pub(super) theme: Theme,
     mouse: mouse::MouseState,
+    resize: resize::ResizeState,
     pub(super) focus_handle: FocusHandle,
     last_mux_revision: u64,
     wake: Wake,
@@ -174,6 +176,7 @@ impl ZmuxView {
             last_activity: BTreeMap::new(),
             cached_snapshots: BTreeMap::new(),
             mouse: mouse::MouseState::default(),
+            resize: Default::default(),
             palette_query: String::new(),
             palette_selected: 0,
             theme,
@@ -853,6 +856,7 @@ impl ZmuxView {
         ws_id: WorkspaceId,
         active_pane: PaneId,
         node: &SplitNode,
+        path: Vec<bool>,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let t = self.theme;
@@ -1196,59 +1200,17 @@ impl ZmuxView {
                 first,
                 second,
             } => {
-                let r = if ratio.is_finite() {
-                    ratio.clamp(0.1, 0.9)
-                } else {
-                    0.5
-                };
-                let first_el = self.render_split(ws_id, active_pane, first, cx);
-                let second_el = self.render_split(ws_id, active_pane, second, cx);
-                match axis {
-                    SplitAxis::Horizontal => div()
-                        .flex_1()
-                        .flex()
-                        .flex_row()
-                        .gap(px(6.))
-                        .child(
-                            div()
-                                .w(gpui::relative(r))
-                                .min_w(px(380.))
-                                .h_full()
-                                .flex()
-                                .child(first_el),
-                        )
-                        .child(
-                            div()
-                                .w(gpui::relative(1.0 - r))
-                                .min_w(px(380.))
-                                .h_full()
-                                .flex()
-                                .child(second_el),
-                        )
-                        .into_any_element(),
-                    SplitAxis::Vertical => div()
-                        .flex_1()
-                        .flex()
-                        .flex_col()
-                        .gap(px(6.))
-                        .child(
-                            div()
-                                .h(gpui::relative(r))
-                                .min_h(px(220.))
-                                .w_full()
-                                .flex()
-                                .child(first_el),
-                        )
-                        .child(
-                            div()
-                                .h(gpui::relative(1.0 - r))
-                                .min_h(px(220.))
-                                .w_full()
-                                .flex()
-                                .child(second_el),
-                        )
-                        .into_any_element(),
-                }
+                let child_path = |side: bool| [path.as_slice(), &[side]].concat();
+                let first_el = self.render_split(ws_id, active_pane, first, child_path(false), cx);
+                let second_el = self.render_split(ws_id, active_pane, second, child_path(true), cx);
+                self.render_divided(
+                    ws_id,
+                    path,
+                    (*axis, *ratio),
+                    (first, second),
+                    (first_el, second_el),
+                    cx,
+                )
             }
         }
     }
@@ -1299,7 +1261,7 @@ impl Render for ZmuxView {
             Some(ws) => {
                 let zoomed_node = self.zoomed_pane.map(SplitNode::Leaf);
                 let layout = zoomed_node.as_ref().unwrap_or(&ws.layout);
-                self.render_split(ws.id, ws.active_pane, layout, cx)
+                self.render_split(ws.id, ws.active_pane, layout, Vec::new(), cx)
             }
             None => div()
                 .flex_1()
@@ -1378,6 +1340,11 @@ impl Render for ZmuxView {
             .relative()
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::handle_key_down))
+            .on_mouse_move(cx.listener(|this, ev, _, cx| this.drag_divider(ev, cx)))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| this.end_divider_drag()),
+            )
             .size_full()
             .bg(t.bg_base())
             .flex()

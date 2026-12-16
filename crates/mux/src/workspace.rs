@@ -79,6 +79,22 @@ impl SplitNode {
         }
     }
 
+    /// Set the ratio of the split reached by `path` (false = first child, true = second).
+    pub fn set_ratio_at(&mut self, path: &[bool], ratio: f32) -> bool {
+        match (path.split_first(), &mut *self) {
+            (None, node) => node.set_ratio(ratio),
+            (
+                Some((&second, rest)),
+                SplitNode::Split {
+                    first: f,
+                    second: s,
+                    ..
+                },
+            ) => if second { s } else { f }.set_ratio_at(rest, ratio),
+            _ => false,
+        }
+    }
+
     fn split_leaf(&mut self, target: PaneId, new_pane: PaneId, axis: SplitAxis) -> bool {
         match self {
             SplitNode::Leaf(id) if *id == target => {
@@ -371,6 +387,26 @@ impl WorkspaceManager {
         };
         if !ws.layout.set_ratio(ratio) {
             return Err(format!("workspace {ws_id} has no split to resize"));
+        }
+        self.bump();
+        Ok(())
+    }
+
+    /// Resize the split at `path` below the workspace root (empty path = the root split).
+    pub fn resize_split(
+        &mut self,
+        ws_id: WorkspaceId,
+        path: &[bool],
+        ratio: f32,
+    ) -> Result<(), String> {
+        if ratio.is_nan() {
+            return Err("split ratio must not be NaN".to_string());
+        }
+        let Some(ws) = self.workspaces.get_mut(&ws_id) else {
+            return Err(format!("workspace {ws_id} not found"));
+        };
+        if !ws.layout.set_ratio_at(path, ratio) {
+            return Err(format!("workspace {ws_id} has no split at that path"));
         }
         self.bump();
         Ok(())
