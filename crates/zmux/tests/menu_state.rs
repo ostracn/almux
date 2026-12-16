@@ -1,4 +1,6 @@
-use zmux::menu_state::{escape_layer, escape_swallowed, menu_after, wrap_index, Layer, MenuEvent};
+use zmux::menu_state::{
+    crumb_parts, escape_layer, escape_swallowed, menu_after, wrap_index, Layer, MenuEvent,
+};
 use zmux::theme::{warm_orange, warm_yellow, Theme, WARM_ORANGE_HEX, WARM_YELLOW_HEX};
 
 #[test]
@@ -74,4 +76,12 @@ fn repeated_escape_peels_every_layer_exactly_once() {
         }
     }
     assert_eq!(seen, [Layer::Menu, Layer::Diff, Layer::Board]);
+}
+
+#[test]
+fn crumb_keeps_the_name_apart_from_the_branch_tail() {
+    let (name, tail) = crumb_parts("my-project", "feat/x");
+    assert_eq!(name, "my-project");
+    assert_eq!(tail, " / feat/x");
+    assert_eq!(format!("{name}{tail}"), "my-project / feat/x");
 }

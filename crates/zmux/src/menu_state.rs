@@ -22,6 +22,11 @@ pub fn escape_swallowed(open: bool) -> bool {
     open
 }
 
+/// Title-bar crumb split into the bold workspace name and the plain ` / branch` tail.
+pub fn crumb_parts(name: &str, branch: &str) -> (String, String) {
+    (name.to_string(), format!(" / {branch}"))
+}
+
 /// What Escape closes first, topmost first: the dropdown menu, then the diff drawer (rightmost),
 /// then the board drawer. None means Escape goes to the terminal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

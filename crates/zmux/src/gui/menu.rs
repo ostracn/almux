@@ -4,7 +4,7 @@ use zmux_mux::workspace::{AgentKind, SplitAxis, Workspace};
 use crate::gui::panels::render_zmux_mark;
 use crate::gui::tooltips::tip as tip_for;
 use crate::gui::ZmuxView;
-use crate::menu_state::{menu_after, MenuEvent};
+use crate::menu_state::{crumb_parts, menu_after, MenuEvent};
 use crate::shortcuts::{label as chord_label, tip as chord_tip};
 use crate::terminal_input::AppShortcut;
 use crate::theme::{warm_orange, Radius, Space};
@@ -172,9 +172,9 @@ impl ZmuxView {
                     Some(AgentKind::Agy) => Some("agy"),
                     None => None,
                 };
-                (format!("{} / {branch}", w.name), agent)
+                (crumb_parts(&w.name, branch), agent)
             }
-            None => ("no workspace".to_string(), None),
+            None => (("no workspace".to_string(), String::new()), None),
         };
         let badge = |label: &'static str| {
             div()
@@ -308,7 +308,13 @@ impl ZmuxView {
                     })
                     .text_xs()
                     .text_color(t.text_secondary())
-                    .child(crumb)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .child(div().font_weight(gpui::FontWeight::BOLD).child(crumb.0))
+                            .child(div().text_color(t.text_secondary()).child(crumb.1)),
+                    )
                     .when_some(agent, |el, a| {
                         el.child(div().text_color(t.text_muted()).child(format!("· @{a}")))
                     })
