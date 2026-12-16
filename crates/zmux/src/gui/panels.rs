@@ -2,16 +2,24 @@ use gpui::{canvas, div, point, prelude::*, px, rgba, Context, MouseButton, PathB
 use zmux_mux::workspace::{Workspace, WorkspaceId};
 
 use crate::gui::{feed_view, ZmuxView};
-use crate::logo::snapped_pieces;
+use crate::logo::{piece_colors, snapped_pieces};
 use crate::palette::{build_palette_entries, filter_palette, MAX_VISIBLE_PALETTE_ITEMS};
 use crate::theme::{Radius, Space};
 
-/// Single-colour ribbon Z (titlebar brand glyph): three filled GPUI paths.
-pub(super) fn render_zmux_mark(color: gpui::Rgba, size: f32) -> gpui::AnyElement {
+/// Ribbon Z (titlebar brand glyph): three filled GPUI paths, bars in `bar`, diagonal in `diagonal`.
+pub(super) fn render_zmux_mark(
+    bar: gpui::Rgba,
+    diagonal: gpui::Rgba,
+    size: f32,
+) -> gpui::AnyElement {
     canvas(
         |_, _, _| (),
         move |bounds, _, window, _| {
-            for piece in snapped_pieces(f32::from(bounds.size.width)) {
+            let colors = piece_colors(bar, diagonal);
+            for (piece, color) in snapped_pieces(f32::from(bounds.size.width))
+                .into_iter()
+                .zip(colors)
+            {
                 let mut b = PathBuilder::fill();
                 for (i, &(x, y)) in piece.iter().enumerate() {
                     let at = bounds.origin + point(px(x), px(y));

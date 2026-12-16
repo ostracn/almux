@@ -1,4 +1,5 @@
-use zmux::logo::{snapped_pieces, BAR, GAP, LOGO_GRID, MARK_PIECES};
+use zmux::logo::{piece_colors, snapped_pieces, BAR, GAP, LOGO_GRID, MARK_PIECES};
+use zmux::theme::Theme;
 
 #[test]
 fn mark_is_three_filled_pieces_inside_the_grid() {
@@ -52,4 +53,17 @@ fn at_16_px_bars_are_4_and_gaps_are_1() {
     let [top, bottom, diag] = snapped_pieces(16.0);
     assert_eq!((top[2].1, bottom[0].1), (4.0, 12.0));
     assert_eq!((diag[0].1, diag[2].1), (5.0, 11.0));
+}
+
+#[test]
+fn bars_share_a_colour_and_the_diagonal_takes_the_second() {
+    assert_eq!(piece_colors('b', 'd'), ['b', 'b', 'd']);
+    assert_eq!(piece_colors('b', 'd').len(), MARK_PIECES.len());
+}
+
+#[test]
+fn diagonal_grey_sits_between_the_white_bars_and_muted_grey() {
+    let t = Theme::from_frosted(false);
+    let (bar, diag, muted) = (t.text_primary(), t.text_secondary(), t.text_muted());
+    assert!(bar.r > diag.r && diag.r > muted.r);
 }

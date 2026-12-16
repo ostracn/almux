@@ -1,6 +1,6 @@
 //! Zmux brand mark geometry. The full-colour app icon is the committed artwork in
 //! `assets/zmux-icon-256.png` and `assets/zmux.ico` (source `assets/zmux-icon.svg`); this
-//! module holds the in-app monotone ribbon Z: three filled pieces, no tile, one colour.
+//! module holds the in-app ribbon Z: three filled pieces, no tile, bars and diagonal.
 
 /// Side length of the design grid every [`MARK_PIECES`] coordinate lives in.
 pub const LOGO_GRID: f32 = 256.0;
@@ -21,6 +21,11 @@ pub const MARK_PIECES: [MarkPiece; 3] = [
     [(60.0, 164.0), (196.0, 164.0), (196.0, 196.0), (60.0, 196.0)],
     [(135.6, 96.0), (191.6, 96.0), (120.4, 160.0), (64.4, 160.0)],
 ];
+
+/// Paint colours for [`MARK_PIECES`]: both bars take `bar`, the diagonal takes `diagonal`.
+pub fn piece_colors<C: Copy>(bar: C, diagonal: C) -> [C; 3] {
+    [bar, bar, diagonal]
+}
 
 /// The pieces in pixels of a `size` x `size` box, ribbon scaled to fill it. Bar thickness and
 /// gap are rounded to whole pixels (gap at least 1) so the gaps stay crisp at 16 px.

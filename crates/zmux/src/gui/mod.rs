@@ -1280,7 +1280,7 @@ impl Render for ZmuxView {
             self.cached_snapshots.clear();
         }
 
-        let menubar = self.render_menubar(active_ws.as_ref(), cx);
+        let menubar = self.render_menubar(active_ws.as_ref(), window, cx);
         let sidebar = self.render_sidebar(&workspaces, active_ws_id, cx);
 
         let canvas = match &active_ws {

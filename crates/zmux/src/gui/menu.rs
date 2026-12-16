@@ -1,10 +1,11 @@
-use gpui::{div, prelude::*, px, Context, MouseButton, Window};
+use gpui::{div, prelude::*, px, Context, MouseButton, Window, WindowControlArea};
 use zmux_mux::workspace::{AgentKind, SplitAxis, Workspace};
 
 use crate::gui::panels::render_zmux_mark;
 use crate::gui::ZmuxView;
 use crate::menu_state::{menu_after, MenuEvent};
 use crate::theme::{warm_orange, Radius, Space};
+use crate::window_controls::{controls_for, Os, CONTROL_H, CONTROL_W};
 
 #[derive(Clone, Copy)]
 enum MenuItem {
@@ -18,11 +19,16 @@ enum MenuItem {
     Zen,
     Board,
     Diff,
+    Quit,
 }
+
+/// In-app mark size: the old L mark inked about 14/24 of its 16 px slot (about 9 px), so the
+/// ribbon is drawn at 10 px centred in the same 16 px slot.
+const MARK_PX: f32 = 10.0;
 
 type Row = (MenuItem, &'static str, &'static str);
 
-const SECTIONS: [(&str, &[Row]); 3] = [
+const SECTIONS: [(&str, &[Row]); 4] = [
     (
         "Workspace",
         &[
@@ -48,6 +54,7 @@ const SECTIONS: [(&str, &[Row]); 3] = [
             (MenuItem::Diff, "Git Diff Inspector", "^⇧G"),
         ],
     ),
+    ("App", &[(MenuItem::Quit, "Quit zmux", "")]),
 ];
 
 impl ZmuxView {
@@ -63,6 +70,7 @@ impl ZmuxView {
             MenuItem::Zen => self.zen_mode = !self.zen_mode,
             MenuItem::Board => self.show_board = !self.show_board,
             MenuItem::Diff => self.show_diff = !self.show_diff,
+            MenuItem::Quit => cx.quit(),
         }
         self.show_menu = menu_after(self.show_menu, MenuEvent::ItemActivated);
         cx.notify();
@@ -81,9 +89,12 @@ impl ZmuxView {
     pub(super) fn render_menubar(
         &self,
         active_ws: Option<&Workspace>,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let t = self.theme;
+        let os = Os::current();
+        let maximized = window.is_maximized();
         let icon = |glyph: &'static str, active: bool| {
             div()
                 .w(px(26.))
@@ -139,7 +150,6 @@ impl ZmuxView {
             .h(px(36.))
             .w_full()
             .flex_shrink_0()
-            .px(Space::md())
             .bg(t.bg_menubar())
             .border_b_1()
             .border_color(t.border())
@@ -153,6 +163,7 @@ impl ZmuxView {
                     .flex_row()
                     .items_center()
                     .gap(Space::xs())
+                    .pl(Space::md())
                     .child(
                         div()
                             .px(Space::sm())
@@ -176,8 +187,19 @@ impl ZmuxView {
                                     cx.notify();
                                 }),
                             )
-                            .child(render_zmux_mark(t.text_primary(), 16.0))
-                            .child(div().text_xs().text_color(t.text_muted()).child("⌄")),
+                            .child(
+                                div()
+                                    .w(px(16.))
+                                    .h(px(16.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(render_zmux_mark(
+                                        t.text_primary(),
+                                        t.text_secondary(),
+                                        MARK_PX,
+                                    )),
+                            ),
                     )
                     .child(div().w(px(1.)).h(px(16.)).mx(Space::xs()).bg(t.border()))
                     .child(icon("▤", self.show_sidebar).on_mouse_down(
@@ -208,10 +230,19 @@ impl ZmuxView {
             )
             .child(
                 div()
+                    .flex_1()
+                    .h_full()
                     .flex()
                     .flex_row()
                     .items_center()
+                    .justify_center()
                     .gap(Space::sm())
+                    .window_control_area(WindowControlArea::Drag)
+                    .when(!os.native_hit_test(), |el| {
+                        el.on_mouse_down(MouseButton::Left, |_, window, _| {
+                            window.start_window_move()
+                        })
+                    })
                     .text_xs()
                     .text_color(t.text_secondary())
                     .child(crumb)
@@ -240,7 +271,72 @@ impl ZmuxView {
                             this.show_diff = !this.show_diff;
                             cx.notify();
                         }),
-                    )),
+                    ))
+                    .when(os == Os::MacOs, |el| el.pr(Space::md()))
+                    .children(controls_for(os).into_iter().map(|c| {
+                        let glyph = |w: f32, h: f32| {
+                            div()
+                                .w(px(w))
+                                .h(px(h))
+                                .border_1()
+                                .border_color(t.text_primary())
+                        };
+                        let shape = match c.area {
+                            WindowControlArea::Min => div()
+                                .w(px(10.))
+                                .h(px(1.))
+                                .bg(t.text_primary())
+                                .into_any_element(),
+                            WindowControlArea::Max if maximized => div()
+                                .w(px(10.))
+                                .h(px(10.))
+                                .relative()
+                                .child(glyph(8., 8.).absolute().top(px(0.)).right(px(0.)))
+                                .child(
+                                    glyph(8., 8.)
+                                        .absolute()
+                                        .bottom(px(0.))
+                                        .left(px(0.))
+                                        .bg(t.bg_menubar()),
+                                )
+                                .into_any_element(),
+                            WindowControlArea::Max => glyph(10., 10.).into_any_element(),
+                            _ => div()
+                                .text_size(px(13.))
+                                .text_color(t.text_primary())
+                                .child("✕")
+                                .into_any_element(),
+                        };
+                        let label = if c.area == WindowControlArea::Max && maximized {
+                            "Restore"
+                        } else {
+                            c.label
+                        };
+                        div()
+                            .id(label)
+                            .w(px(CONTROL_W))
+                            .h(px(CONTROL_H))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .window_control_area(c.area)
+                            .hover(move |s| {
+                                s.bg(if c.danger {
+                                    gpui::rgb(0xe81123)
+                                } else {
+                                    t.bg_card_active()
+                                })
+                            })
+                            .when(!os.native_hit_test(), |el| {
+                                el.on_click(move |_, window, _| match c.area {
+                                    WindowControlArea::Min => window.minimize_window(),
+                                    WindowControlArea::Max => window.zoom_window(),
+                                    _ => window.remove_window(),
+                                })
+                            })
+                            .child(shape)
+                    })),
             )
             .into_any_element()
     }
