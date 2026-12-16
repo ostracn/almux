@@ -2,7 +2,6 @@ use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use gpui::WindowBackgroundAppearance;
-use locus::embedded_proxy::resolve_or_start_proxy;
 use locus::layout::compute_pane_grid_sizes;
 use locus::palette::{build_palette_entries, filter_palette, PaletteAction};
 use locus::terminal_input::{insert_cursor_marker, map_keystroke, AppShortcut, InputAction};
@@ -97,10 +96,6 @@ fn terminal_input_maps_printable_special_ctrl_and_app_shortcuts() {
     assert_eq!(
         map_keystroke("b", None, true, true, false),
         InputAction::Shortcut(AppShortcut::ToggleBoard)
-    );
-    assert_eq!(
-        map_keystroke("o", None, true, true, false),
-        InputAction::Shortcut(AppShortcut::ToggleOverview)
     );
     assert_eq!(
         map_keystroke("p", None, true, true, false),
@@ -244,44 +239,6 @@ fn cursor_marker_positions_accurately_including_utf8_and_mid_line() {
     assert_eq!(insert_cursor_marker("", 0), "█");
     // Multi-byte UTF-8 characters must not split codepoints.
     assert_eq!(insert_cursor_marker("λx→y", 2), "λx█→y");
-}
-
-#[test]
-fn embedded_proxy_reuses_live_port_or_starts_from_config() {
-    let dir = tempdir().unwrap();
-    let rt = tokio::runtime::Runtime::new().unwrap();
-
-    // 1. No config.toml and no existing proxy -> None.
-    let none = resolve_or_start_proxy(dir.path(), None, &rt);
-    assert_eq!(none.port(), None);
-
-    // 2. Live TCP listener -> reuses that port without spawning a new proxy.
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let live_port = listener.local_addr().unwrap().port();
-    let reused = resolve_or_start_proxy(dir.path(), Some(live_port), &rt);
-    assert_eq!(reused.port(), Some(live_port));
-    drop(listener);
-
-    // 3. Stale/closed port + valid config.toml -> starts embedded proxy on loopback.
-    let stale_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let stale_port = stale_listener.local_addr().unwrap().port();
-    drop(stale_listener);
-
-    std::fs::write(
-        dir.path().join("config.toml"),
-        "[[login]]\nname = \"work\"\ndir = \"~/.claude\"\n",
-    )
-    .unwrap();
-
-    let started = resolve_or_start_proxy(dir.path(), Some(stale_port), &rt);
-    let port = started
-        .port()
-        .expect("embedded proxy should start when config.toml exists");
-    assert_ne!(port, stale_port);
-    assert!(
-        std::net::TcpStream::connect(("127.0.0.1", port)).is_ok(),
-        "embedded proxy port {port} should accept loopback connections"
-    );
 }
 
 #[test]

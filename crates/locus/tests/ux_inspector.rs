@@ -1,11 +1,7 @@
-use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
 
 use locus::cli::parse_args;
-use locus::embedded_proxy::resolve_or_start_proxy;
 use locus::terminal_input::{map_keystroke, InputAction};
-use tempfile::tempdir;
 
 #[test]
 fn map_keystroke_handles_altgr_alt_fallback_shift_tab_ctrl_punctuation_and_shift_fallback() {
@@ -91,65 +87,6 @@ fn map_keystroke_handles_altgr_alt_fallback_shift_tab_ctrl_punctuation_and_shift
         map_keystroke("a", None, false, false, false),
         InputAction::WritePty(b"a".to_vec())
     );
-}
-
-#[test]
-fn embedded_proxy_handle_aborts_listener_on_drop_without_disturbing_reused_proxy() {
-    let dir = tempdir().unwrap();
-    std::fs::write(
-        dir.path().join("config.toml"),
-        "[[login]]\nname = \"work\"\ndir = \"~/.claude\"\n",
-    )
-    .unwrap();
-    let rt = tokio::runtime::Runtime::new().unwrap();
-
-    // Case 1: Owned embedded proxy must stop accepting connections once ProxyHandle is dropped.
-    let handle = resolve_or_start_proxy(dir.path(), None, &rt);
-    let port = handle
-        .port()
-        .expect("embedded proxy should start from config.toml");
-    let addr = SocketAddr::from(([127, 0, 0, 1], port));
-    assert!(
-        TcpStream::connect_timeout(&addr, Duration::from_millis(200)).is_ok(),
-        "embedded proxy must accept connections while ProxyHandle is alive"
-    );
-
-    drop(handle);
-    rt.block_on(async {
-        for _ in 0..10 {
-            tokio::task::yield_now().await;
-        }
-    });
-
-    let deadline = Instant::now() + Duration::from_millis(500);
-    let mut still_listening = true;
-    while Instant::now() < deadline {
-        if TcpStream::connect_timeout(&addr, Duration::from_millis(80)).is_err() {
-            still_listening = false;
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    assert!(
-        !still_listening,
-        "dropped ProxyHandle leaked its embedded proxy listener on 127.0.0.1:{port}"
-    );
-
-    // Case 2: Reused external proxy must remain reachable after ProxyHandle is dropped.
-    let external = TcpListener::bind("127.0.0.1:0").unwrap();
-    let ext_port = external.local_addr().unwrap().port();
-    let reused = resolve_or_start_proxy(dir.path(), Some(ext_port), &rt);
-    assert_eq!(reused.port(), Some(ext_port));
-    drop(reused);
-    assert!(
-        TcpStream::connect_timeout(
-            &SocketAddr::from(([127, 0, 0, 1], ext_port)),
-            Duration::from_millis(200)
-        )
-        .is_ok(),
-        "dropping a reused ProxyHandle must not close the external listener"
-    );
-    drop(external);
 }
 
 fn substitute_placeholder(tok: &str) -> String {

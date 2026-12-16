@@ -12,7 +12,7 @@ fn args(items: &[&str]) -> Vec<String> {
 }
 
 #[test]
-fn cli_parses_gui_mux_and_proxy_commands() {
+fn cli_parses_gui_and_mux_commands() {
     assert_eq!(parse_args(&args(&[])), Ok(Command::Gui));
     assert_eq!(
         parse_args(&args(&["new", "feat", "--worktree", "sidebar"])),
@@ -77,14 +77,9 @@ fn cli_parses_gui_mux_and_proxy_commands() {
         })
     );
     assert_eq!(parse_args(&args(&["skill"])), Ok(Command::Skill));
-    assert_eq!(
-        parse_args(&args(&["serve", "--port", "7878"])),
-        Ok(Command::Serve { port: 7878 })
-    );
-    assert_eq!(
-        parse_args(&args(&["status", "--json"])),
-        Ok(Command::Status { json: true })
-    );
+    // Proxy commands are gone: they are ordinary unknown commands now.
+    assert!(parse_args(&args(&["serve"])).is_err());
+    assert!(parse_args(&args(&["status", "--json"])).is_err());
     assert!(parse_args(&args(&["bogus"])).is_err());
     assert!(parse_args(&args(&["focus", "not-a-num", "2"])).is_err());
 }
@@ -452,10 +447,10 @@ fn cli_parses_board_set_ls_rm_and_clear_commands() {
 }
 
 #[test]
-fn skill_text_says_state_is_partly_persisted() {
+fn skill_text_says_state_is_in_memory_and_mentions_no_proxy() {
     use locus::cli::AGENT_SKILL_MARKDOWN as s;
-    assert!(!s.contains("purely in-memory"));
-    assert!(s.contains("locus.db"));
+    assert!(s.contains("in-memory"));
+    assert!(!s.contains("locus.db") && !s.to_lowercase().contains("proxy"));
     for cmd in [
         "locus board set",
         "locus board ls",

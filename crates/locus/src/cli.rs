@@ -5,9 +5,7 @@ use locus_mux::ipc::{IpcClient, IpcCommand, IpcResponse};
 use locus_mux::mailbox::{MailRecipient, MessageId};
 use locus_mux::workspace::{PaneId, SplitAxis, WorkspaceId};
 
-pub const DEFAULT_PORT: u16 = 7878;
-
-const USAGE: &str = "usage: locus | locus new [name] [--worktree <slug>] [--cwd <dir>] | locus split [--right|--down] | locus ls [--json] | locus focus <ws> <pane> | locus close <ws> <pane> | locus notify [--workspace <ws>] [--pane <pane>] [--title <t>] <body> | locus mail send [--workspace <ws>] [--from <pane>] --to <pane|all> [--subject <t>] <body> | locus mail inbox [--workspace <ws>] [--pane <pane>] [--unread] [--json] | locus mail ack [--workspace <ws>] [--pane <pane>] <id> | locus board set [--workspace <ws>] [--pane <pane>] [--pin] <key> <value> | locus board ls [--workspace <ws>] [--json] | locus board rm [--workspace <ws>] <key> | locus board clear [--workspace <ws>] | locus diff [path] | locus hook [--json] | locus skill | locus serve [--port N] | locus status [--json]";
+const USAGE: &str = "usage: locus | locus new [name] [--worktree <slug>] [--cwd <dir>] | locus split [--right|--down] | locus ls [--json] | locus focus <ws> <pane> | locus close <ws> <pane> | locus notify [--workspace <ws>] [--pane <pane>] [--title <t>] <body> | locus mail send [--workspace <ws>] [--from <pane>] --to <pane|all> [--subject <t>] <body> | locus mail inbox [--workspace <ws>] [--pane <pane>] [--unread] [--json] | locus mail ack [--workspace <ws>] [--pane <pane>] <id> | locus board set [--workspace <ws>] [--pane <pane>] [--pin] <key> <value> | locus board ls [--workspace <ws>] [--json] | locus board rm [--workspace <ws>] <key> | locus board clear [--workspace <ws>] | locus diff [path] | locus hook [--json] | locus skill";
 
 pub const AGENT_SKILL_MARKDOWN: &str = r#"---
 name: locus-tools
@@ -16,7 +14,7 @@ description: Coordinate multi-pane agent work inside locus using the workspace w
 
 # locus Agent Tools
 
-Every pane spawned by `locus` receives `LOCUS_HOME`, `LOCUS_WORKSPACE`, and `LOCUS_PANE`. Use the `locus` CLI directly from your shell to coordinate with sibling panes in the same workspace (the whiteboard and mailbox are in-memory and are lost when locus exits; the proxy keeps login usage and session accounting in locus.db under the Locus home).
+Every pane spawned by `locus` receives `LOCUS_HOME`, `LOCUS_WORKSPACE`, and `LOCUS_PANE`. Use the `locus` CLI directly from your shell to coordinate with sibling panes in the same workspace (the whiteboard and mailbox are in-memory and are lost when locus exits).
 
 ## Workspace Whiteboard (shared scratchpad & context)
 - Read shared workspace context: `locus board ls --json`
@@ -108,12 +106,6 @@ pub enum Command {
         json: bool,
     },
     Skill,
-    Serve {
-        port: u16,
-    },
-    Status {
-        json: bool,
-    },
 }
 
 pub fn parse_args(args: &[String]) -> Result<Command, String> {
@@ -153,12 +145,6 @@ pub fn parse_args(args: &[String]) -> Result<Command, String> {
             json: rest.contains(&"--json"),
         }),
         ["skill"] => Ok(Command::Skill),
-        ["serve"] => Ok(Command::Serve { port: DEFAULT_PORT }),
-        ["serve", "--port", p] => Ok(Command::Serve {
-            port: p.parse().map_err(|_| USAGE.to_string())?,
-        }),
-        ["status"] => Ok(Command::Status { json: false }),
-        ["status", "--json"] => Ok(Command::Status { json: true }),
         _ => Err(USAGE.to_string()),
     }
 }
