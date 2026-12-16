@@ -288,6 +288,7 @@ impl ZmuxView {
                                         }
                                         pane.title = title;
                                     }
+                                    OscEvent::Cwd(_) => {}
                                     OscEvent::Notification { title, body } => {
                                         pane.notification =
                                             Some(zmux_mux::workspace::Notification { title, body });
