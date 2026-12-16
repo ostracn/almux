@@ -1,5 +1,5 @@
 //! Feed posts must never overwrite or unpin an entry they did not create.
-use locus_mux::workspace::WorkspaceManager;
+use zmux_mux::workspace::WorkspaceManager;
 use std::path::PathBuf;
 
 #[test]

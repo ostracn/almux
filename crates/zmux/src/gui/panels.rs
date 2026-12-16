@@ -1,0 +1,594 @@
+use gpui::{div, prelude::*, px, rgba, Context, MouseButton};
+use zmux_mux::workspace::{Workspace, WorkspaceId};
+
+use crate::gui::{feed_view, LocusView};
+use crate::logo::logo_rects;
+use crate::palette::{build_palette_entries, filter_palette, MAX_VISIBLE_PALETTE_ITEMS};
+use crate::theme::{Radius, Space};
+
+/// Monotone, pixel-snapped Architectural L mark (titlebar brand glyph).
+pub(super) fn render_locus_mark(color: gpui::Rgba, size: f32) -> gpui::AnyElement {
+    let stroke = (size / 16.0).round().max(1.0);
+    div()
+        .relative()
+        .flex_shrink_0()
+        .w(px(size))
+        .h(px(size))
+        .children(logo_rects(size, stroke).into_iter().map(move |r| {
+            div()
+                .absolute()
+                .left(px(r.left))
+                .top(px(r.top))
+                .w(px(r.width))
+                .h(px(r.height))
+                .rounded(px(stroke / 2.0))
+                .bg(color)
+        }))
+        .into_any_element()
+}
+
+impl LocusView {
+    pub(super) fn render_palette_overlay(
+        &self,
+        workspaces: &[Workspace],
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let t = self.theme;
+        let all = build_palette_entries(workspaces);
+        let matches: Vec<_> = filter_palette(&all, &self.palette_query)
+            .into_iter()
+            .take(MAX_VISIBLE_PALETTE_ITEMS)
+            .cloned()
+            .collect();
+        let selected = self.palette_selected.min(matches.len().saturating_sub(1));
+        let query_display = if self.palette_query.is_empty() {
+            "Type a command, workspace, or pane... (Esc to close)".to_string()
+        } else {
+            format!("{}█", self.palette_query)
+        };
+
+        div()
+            .absolute()
+            .top(px(0.))
+            .left(px(0.))
+            .size_full()
+            .bg(rgba(0x00000088))
+            .flex()
+            .justify_center()
+            .pt(px(72.))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.show_palette = false;
+                    this.palette_query.clear();
+                    cx.notify();
+                }),
+            )
+            .child(
+                div()
+                    .w(px(560.))
+                    .max_h(px(460.))
+                    .bg(t.bg_panel())
+                    .border_1()
+                    .border_color(t.border_focus())
+                    .rounded(Radius::lg())
+                    .p(Space::md())
+                    .flex()
+                    .flex_col()
+                    .gap(Space::sm())
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|_, _, _, cx| {
+                            cx.stop_propagation();
+                        }),
+                    )
+                    .child(
+                        div()
+                            .px(Space::md())
+                            .py(Space::sm())
+                            .rounded(Radius::md())
+                            .bg(t.bg_card())
+                            .border_1()
+                            .border_color(t.border_focus())
+                            .text_sm()
+                            .text_color(if self.palette_query.is_empty() {
+                                t.text_muted()
+                            } else {
+                                t.text_primary()
+                            })
+                            .child(query_display),
+                    )
+                    .child(
+                        div()
+                            .id("palette-list")
+                            .flex_1()
+                            .overflow_y_scroll()
+                            .flex()
+                            .flex_col()
+                            .gap(Space::xs())
+                            .children(matches.into_iter().enumerate().map(|(idx, entry)| {
+                                let is_sel = idx == selected;
+                                let action = entry.action.clone();
+                                div()
+                                    .px(Space::md())
+                                    .py(Space::sm())
+                                    .rounded(Radius::md())
+                                    .bg(if is_sel {
+                                        t.bg_card_active()
+                                    } else {
+                                        t.bg_card()
+                                    })
+                                    .border_1()
+                                    .border_color(if is_sel {
+                                        t.border_focus()
+                                    } else {
+                                        t.border()
+                                    })
+                                    .cursor_pointer()
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |this, _, window, cx| {
+                                            cx.stop_propagation();
+                                            this.execute_palette_action(action.clone(), window, cx);
+                                        }),
+                                    )
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .gap(px(2.))
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(t.text_primary())
+                                                    .child(entry.title),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(t.text_muted())
+                                                    .child(entry.subtitle),
+                                            ),
+                                    )
+                                    .when_some(entry.shortcut, |el, sc| {
+                                        el.child(
+                                            div()
+                                                .px(Space::xs())
+                                                .py(px(2.))
+                                                .rounded(Radius::sm())
+                                                .bg(t.bg_base())
+                                                .border_1()
+                                                .border_color(t.border())
+                                                .text_xs()
+                                                .text_color(t.text_muted())
+                                                .child(sc),
+                                        )
+                                    })
+                            })),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    pub(super) fn render_board_drawer(
+        &self,
+        active_ws: Option<&Workspace>,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let t = self.theme;
+        let board_ws_id = active_ws.map(|w| w.id);
+        let mut entries: Vec<_> = active_ws
+            .map(|w| w.whiteboard.values().cloned().collect())
+            .unwrap_or_default();
+        let feed_rows = feed_view::parse_feed_entries(&entries);
+        entries.retain(|e| !feed_view::is_feed_key(&e.key));
+        entries.sort_by(|a, b| b.pinned.cmp(&a.pinned).then_with(|| a.key.cmp(&b.key)));
+        let feed_section = feed_view::render_feed_section(t, &feed_rows, self.feed_filter, cx);
+
+        div()
+            .id("board-scroll")
+            .w(px(340.))
+            .flex_shrink_0()
+            .h_full()
+            .overflow_y_scroll()
+            .bg(t.bg_panel())
+            .border_l_1()
+            .border_color(t.border())
+            .p(Space::md())
+            .flex()
+            .flex_col()
+            .gap(Space::sm())
+            .text_xs()
+            .child(
+                div()
+                    .pb(Space::xs())
+                    .flex()
+                    .flex_row()
+                    .justify_between()
+                    .items_center()
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(t.text_primary())
+                            .child(format!("Whiteboard ({})", entries.len())),
+                    )
+                    .when_some(board_ws_id, |el, ws_id| {
+                        el.child(
+                            div()
+                                .px(Space::sm())
+                                .py(px(2.))
+                                .rounded(Radius::sm())
+                                .bg(t.bg_card())
+                                .border_1()
+                                .border_color(t.border())
+                                .text_color(t.text_muted())
+                                .cursor_pointer()
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, _, _, cx| {
+                                        let mut mgr =
+                                            this.manager.lock().unwrap_or_else(|e| e.into_inner());
+                                        let _ = mgr.whiteboard_clear(ws_id);
+                                        drop(mgr);
+                                        cx.notify();
+                                    }),
+                                )
+                                .child("Clear"),
+                        )
+                    }),
+            )
+            .when(entries.is_empty() && feed_rows.is_empty(), |el| {
+                el.child(
+                    div()
+                        .text_color(t.text_muted())
+                        .child("Empty — run `locus board set <key> <value>` from any pane."),
+                )
+            })
+            .children(entries.into_iter().map(|entry| {
+                let pin_label = if entry.pinned { "unpin" } else { "pin" };
+                let key_for_pin = entry.key.clone();
+                let val_for_pin = entry.value.clone();
+                let author_for_pin = entry.author_pane;
+                let next_pinned = !entry.pinned;
+                let key_for_rm = entry.key.clone();
+                let meta = match entry.author_pane {
+                    Some(pid) => format!("r{} · p{pid}", entry.revision),
+                    None => format!("r{}", entry.revision),
+                };
+                div()
+                    .p(Space::sm())
+                    .rounded(Radius::md())
+                    .bg(t.bg_card())
+                    .border_1()
+                    .border_color(if entry.pinned {
+                        t.border_focus()
+                    } else {
+                        t.border()
+                    })
+                    .flex()
+                    .flex_col()
+                    .gap(Space::xs())
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .justify_between()
+                            .items_center()
+                            .child(div().text_color(t.text_primary()).child(entry.key))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .gap(Space::xs())
+                                    .text_color(t.text_muted())
+                                    .child(meta)
+                                    .when_some(board_ws_id, |el, ws_id| {
+                                        el.child(
+                                            div()
+                                                .px(Space::xs())
+                                                .cursor_pointer()
+                                                .on_mouse_down(
+                                                    MouseButton::Left,
+                                                    cx.listener(move |this, _, _, cx| {
+                                                        cx.stop_propagation();
+                                                        let mut mgr = this
+                                                            .manager
+                                                            .lock()
+                                                            .unwrap_or_else(|e| e.into_inner());
+                                                        let _ = mgr.whiteboard_set(
+                                                            ws_id,
+                                                            key_for_pin.clone(),
+                                                            val_for_pin.clone(),
+                                                            author_for_pin,
+                                                            next_pinned,
+                                                        );
+                                                        drop(mgr);
+                                                        cx.notify();
+                                                    }),
+                                                )
+                                                .child(pin_label),
+                                        )
+                                        .child(
+                                            div()
+                                                .px(Space::xs())
+                                                .cursor_pointer()
+                                                .on_mouse_down(
+                                                    MouseButton::Left,
+                                                    cx.listener(move |this, _, _, cx| {
+                                                        cx.stop_propagation();
+                                                        let mut mgr = this
+                                                            .manager
+                                                            .lock()
+                                                            .unwrap_or_else(|e| e.into_inner());
+                                                        let _ = mgr
+                                                            .whiteboard_delete(ws_id, &key_for_rm);
+                                                        drop(mgr);
+                                                        cx.notify();
+                                                    }),
+                                                )
+                                                .child("x"),
+                                        )
+                                    }),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .font_family("Consolas")
+                            .text_color(t.text_secondary())
+                            .child(entry.value),
+                    )
+            }))
+            .children(feed_section)
+            .into_any_element()
+    }
+
+    pub(super) fn render_diff_drawer(&self, active_ws: Option<&Workspace>) -> gpui::AnyElement {
+        let t = self.theme;
+        let files = active_ws
+            .and_then(|w| w.git.as_ref())
+            .map(|g| g.files.clone())
+            .unwrap_or_default();
+        let diff_lines: Vec<String> = active_ws
+            .and_then(|w| w.git.as_ref())
+            .map(|g| {
+                g.unified_diff
+                    .lines()
+                    .take(300)
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        div()
+            .id("diff-scroll")
+            .w(px(380.))
+            .flex_shrink_0()
+            .h_full()
+            .overflow_y_scroll()
+            .bg(t.bg_panel())
+            .border_l_1()
+            .border_color(t.border())
+            .p(Space::md())
+            .flex()
+            .flex_col()
+            .gap(Space::xs())
+            .font_family("Consolas")
+            .text_xs()
+            .child(
+                div()
+                    .pb(Space::xs())
+                    .text_sm()
+                    .text_color(t.text_primary())
+                    .child(format!("Git Diff ({} files)", files.len())),
+            )
+            .when(!files.is_empty(), |el| {
+                el.child(
+                    div()
+                        .p(Space::sm())
+                        .rounded(Radius::md())
+                        .bg(t.bg_card())
+                        .border_1()
+                        .border_color(t.border())
+                        .flex()
+                        .flex_col()
+                        .gap(px(3.))
+                        .children(files.into_iter().map(|f| {
+                            div()
+                                .flex()
+                                .flex_row()
+                                .justify_between()
+                                .child(div().text_color(t.text_primary()).child(f.path))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .gap(Space::xs())
+                                        .child(
+                                            div()
+                                                .text_color(t.diff_add())
+                                                .child(format!("+{}", f.insertions)),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_color(t.diff_del())
+                                                .child(format!("-{}", f.deletions)),
+                                        ),
+                                )
+                        })),
+                )
+            })
+            .children(diff_lines.into_iter().map(|line| {
+                let color = if line.starts_with('+') {
+                    t.diff_add()
+                } else if line.starts_with('-') {
+                    t.diff_del()
+                } else if line.starts_with("@@") {
+                    t.diff_hunk()
+                } else {
+                    t.text_muted()
+                };
+                div().whitespace_nowrap().text_color(color).child(line)
+            }))
+            .into_any_element()
+    }
+
+    pub(super) fn render_sidebar(
+        &self,
+        workspaces: &[Workspace],
+        active_ws_id: Option<WorkspaceId>,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let t = self.theme;
+        div()
+            .w(px(248.))
+            .flex_shrink_0()
+            .h_full()
+            .bg(t.bg_sidebar())
+            .border_r_1()
+            .border_color(t.border())
+            .flex()
+            .flex_col()
+            .justify_between()
+            .child(
+                div()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .flex()
+                    .flex_col()
+                    .p(Space::sm())
+                    .gap(Space::sm())
+                    .child(
+                        div()
+                            .px(Space::xs())
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .text_xs()
+                            .text_color(t.text_muted())
+                            .child("WORKSPACES")
+                            .child(format!("{}", workspaces.len())),
+                    )
+                    .child(
+                        div()
+                            .id("sidebar-scroll")
+                            .flex_1()
+                            .overflow_y_scroll()
+                            .flex()
+                            .flex_col()
+                            .gap(Space::xs())
+                            .children(workspaces.iter().map(|ws| {
+                                let ws_id = ws.id;
+                                let is_active = Some(ws_id) == active_ws_id;
+                                let has_unread =
+                                    ws.panes.values().any(|p| p.notification.is_some());
+                                let branch = ws
+                                    .git
+                                    .as_ref()
+                                    .and_then(|g| g.branch.clone())
+                                    .or_else(|| ws.worktree_branch.clone())
+                                    .unwrap_or_else(|| "no-git".to_string());
+                                let diff_label = ws.git.as_ref().map_or_else(
+                                    || "+0 / -0".to_string(),
+                                    |g| format!("+{} / -{}", g.insertions, g.deletions),
+                                );
+
+                                div()
+                                    .p(Space::sm())
+                                    .rounded(Radius::md())
+                                    .bg(if is_active {
+                                        t.bg_card_active()
+                                    } else {
+                                        t.bg_card()
+                                    })
+                                    .border_1()
+                                    .border_color(if has_unread {
+                                        t.notify()
+                                    } else if is_active {
+                                        t.border_focus()
+                                    } else {
+                                        t.border()
+                                    })
+                                    .cursor_pointer()
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |this, _, window, cx| {
+                                            let mut mgr = this
+                                                .manager
+                                                .lock()
+                                                .unwrap_or_else(|e| e.into_inner());
+                                            let _ = mgr.select_workspace(ws_id);
+                                            drop(mgr);
+                                            window.focus(&this.focus_handle, cx);
+                                            cx.notify();
+                                        }),
+                                    )
+                                    .flex()
+                                    .flex_col()
+                                    .gap(Space::xs())
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_row()
+                                            .justify_between()
+                                            .text_xs()
+                                            .text_color(t.text_primary())
+                                            .child(ws.name.clone())
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .flex_row()
+                                                    .gap(Space::xs())
+                                                    .text_color(t.text_muted())
+                                                    .child(format!("{}p", ws.panes.len()))
+                                                    .child(
+                                                        div()
+                                                            .px(px(3.))
+                                                            .cursor_pointer()
+                                                            .on_mouse_down(
+                                                                MouseButton::Left,
+                                                                cx.listener(
+                                                                    move |this, _, window, cx| {
+                                                                        cx.stop_propagation();
+                                                                        this.close_workspace_by_id(
+                                                                            ws_id, window, cx,
+                                                                        );
+                                                                    },
+                                                                ),
+                                                            )
+                                                            .child("x"),
+                                                    ),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_row()
+                                            .justify_between()
+                                            .text_xs()
+                                            .child(div().text_color(t.text_muted()).child(branch))
+                                            .child(
+                                                div()
+                                                    .text_color(t.diff_add())
+                                                    .cursor_pointer()
+                                                    .on_mouse_down(
+                                                        MouseButton::Left,
+                                                        cx.listener(|this, _, _, cx| {
+                                                            cx.stop_propagation();
+                                                            this.show_diff = !this.show_diff;
+                                                            cx.notify();
+                                                        }),
+                                                    )
+                                                    .child(diff_label),
+                                            ),
+                                    )
+                            })),
+                    ),
+            )
+            .into_any_element()
+    }
+}

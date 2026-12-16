@@ -1,9 +1,9 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use locus_mux::ipc::{IpcClient, IpcCommand, IpcResponse, IpcServer};
-use locus_mux::mailbox::{MailRecipient, MAX_BODY_BYTES, MAX_MESSAGES_PER_WORKSPACE};
-use locus_mux::workspace::{SplitAxis, WorkspaceManager};
+use zmux_mux::ipc::{IpcClient, IpcCommand, IpcResponse, IpcServer};
+use zmux_mux::mailbox::{MailRecipient, MAX_BODY_BYTES, MAX_MESSAGES_PER_WORKSPACE};
+use zmux_mux::workspace::{SplitAxis, WorkspaceManager};
 use tempfile::tempdir;
 
 #[test]

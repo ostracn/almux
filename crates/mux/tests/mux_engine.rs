@@ -2,10 +2,10 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::sync::{Arc, Mutex};
 
-use locus_mux::git::{allocate_worktree, inspect_git};
-use locus_mux::ipc::{IpcClient, IpcCommand, IpcResponse, IpcServer};
-use locus_mux::osc::{OscEvent, OscParser};
-use locus_mux::workspace::{
+use zmux_mux::git::{allocate_worktree, inspect_git};
+use zmux_mux::ipc::{IpcClient, IpcCommand, IpcResponse, IpcServer};
+use zmux_mux::osc::{OscEvent, OscParser};
+use zmux_mux::workspace::{
     detect_agent_from_hint, pane_env, AgentKind, SplitAxis, WorkspaceManager,
 };
 use tempfile::tempdir;

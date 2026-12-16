@@ -1,4 +1,4 @@
-use locus_feed::{entry_key, parse_hook, redact, to_value, Outcome};
+use zmux_feed::{entry_key, parse_hook, redact, to_value, Outcome};
 use serde_json::{json, Value};
 
 struct Lcg(u64);

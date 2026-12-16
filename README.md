@@ -57,13 +57,13 @@ locus skill                                                        # Print agent
 
 ## Tool-use feed
 
-Install the opt-in Claude Code plugin in `plugins/locus-feed` (for example `claude plugin install` from a marketplace that lists it, or `claude --plugin-dir plugins/locus-feed`). It runs `locus hook` before and after every tool call.
+Install the opt-in Claude Code plugin in `plugins/zmux-feed` (for example `claude plugin install` from a marketplace that lists it, or `claude --plugin-dir plugins/zmux-feed`). It runs `locus hook` before and after every tool call.
 
 Each call is posted to the workspace whiteboard as `feed/<pane>/<seq>` with the tool name, a one-line summary, the outcome and a timestamp, and shows in the board drawer's Feed section, grouped by pane with a pane filter. Credentials in the summary (API keys, bearer tokens, cookies, `auth.json` contents, secret-named variables) are redacted before posting. Entries live only in memory and are gone when Locus exits. The hook never blocks the agent: it always exits 0.
 
 ### Codex and agy
 
-The same hook works for other agents through template files in `plugins/locus-feed`.
+The same hook works for other agents through template files in `plugins/zmux-feed`.
 
 - Codex: copy `codex/hooks.json` to `$CODEX_HOME/hooks.json` (or `~/.codex/hooks.json`), merging it if one exists, then trust the hooks with `/hooks` inside Codex. The Codex PostToolUse payload is documented but has not been captured from a real session yet; only PreToolUse is verified.
 - agy: put `agy/hooks.json` at `.agents/hooks.json`. It runs `locus hook --json`, which prints `{}` on stdout because agy requires a JSON object from hook commands.

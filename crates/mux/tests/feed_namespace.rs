@@ -2,9 +2,9 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use locus_mux::ipc::{IpcClient, IpcCommand, IpcResponse, IpcServer};
-use locus_mux::whiteboard::MAX_WHITEBOARD_ENTRIES;
-use locus_mux::workspace::WorkspaceManager;
+use zmux_mux::ipc::{IpcClient, IpcCommand, IpcResponse, IpcServer};
+use zmux_mux::whiteboard::MAX_WHITEBOARD_ENTRIES;
+use zmux_mux::workspace::WorkspaceManager;
 use tempfile::tempdir;
 
 fn setup() -> (WorkspaceManager, u64, u64) {

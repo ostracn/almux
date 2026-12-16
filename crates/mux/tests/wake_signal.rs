@@ -1,7 +1,7 @@
 use std::time::Duration;
 
-use locus_mux::wake::Wake;
-use locus_mux::workspace::WorkspaceManager;
+use zmux_mux::wake::Wake;
+use zmux_mux::workspace::WorkspaceManager;
 use tokio::time::timeout;
 
 const SHORT: Duration = Duration::from_millis(150);

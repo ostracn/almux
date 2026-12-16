@@ -1,5 +1,5 @@
 [package]
-name = "locus-mux"
+name = "zmux-mux"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

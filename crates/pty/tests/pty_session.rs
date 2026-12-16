@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
-use locus_mux::osc::OscEvent;
-use locus_pty::{render_ansi_spans, CellColor, PtyConfig, PtySession};
+use zmux_mux::osc::OscEvent;
+use zmux_pty::{render_ansi_spans, CellColor, PtyConfig, PtySession};
 use tempfile::tempdir;
 
 #[test]
@@ -191,7 +191,7 @@ fn pty_session_tracks_dirty_generation_and_bounded_scrollback() {
 
 #[tokio::test]
 async fn pty_output_wakes_signal_and_idle_pty_stays_silent() {
-    use locus_mux::wake::Wake;
+    use zmux_mux::wake::Wake;
     let wake = Wake::new();
     let dir = tempdir().unwrap();
     #[cfg(windows)]

@@ -1,0 +1,76 @@
+use std::collections::BTreeMap;
+
+use zmux_mux::workspace::{PaneId, SplitAxis, SplitNode};
+
+const MIN_PANE_WIDTH_PX: f32 = 380.0;
+const MIN_PANE_HEIGHT_PX: f32 = 220.0;
+const PANE_HEADER_PX: f32 = 28.0;
+const PANE_PADDING_PX: f32 = 16.0;
+const SPLIT_GAP_PX: f32 = 6.0;
+const CELL_WIDTH_PX: f32 = 7.5;
+const CELL_HEIGHT_PX: f32 = 16.0;
+
+/// Compute `(cols, rows)` for every leaf pane in `layout` given the available
+/// canvas pixel dimensions. Respects pane minimum dimensions and clamps safely
+/// against `NaN`, infinite, or negative bounds.
+pub fn compute_pane_grid_sizes(
+    layout: &SplitNode,
+    canvas_width_px: f32,
+    canvas_height_px: f32,
+) -> BTreeMap<PaneId, (u16, u16)> {
+    let w = sanitize_dim(canvas_width_px, MIN_PANE_WIDTH_PX);
+    let h = sanitize_dim(canvas_height_px, MIN_PANE_HEIGHT_PX);
+    let mut out = BTreeMap::new();
+    walk(layout, w, h, &mut out);
+    out
+}
+
+fn sanitize_dim(value: f32, min: f32) -> f32 {
+    if !value.is_finite() || value < min {
+        min
+    } else {
+        value
+    }
+}
+
+fn px_to_cells(width_px: f32, height_px: f32) -> (u16, u16) {
+    let inner_w = (width_px - PANE_PADDING_PX).max(150.0);
+    let inner_h = (height_px - PANE_HEADER_PX - PANE_PADDING_PX).max(96.0);
+    let cols = (inner_w / CELL_WIDTH_PX).floor().clamp(20.0, 400.0) as u16;
+    let rows = (inner_h / CELL_HEIGHT_PX).floor().clamp(6.0, 150.0) as u16;
+    (cols, rows)
+}
+
+fn walk(node: &SplitNode, width_px: f32, height_px: f32, out: &mut BTreeMap<PaneId, (u16, u16)>) {
+    match node {
+        SplitNode::Leaf(pid) => {
+            let eff_w = width_px.max(MIN_PANE_WIDTH_PX);
+            let eff_h = height_px.max(MIN_PANE_HEIGHT_PX);
+            out.insert(*pid, px_to_cells(eff_w, eff_h));
+        }
+        SplitNode::Split {
+            axis,
+            ratio,
+            first,
+            second,
+        } => {
+            let r = if ratio.is_finite() {
+                ratio.clamp(0.1, 0.9)
+            } else {
+                0.5
+            };
+            match axis {
+                SplitAxis::Horizontal => {
+                    let avail = (width_px - SPLIT_GAP_PX).max(0.0);
+                    walk(first, avail * r, height_px, out);
+                    walk(second, avail * (1.0 - r), height_px, out);
+                }
+                SplitAxis::Vertical => {
+                    let avail = (height_px - SPLIT_GAP_PX).max(0.0);
+                    walk(first, width_px, avail * r, out);
+                    walk(second, width_px, avail * (1.0 - r), out);
+                }
+            }
+        }
+    }
+}

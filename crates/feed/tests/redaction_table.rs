@@ -1,4 +1,4 @@
-use locus_feed::redact;
+use zmux_feed::redact;
 
 fn aws(prefix: &str) -> String {
     format!("{prefix}IOSFODNN7EXAMPLE")
@@ -143,7 +143,7 @@ fn innocuous_commands_are_unchanged() {
         "git clone git@github.com:user/repo.git",
         "curl https://example.com/a@b:c",
         "echo hello",
-        "rm -rf build && cargo test -p locus-feed",
+        "rm -rf build && cargo test -p zmux-feed",
         "tail -n 5 file.log",
         "tool --passthrough x",
         "curl -u",
