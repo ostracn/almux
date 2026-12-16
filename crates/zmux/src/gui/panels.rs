@@ -2,26 +2,26 @@ use gpui::{canvas, div, point, prelude::*, px, rgba, Context, MouseButton, PathB
 use zmux_mux::workspace::{Workspace, WorkspaceId};
 
 use crate::gui::{feed_view, ZmuxView};
-use crate::logo::{LOGO_GRID, LOGO_STROKE, MARK_STROKES};
+use crate::logo::snapped_pieces;
 use crate::palette::{build_palette_entries, filter_palette, MAX_VISIBLE_PALETTE_ITEMS};
 use crate::theme::{Radius, Space};
 
-/// Single-colour Z-in-brackets mark (titlebar brand glyph), stroked as GPUI paths.
+/// Single-colour ribbon Z (titlebar brand glyph): three filled GPUI paths.
 pub(super) fn render_zmux_mark(color: gpui::Rgba, size: f32) -> gpui::AnyElement {
     canvas(
         |_, _, _| (),
         move |bounds, _, window, _| {
-            let k = f32::from(bounds.size.width) / LOGO_GRID;
-            for stroke in &MARK_STROKES {
-                let mut b = PathBuilder::stroke(px(LOGO_STROKE * k));
-                for (i, &(x, y)) in stroke.iter().enumerate() {
-                    let at = bounds.origin + point(px(x * k), px(y * k));
+            for piece in snapped_pieces(f32::from(bounds.size.width)) {
+                let mut b = PathBuilder::fill();
+                for (i, &(x, y)) in piece.iter().enumerate() {
+                    let at = bounds.origin + point(px(x), px(y));
                     if i == 0 {
                         b.move_to(at);
                     } else {
                         b.line_to(at);
                     }
                 }
+                b.close();
                 if let Ok(path) = b.build() {
                     window.paint_path(path, color);
                 }

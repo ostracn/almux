@@ -1,52 +1,55 @@
-use zmux::logo::{LOGO_GRID, LOGO_STROKE, MARK_STROKES};
+use zmux::logo::{snapped_pieces, BAR, GAP, LOGO_GRID, MARK_PIECES};
 
 #[test]
-fn mark_has_two_brackets_and_two_z_strokes() {
-    assert_eq!(MARK_STROKES.len(), 4);
-    for s in &MARK_STROKES {
-        assert_eq!(s.len(), 4, "every stroke is a 3-segment polyline");
-    }
-}
-
-#[test]
-fn every_stroke_stays_inside_the_box_including_its_weight() {
-    let half = LOGO_STROKE / 2.0;
-    for s in &MARK_STROKES {
-        for &(x, y) in s {
-            assert!(x - half >= 0.0 && x + half <= LOGO_GRID, "x {x} out of box");
-            assert!(y - half >= 0.0 && y + half <= LOGO_GRID, "y {y} out of box");
+fn mark_is_three_filled_pieces_inside_the_grid() {
+    assert_eq!(MARK_PIECES.len(), 3);
+    for q in &MARK_PIECES {
+        for &(x, y) in q {
+            assert!((0.0..=LOGO_GRID).contains(&x) && (0.0..=LOGO_GRID).contains(&y));
         }
     }
 }
 
 #[test]
-fn brackets_mirror_each_other_about_the_vertical_axis() {
-    let (l, r) = (MARK_STROKES[0], MARK_STROKES[1]);
-    for (a, b) in l.iter().zip(&r) {
-        assert_eq!(a.0, LOGO_GRID - b.0);
-        assert_eq!(a.1, b.1);
-    }
-    // each bracket is vertically symmetric about the grid centre
-    for s in [l, r] {
-        for (a, b) in s.iter().zip(s.iter().rev()) {
-            assert_eq!(a.1, LOGO_GRID - b.1);
-            assert_eq!(a.0, b.0);
-        }
+fn diagonal_ends_sit_one_gap_from_the_bars() {
+    let [top, bottom, diag] = MARK_PIECES;
+    assert_eq!(top[0], (60.0, 60.0));
+    assert_eq!(top[2].1 - top[0].1, BAR);
+    assert_eq!(bottom[2].1 - bottom[0].1, BAR);
+    assert_eq!(diag[0].1 - top[2].1, GAP, "gap under the top bar");
+    assert_eq!(bottom[0].1 - diag[2].1, GAP, "gap over the bottom bar");
+    assert_eq!(diag[0].1, diag[1].1);
+    assert_eq!(diag[2].1, diag[3].1);
+    assert!(
+        diag[1].0 > diag[0].0 && diag[0].0 > diag[3].0,
+        "leans like a Z"
+    );
+}
+
+#[test]
+fn snapped_pieces_keep_whole_pixel_gaps_at_every_small_size() {
+    for size in [12.0_f32, 14.0, 16.0, 18.0, 20.0, 24.0, 32.0, 48.0] {
+        let [top, bottom, diag] = snapped_pieces(size);
+        assert_eq!(top[0].1, 0.0);
+        assert_eq!(
+            bottom[2].1, size,
+            "bottom bar ends on the box edge at {size}"
+        );
+        let (g1, g2) = (diag[0].1 - top[2].1, bottom[0].1 - diag[2].1);
+        assert!(
+            g1 >= 1.0 && g1 == g1.round() && g1 == g2,
+            "gap {g1}/{g2} at {size}"
+        );
+        assert!(
+            diag.iter().all(|p| p.0 >= 0.0 && p.0 <= size),
+            "x inside box at {size}"
+        );
     }
 }
 
 #[test]
-fn z_strokes_are_z_shaped_same_size_and_inside_the_brackets() {
-    for s in &MARK_STROKES[2..] {
-        assert_eq!(s[0].1, s[1].1, "top bar horizontal");
-        assert_eq!(s[2].1, s[3].1, "bottom bar horizontal");
-        assert_eq!(s[0].0, s[2].0, "diagonal starts under the top bar start");
-        assert_eq!(s[1].0, s[3].0);
-        assert!(s[1].0 > s[0].0 && s[3].1 > s[1].1);
-        let (min_x, max_x) = (MARK_STROKES[0][0].0, MARK_STROKES[1][0].0);
-        assert!(s.iter().all(|p| p.0 > min_x + 1.0 && p.0 < max_x - 1.0));
-    }
-    let (a, b) = (MARK_STROKES[2], MARK_STROKES[3]);
-    assert_eq!(a[1].0 - a[0].0, b[1].0 - b[0].0);
-    assert_eq!(a[2].1 - a[0].1, b[2].1 - b[0].1);
+fn at_16_px_bars_are_4_and_gaps_are_1() {
+    let [top, bottom, diag] = snapped_pieces(16.0);
+    assert_eq!((top[2].1, bottom[0].1), (4.0, 12.0));
+    assert_eq!((diag[0].1, diag[2].1), (5.0, 11.0));
 }
