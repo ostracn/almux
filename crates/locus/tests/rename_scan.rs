@@ -8,42 +8,8 @@ const ALLOWED: &[(&str, &[&str])] = &[
         "crates/mux/src/git.rs",
         &["\"almux/{clean}\"", "\"almux-{clean}\""],
     ),
-    (
-        "crates/pool/src/config.rs",
-        &["ALMUX_HOME", ".almux", "almux.db"],
-    ),
-    (
-        "crates/locus/src/main.rs",
-        &["ALMUX_HOME", "ALMUX_UPSTREAM", "x-almux-key"],
-    ),
-    ("crates/locus/src/embedded_proxy.rs", &["ALMUX_UPSTREAM"]),
-    ("crates/creds/src/refresh.rs", &["ALMUX_HOME", "\"ALMUX_\""]),
-    (
-        "crates/proxy/src/compaction.rs",
-        &["ALMUX_ALMNC", "concat!(\"almux \""],
-    ),
-    (
-        "crates/proxy/src/server.rs",
-        &[
-            "x-almux-",
-            "ALMUX_API_RATES",
-            "[almux previous call]",
-            "ALMUX_MAILBOX_DIR",
-            "plugins/almux",
-            "almux-startup-v1",
-            "ALMUX_HOME",
-        ],
-    ),
-    (
-        "crates/proxy/src/startup.rs",
-        &[
-            "ALMUX_PYTHON",
-            "ALMUX_MAILBOX_DIR",
-            "ALMUX_ALMNC",
-            "plugins/almux",
-            "x-almux-startup",
-        ],
-    ),
+    ("crates/locus/src/home.rs", &["ALMUX_HOME", ".almux"]),
+    ("crates/locus/src/main.rs", &["ALMUX_HOME"]),
     (
         "README.md",
         &[
