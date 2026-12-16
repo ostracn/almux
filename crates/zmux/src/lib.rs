@@ -4,6 +4,7 @@ pub mod gui;
 pub mod home;
 pub mod hook;
 pub mod layout;
+pub mod links;
 pub mod logo;
 pub mod menu_state;
 pub mod metrics;

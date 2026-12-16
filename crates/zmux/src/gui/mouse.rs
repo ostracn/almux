@@ -13,6 +13,7 @@ use zmux_mux::workspace::{PaneId, SplitAxis, WorkspaceId};
 
 use super::ZmuxView;
 use crate::context_menu::{menu_entries, MenuAction};
+use crate::links::link_at;
 use crate::selection::{char_at_col, select_all, word_range, Pos, Selection};
 use crate::theme::{Radius, Space, Theme};
 use crate::wheel::{wheel_to_lines, WheelDelta};
@@ -30,6 +31,8 @@ pub(super) struct MouseState {
     /// Text-area bounds per pane, written during prepaint by the pane's canvas.
     pub bounds: Rc<RefCell<BTreeMap<PaneId, Bounds<Pixels>>>>,
     cell_px: Cell<f32>,
+    /// Link under the pointer: pane, row and char index.
+    hover: Option<(PaneId, usize, usize)>,
 }
 
 impl MouseState {
@@ -41,29 +44,47 @@ impl MouseState {
         line: &str,
         t: &Theme,
     ) -> Option<AnyElement> {
-        let (spid, sel) = self.selection.as_ref()?;
-        if *spid != pid {
+        let chars: Vec<char> = line.chars().collect();
+        let in_range =
+            |r: Option<(usize, usize)>, i: usize| r.is_some_and(|(a, b)| (a..b).contains(&i));
+        let sel = self
+            .selection
+            .as_ref()
+            .filter(|(p, _)| *p == pid)
+            .and_then(|(_, s)| s.row_span(row, chars.len()));
+        let link = self
+            .hover
+            .filter(|(p, r, _)| *p == pid && *r == row)
+            .and_then(|(_, _, i)| link_at(line, i))
+            .map(|l| (l.start, l.end));
+        if sel.is_none() && link.is_none() {
             return None;
         }
-        let chars: Vec<char> = line.chars().collect();
-        let (a, b) = sel.row_span(row, chars.len())?;
-        let part = |r: std::ops::Range<usize>| chars[r].iter().collect::<String>();
-        Some(
-            div()
-                .flex()
-                .flex_row()
-                .whitespace_nowrap()
-                .text_color(t.text_primary())
-                .child(part(0..a))
-                .child(
-                    div()
-                        .bg(t.border_focus())
-                        .text_color(t.bg_base())
-                        .child(part(a..b)),
-                )
-                .child(part(b..chars.len()))
-                .into_any_element(),
-        )
+        // Group consecutive chars with the same (selected, underlined) look into one run.
+        let mut runs: Vec<(bool, bool, String)> = Vec::new();
+        for (i, ch) in chars.iter().enumerate() {
+            let look = (in_range(sel, i), in_range(link, i));
+            match runs.last_mut() {
+                Some((s, u, text)) if (*s, *u) == look => text.push(*ch),
+                _ => runs.push((look.0, look.1, ch.to_string())),
+            }
+        }
+        let mut row_el = div()
+            .flex()
+            .flex_row()
+            .whitespace_nowrap()
+            .text_color(t.text_primary());
+        for (selected, underlined, text) in runs {
+            let mut run = div().child(text);
+            if selected {
+                run = run.bg(t.border_focus()).text_color(t.bg_base());
+            }
+            if underlined {
+                run = run.underline();
+            }
+            row_el = row_el.child(run);
+        }
+        Some(row_el.into_any_element())
     }
 }
 
@@ -185,6 +206,13 @@ impl ZmuxView {
         let Some(pos) = self.pos_at(pid, ev.position, window) else {
             return;
         };
+        if ev.modifiers.control {
+            if let Some(link) = self.link_at_pos(pid, pos) {
+                // find_urls only yields http and https links.
+                cx.open_url(&link.url);
+                return;
+            }
+        }
         let line = self
             .cached_snapshots
             .get(&pid)
@@ -228,12 +256,17 @@ impl ZmuxView {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.mouse.dragging || ev.pressed_button != Some(MouseButton::Left) {
-            return;
-        }
         let Some(pos) = self.pos_at(pid, ev.position, window) else {
             return;
         };
+        if !self.mouse.dragging || ev.pressed_button != Some(MouseButton::Left) {
+            let over = self.link_at_pos(pid, pos).map(|_| (pid, pos.row, pos.col));
+            if over != self.mouse.hover {
+                self.mouse.hover = over;
+                cx.notify();
+            }
+            return;
+        }
         if let Some((spid, sel)) = self.mouse.selection.as_mut() {
             if *spid == pid && sel.head != pos {
                 sel.drag_to(pos);
@@ -248,6 +281,11 @@ impl ZmuxView {
             self.mouse.selection = None;
             cx.notify();
         }
+    }
+
+    fn link_at_pos(&self, pid: PaneId, pos: Pos) -> Option<crate::links::Link> {
+        let (_, snap) = self.cached_snapshots.get(&pid)?;
+        link_at(snap.lines.get(pos.row)?, pos.col)
     }
 
     fn focus_pane_by_id(&self, pid: PaneId) -> Option<WorkspaceId> {
