@@ -40,7 +40,11 @@ pub struct Notification {
 pub struct PaneState {
     pub id: PaneId,
     pub title: String,
+    /// Live directory: the creation directory until the shell reports another (OSC 7).
     pub cwd: PathBuf,
+    /// Directory the pane was created in; respawn fallback if `cwd` was deleted.
+    #[serde(default)]
+    pub start_cwd: PathBuf,
     pub agent: Option<AgentKind>,
     pub notification: Option<Notification>,
     pub listening_ports: Vec<u16>,
@@ -167,6 +171,15 @@ pub struct Workspace {
     pub whiteboard: BTreeMap<String, WhiteboardEntry>,
 }
 
+impl Workspace {
+    /// Workspace directory (crumb, git summary, diff) tracks the active pane's live cwd.
+    fn follow_active_cwd(&mut self) {
+        if let Some(p) = self.panes.get(&self.active_pane) {
+            self.cwd = p.cwd.clone();
+        }
+    }
+}
+
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct WorkspaceManager {
     next_workspace_id: WorkspaceId,
@@ -219,6 +232,24 @@ impl WorkspaceManager {
         false
     }
 
+    /// Record a pane's live directory (from OSC 7). Ignores non-directories and repeats.
+    /// The workspace directory follows only the active pane. Returns true if anything changed.
+    pub fn set_pane_cwd(&mut self, ws_id: WorkspaceId, pane_id: PaneId, path: PathBuf) -> bool {
+        let Some(ws) = self.workspaces.get_mut(&ws_id) else {
+            return false;
+        };
+        let Some(pane) = ws.panes.get_mut(&pane_id) else {
+            return false;
+        };
+        if pane.cwd == path || !path.is_dir() {
+            return false;
+        }
+        pane.cwd = path;
+        ws.follow_active_cwd();
+        self.bump();
+        true
+    }
+
     pub fn active_workspace_id(&self) -> Option<WorkspaceId> {
         self.active_workspace
     }
@@ -253,6 +284,7 @@ impl WorkspaceManager {
             id: pane_id,
             title: title.clone(),
             cwd: cwd.clone(),
+            start_cwd: cwd.clone(),
             agent: None,
             notification: None,
             listening_ports: Vec::new(),
@@ -324,6 +356,7 @@ impl WorkspaceManager {
                 id: new_id,
                 title: format!("pane-{new_id}"),
                 cwd: source.cwd,
+                start_cwd: source.start_cwd,
                 agent: None,
                 notification: None,
                 listening_ports: Vec::new(),
@@ -331,6 +364,7 @@ impl WorkspaceManager {
             },
         );
         ws.active_pane = new_id;
+        ws.follow_active_cwd();
         self.bump();
         Ok(new_id)
     }
@@ -359,6 +393,7 @@ impl WorkspaceManager {
         }
         if ws.active_pane == pane_id {
             ws.active_pane = ws.layout.first_leaf();
+            ws.follow_active_cwd();
         }
         self.bump();
         Ok(())
@@ -373,6 +408,7 @@ impl WorkspaceManager {
         };
         pane.notification = None;
         ws.active_pane = pane_id;
+        ws.follow_active_cwd();
         self.active_workspace = Some(ws_id);
         self.bump();
         Ok(())
