@@ -34,7 +34,7 @@ Account switching, credential handling and API failover are not part of this app
 
 ### Leader (Ctrl+Space, then a key)
 
-Press `Ctrl+Space`, then one key. `Esc` (or any other key) cancels. `Ctrl+Space` no longer sends NUL to the terminal; `Ctrl+@` still does.
+Press `Ctrl+Space`, then one key. `Esc` or any other key cancels, and the leader disarms by itself after 2 seconds. Pressing `Ctrl+Space` twice sends one NUL to the terminal; `Ctrl+@` also still sends NUL.
 
 | Keys | Action |
 |---|---|
