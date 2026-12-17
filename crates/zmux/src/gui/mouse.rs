@@ -298,7 +298,7 @@ impl ZmuxView {
     pub(super) fn paste_clipboard(&mut self, cx: &mut Context<Self>) {
         if let Some(text) = cx.read_from_clipboard().and_then(|i| i.text()) {
             self.mouse.selection = None;
-            self.write_active_pty(text.as_bytes());
+            self.write_active_pty_each(|s| crate::paste::paste_bytes(&text, s.bracketed_paste()));
         }
         cx.notify();
     }

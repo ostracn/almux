@@ -273,6 +273,12 @@ impl PtySession {
         vt.screen().alternate_screen()
     }
 
+    /// True while the app has enabled bracketed paste mode (DECSET 2004).
+    pub fn bracketed_paste(&self) -> bool {
+        let vt = self.parser.lock().unwrap_or_else(|e| e.into_inner());
+        vt.screen().bracketed_paste()
+    }
+
     pub fn scrollback_offset(&self) -> usize {
         let vt = self.parser.lock().unwrap_or_else(|e| e.into_inner());
         vt.screen().scrollback()

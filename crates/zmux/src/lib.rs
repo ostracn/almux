@@ -10,6 +10,7 @@ pub mod mail_view;
 pub mod menu_state;
 pub mod metrics;
 pub mod palette;
+pub mod paste;
 pub mod refresh;
 pub mod rename;
 pub mod resize;

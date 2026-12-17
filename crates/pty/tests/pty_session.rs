@@ -223,3 +223,49 @@ async fn pty_output_wakes_signal_and_idle_pty_stays_silent() {
             .is_err()
     );
 }
+
+#[test]
+fn pty_session_tracks_bracketed_paste_mode_toggles() {
+    let dir = tempdir().unwrap();
+    #[cfg(windows)]
+    let (program, args) = (
+        "node".to_string(),
+        vec![
+            "-e".to_string(),
+            "process.stdout.write('\\x1b[?2004h'); setTimeout(() => process.stdout.write('\\x1b[?2004l'), 1500); setTimeout(() => {}, 4000);"
+                .to_string(),
+        ],
+    );
+    #[cfg(not(windows))]
+    let (program, args) = (
+        "sh".to_string(),
+        vec![
+            "-c".to_string(),
+            "printf '\\033[?2004h'; sleep 1.5; printf '\\033[?2004l'; sleep 4".to_string(),
+        ],
+    );
+
+    let session = PtySession::spawn(PtyConfig {
+        program: Some(program),
+        args,
+        cwd: dir.path().to_path_buf(),
+        cols: 80,
+        rows: 24,
+        env: BTreeMap::new(),
+        ..Default::default()
+    })
+    .unwrap();
+
+    let wait_for = |want: bool| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline {
+            if session.bracketed_paste() == want {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        false
+    };
+    assert!(wait_for(true), "expected bracketed paste to turn on");
+    assert!(wait_for(false), "expected bracketed paste to turn off");
+}
