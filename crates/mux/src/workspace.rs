@@ -278,7 +278,7 @@ impl WorkspaceManager {
         self.next_pane_id += 1;
         let ws_id = self.next_workspace_id;
         let pane_id = self.next_pane_id;
-        let title = name.into();
+        let title = clean_workspace_name(&name.into()).unwrap_or_else(|| "workspace".to_string());
 
         let pane = PaneState {
             id: pane_id,
@@ -863,9 +863,17 @@ pub const FEED_KEY_PREFIX: &str = "feed/";
 /// Longest workspace name kept, in characters.
 pub const MAX_WORKSPACE_NAME_CHARS: usize = 48;
 
-/// Trim `raw` and cap it at `MAX_WORKSPACE_NAME_CHARS`; None when nothing is left.
+/// Drop control characters, trim `raw` and cap it at `MAX_WORKSPACE_NAME_CHARS`; None when
+/// nothing is left. Every name entry point (create, rename) goes through here.
 pub fn clean_workspace_name(raw: &str) -> Option<String> {
-    let name: String = raw.trim().chars().take(MAX_WORKSPACE_NAME_CHARS).collect();
+    let name: String = raw
+        .chars()
+        .filter(|c| !c.is_control())
+        .collect::<String>()
+        .trim()
+        .chars()
+        .take(MAX_WORKSPACE_NAME_CHARS)
+        .collect();
     let name = name.trim_end().to_string();
     (!name.is_empty()).then_some(name)
 }
