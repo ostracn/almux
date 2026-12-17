@@ -1008,6 +1008,16 @@ fn osc_parser_chunk_splitting_pbt() {
                         "emitted empty OscEvent::Title"
                     );
                 }
+                OscEvent::Cwd(path) => {
+                    assert_named!(
+                        !path.is_empty() && !path.contains('\0'),
+                        "osc-cwd-nonempty",
+                        seed,
+                        0,
+                        trace,
+                        "emitted empty or NUL cwd"
+                    );
+                }
                 OscEvent::Notification { title, body } => {
                     assert_named!(
                         !body.is_empty(),

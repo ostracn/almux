@@ -56,6 +56,7 @@ zmux board clear [--workspace <ws>]
 zmux diff [path]                                                  # Inspect git diff without requiring GUI
 zmux hook [--json]                                                # Agent hook: post a tool use from stdin to the whiteboard (always exits 0; --json prints {})
 zmux skill                                                        # Print agent-ready SKILL.md for mail & whiteboard tools
+zmux shell-init zsh                                               # Print a prompt snippet that reports the directory (also: bash, fish, powershell)
 ```
 
 ## Tool-use feed

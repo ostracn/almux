@@ -1,3 +1,4 @@
+pub mod cwd;
 pub mod feed_view;
 mod mail_view;
 mod menu;
@@ -69,6 +70,7 @@ pub(super) struct ZmuxView {
     wake: Wake,
     git_last: Option<(WorkspaceId, Instant)>,
     git_focus_gained: bool,
+    git_cwd: Option<(WorkspaceId, PathBuf)>,
     last_pty_gens: BTreeMap<PaneId, u64>,
     last_pty_sizes: BTreeMap<PaneId, (u16, u16)>,
     _ipc: Option<IpcServer>,
@@ -193,6 +195,7 @@ impl ZmuxView {
             wake,
             git_last,
             git_focus_gained: false,
+            git_cwd: None,
             last_pty_gens: BTreeMap::new(),
             last_pty_sizes: BTreeMap::new(),
             _ipc: ipc,
@@ -217,7 +220,7 @@ impl ZmuxView {
             for (&pid, pane) in &ws.panes {
                 live_ids.insert(pid);
                 if !ptys.contains_key(&pid) {
-                    missing.push((ws.id, pid, pane.cwd.clone()));
+                    missing.push((ws.id, pid, cwd::spawn_dir(&pane.cwd, &pane.start_cwd)));
                 }
             }
         }
@@ -255,6 +258,7 @@ impl ZmuxView {
             }
         }
 
+        let mut cwd_reports = Vec::new();
         let ws_ids: Vec<WorkspaceId> = mgr.workspaces().iter().map(|w| w.id).collect();
         for ws_id in &ws_ids {
             let pane_ids: Vec<PaneId> = mgr
@@ -288,6 +292,7 @@ impl ZmuxView {
                                         }
                                         pane.title = title;
                                     }
+                                    OscEvent::Cwd(path) => cwd_reports.push((*ws_id, pid, path)),
                                     OscEvent::Notification { title, body } => {
                                         pane.notification =
                                             Some(zmux_mux::workspace::Notification { title, body });
@@ -298,6 +303,9 @@ impl ZmuxView {
                     }
                 }
             }
+        }
+        if !cwd_reports.is_empty() {
+            cwd::apply_reports(&mut mgr, cwd_reports);
         }
         if self.last_rss_refresh.elapsed() >= Duration::from_secs(2) {
             self.last_rss_refresh = Instant::now();
@@ -311,6 +319,10 @@ impl ZmuxView {
         }
         let active = mgr.active_workspace_id();
         let now = Instant::now();
+        let active_cwd = active.and_then(|id| mgr.workspace(id).map(|w| (id, w.cwd.as_path())));
+        if cwd::cwd_changed(&mut self.git_cwd, active_cwd) {
+            self.git_last = None;
+        }
         if git_refresh_due(self.git_last, active, self.git_focus_gained, now) {
             let target = active.and_then(|id| mgr.workspace(id).map(|w| (id, w.cwd.clone())));
             if let Some((id, cwd)) = target {
@@ -395,8 +407,10 @@ impl ZmuxView {
     }
 
     pub(super) fn spawn_new_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
         let mut mgr = self.manager.lock().unwrap_or_else(|e| e.into_inner());
+        let cwd = cwd::active_pane_cwd(&mgr)
+            .or_else(|| std::env::current_dir().ok())
+            .unwrap_or_else(|| PathBuf::from("."));
         let idx = mgr.workspaces().len() + 1;
         let (ws_id, _) = mgr.create_workspace(format!("workspace-{idx}"), cwd.clone());
         if let Ok(git) = inspect_git(&cwd) {
@@ -409,11 +423,13 @@ impl ZmuxView {
     }
 
     pub(super) fn spawn_worktree_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let base_cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-        let idx = {
+        let (idx, live) = {
             let mgr = self.manager.lock().unwrap_or_else(|e| e.into_inner());
-            mgr.workspaces().len() + 1
+            (mgr.workspaces().len() + 1, cwd::active_pane_cwd(&mgr))
         };
+        let base_cwd = live
+            .or_else(|| std::env::current_dir().ok())
+            .unwrap_or_else(|| PathBuf::from("."));
         let wt_name = format!("wt-{idx}");
         let (cwd, wt_branch) = match allocate_worktree(&base_cwd, &wt_name) {
             Ok(wt) => (wt.path, wt.branch),

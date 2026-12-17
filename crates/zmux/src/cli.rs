@@ -5,7 +5,7 @@ use zmux_mux::ipc::{IpcClient, IpcCommand, IpcResponse};
 use zmux_mux::mailbox::{MailRecipient, MessageId};
 use zmux_mux::workspace::{PaneId, SplitAxis, WorkspaceId};
 
-const USAGE: &str = "usage: zmux | zmux new [name] [--worktree <slug>] [--cwd <dir>] | zmux split [--right|--down] | zmux ls [--json] | zmux focus <ws> <pane> | zmux close <ws> <pane> | zmux rename <ws> <name> | zmux notify [--workspace <ws>] [--pane <pane>] [--title <t>] <body> | zmux mail send [--workspace <ws>] [--from <pane>] --to <pane|all> [--subject <t>] <body> | zmux mail inbox [--workspace <ws>] [--pane <pane>] [--unread] [--json] | zmux mail ack [--workspace <ws>] [--pane <pane>] <id> | zmux board set [--workspace <ws>] [--pane <pane>] [--pin] <key> <value> | zmux board ls [--workspace <ws>] [--json] | zmux board rm [--workspace <ws>] <key> | zmux board clear [--workspace <ws>] | zmux diff [path] | zmux hook [--json] | zmux skill";
+const USAGE: &str = "usage: zmux | zmux new [name] [--worktree <slug>] [--cwd <dir>] | zmux split [--right|--down] | zmux ls [--json] | zmux focus <ws> <pane> | zmux close <ws> <pane> | zmux rename <ws> <name> | zmux notify [--workspace <ws>] [--pane <pane>] [--title <t>] <body> | zmux mail send [--workspace <ws>] [--from <pane>] --to <pane|all> [--subject <t>] <body> | zmux mail inbox [--workspace <ws>] [--pane <pane>] [--unread] [--json] | zmux mail ack [--workspace <ws>] [--pane <pane>] <id> | zmux board set [--workspace <ws>] [--pane <pane>] [--pin] <key> <value> | zmux board ls [--workspace <ws>] [--json] | zmux board rm [--workspace <ws>] <key> | zmux board clear [--workspace <ws>] | zmux diff [path] | zmux hook [--json] | zmux skill | zmux shell-init <bash|zsh|fish|powershell>";
 
 pub const AGENT_SKILL_MARKDOWN: &str = r#"---
 name: zmux-tools
@@ -110,6 +110,9 @@ pub enum Command {
         json: bool,
     },
     Skill,
+    ShellInit {
+        shell: String,
+    },
 }
 
 pub fn parse_args(args: &[String]) -> Result<Command, String> {
@@ -153,6 +156,12 @@ pub fn parse_args(args: &[String]) -> Result<Command, String> {
             json: rest.contains(&"--json"),
         }),
         ["skill"] => Ok(Command::Skill),
+        ["shell-init", shell] => {
+            crate::shell_init::snippet(shell)?;
+            Ok(Command::ShellInit {
+                shell: (*shell).to_string(),
+            })
+        }
         _ => Err(USAGE.to_string()),
     }
 }
@@ -525,6 +534,9 @@ fn resolve_ws_pane(
 }
 
 pub async fn run_ipc_command(home: &Path, cmd: &Command) -> Result<String, String> {
+    if let Command::ShellInit { shell } = cmd {
+        return crate::shell_init::snippet(shell).map(str::to_string);
+    }
     if matches!(cmd, Command::Skill) {
         return Ok(AGENT_SKILL_MARKDOWN.to_string());
     }

@@ -14,6 +14,7 @@ pub mod refresh;
 pub mod rename;
 pub mod resize;
 pub mod selection;
+pub mod shell_init;
 pub mod shortcuts;
 pub mod terminal_input;
 pub mod theme;
