@@ -676,6 +676,10 @@ impl ZmuxView {
     }
 
     fn write_active_pty(&self, data: &[u8]) {
+        self.write_active_pty_each(|_| data.to_vec());
+    }
+
+    pub(super) fn write_active_pty_each(&self, make: impl Fn(&PtySession) -> Vec<u8>) {
         let targets: Vec<PaneId> = {
             let mgr = self.manager.lock().unwrap_or_else(|e| e.into_inner());
             mgr.active_workspace_id()
@@ -695,7 +699,7 @@ impl ZmuxView {
             for pane_id in targets {
                 if let Some(session) = ptys.get(&pane_id) {
                     session.scroll_to_bottom();
-                    let _ = session.write_input(data);
+                    let _ = session.write_input(&make(session));
                 }
             }
         }
