@@ -107,7 +107,7 @@ fn terminal_input_maps_printable_special_ctrl_and_app_shortcuts() {
     );
     assert_eq!(
         map_keystroke("m", None, true, true, false),
-        InputAction::Shortcut(AppShortcut::ToggleZoom)
+        InputAction::Ignore
     );
     assert_eq!(
         map_keystroke("z", None, true, true, false),
@@ -127,19 +127,44 @@ fn terminal_input_maps_printable_special_ctrl_and_app_shortcuts() {
     );
     assert_eq!(
         map_keystroke("h", None, true, true, false),
-        InputAction::Shortcut(AppShortcut::ResizeShrink)
+        InputAction::Ignore
     );
     assert_eq!(
         map_keystroke("l", None, true, true, false),
-        InputAction::Shortcut(AppShortcut::ResizeGrow)
+        InputAction::Ignore
     );
     assert_eq!(
         map_keystroke("i", None, true, true, false),
-        InputAction::Shortcut(AppShortcut::NextUnread)
+        InputAction::Ignore
     );
     assert_eq!(
         map_keystroke("v", None, true, true, false),
         InputAction::Shortcut(AppShortcut::PasteClipboard)
+    );
+}
+
+#[test]
+fn leader_moved_chords_are_ignored_and_plain_ctrl_keys_still_reach_pty() {
+    assert_eq!(
+        map_keystroke("v", None, true, true, false),
+        InputAction::Shortcut(AppShortcut::PasteClipboard)
+    );
+    for (k, b) in [("h", 0x08u8), ("i", 0x09), ("l", 0x0c), ("m", 0x0d)] {
+        assert_eq!(
+            map_keystroke(k, None, true, false, false),
+            InputAction::WritePty(vec![b]),
+            "ctrl+{k}"
+        );
+        assert_eq!(
+            map_keystroke(k, None, true, true, false),
+            InputAction::Ignore,
+            "ctrl+shift+{k}"
+        );
+    }
+    // The GUI intercepts Ctrl+Space as the leader before this mapping runs.
+    assert_eq!(
+        map_keystroke("space", None, true, false, false),
+        InputAction::WritePty(vec![0x00])
     );
 }
 

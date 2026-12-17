@@ -37,6 +37,7 @@ use crate::palette::{
     build_palette_entries, filter_palette, PaletteAction, MAX_VISIBLE_PALETTE_ITEMS,
 };
 use crate::refresh::git_refresh_due;
+use crate::shortcuts::{is_leader, leader_action};
 use crate::terminal_input::{insert_cursor_marker, map_keystroke, AppShortcut, InputAction};
 use crate::theme::{load_ui_prefs, save_ui_prefs, Radius, Space, Theme, UiPrefs};
 
@@ -52,6 +53,7 @@ pub(super) struct ZmuxView {
     pub(super) show_sidebar: bool,
     pub(super) sync_input: bool,
     pub(super) zen_mode: bool,
+    pub(super) leader_armed: bool,
     pub(super) zoomed_pane: Option<PaneId>,
     pub(super) rss_label: String,
     last_rss_refresh: Instant,
@@ -175,6 +177,7 @@ impl ZmuxView {
             show_sidebar: true,
             sync_input: false,
             zen_mode: false,
+            leader_armed: false,
             zoomed_pane: None,
             rss_label: process_rss_bytes()
                 .map(format_mib)
@@ -774,6 +777,15 @@ impl ZmuxView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.leader_armed
+            && (event.keystroke.key.eq_ignore_ascii_case("escape") || self.show_palette)
+        {
+            self.leader_armed = false;
+            cx.notify();
+            if !self.show_palette {
+                return; // Esc only cancels the leader
+            }
+        }
         if self.show_palette {
             self.handle_palette_key(event, window, cx);
             return;
@@ -804,6 +816,25 @@ impl ZmuxView {
         }
 
         let ks = &event.keystroke;
+        let m = ks.modifiers;
+        let leader = is_leader(&ks.key, m.control, m.shift, m.alt);
+        if self.leader_armed {
+            self.leader_armed = false;
+            if leader {
+                self.mouse.selection = None;
+                self.write_active_pty(&[0x00]);
+            } else if let (false, Some(a)) = (m.control || m.alt || m.shift, leader_action(&ks.key))
+            {
+                self.run_shortcut(a, window, cx);
+            }
+            cx.notify();
+            return;
+        }
+        if leader {
+            self.leader_armed = true;
+            cx.notify();
+            return;
+        }
         let action = map_keystroke(
             &ks.key,
             ks.key_char.as_deref(),
@@ -818,48 +849,52 @@ impl ZmuxView {
                 self.write_active_pty(&bytes);
                 cx.notify();
             }
-            InputAction::Shortcut(shortcut) => match shortcut {
-                AppShortcut::NewWorkspace => self.spawn_new_workspace(window, cx),
-                AppShortcut::SplitRight => self.split_active(SplitAxis::Horizontal, window, cx),
-                AppShortcut::SplitDown => self.split_active(SplitAxis::Vertical, window, cx),
-                AppShortcut::ClosePane => {
-                    let target = {
-                        let mgr = self.manager.lock().unwrap_or_else(|e| e.into_inner());
-                        mgr.active_workspace_id()
-                            .and_then(|ws| mgr.workspace(ws).map(|w| (ws, w.active_pane)))
-                    };
-                    if let Some((ws_id, pane_id)) = target {
-                        self.close_pane_or_workspace(ws_id, pane_id, window, cx);
-                    }
-                }
-                AppShortcut::ToggleDiff => {
-                    self.show_diff = !self.show_diff;
-                    cx.notify();
-                }
-                AppShortcut::ToggleBoard => {
-                    self.show_board = !self.show_board;
-                    cx.notify();
-                }
-                AppShortcut::TogglePalette => self.toggle_palette(cx),
-                AppShortcut::ToggleFrost => self.toggle_frosted(window, cx),
-                AppShortcut::ToggleSync => {
-                    self.sync_input = !self.sync_input;
-                    cx.notify();
-                }
-                AppShortcut::ToggleZoom => self.toggle_zoom(cx),
-                AppShortcut::ToggleZen => {
-                    self.zen_mode = !self.zen_mode;
-                    cx.notify();
-                }
-                AppShortcut::ResizeShrink => self.adjust_root_ratio(-0.05, cx),
-                AppShortcut::ResizeGrow => self.adjust_root_ratio(0.05, cx),
-                AppShortcut::ScrollUp => self.scroll_active_pty(true, 10, cx),
-                AppShortcut::ScrollDown => self.scroll_active_pty(false, 10, cx),
-                AppShortcut::NextUnread => self.jump_next_unread(window, cx),
-                AppShortcut::CopyBuffer => self.copy_selection_or_buffer(cx),
-                AppShortcut::PasteClipboard => self.paste_clipboard(cx),
-            },
+            InputAction::Shortcut(shortcut) => self.run_shortcut(shortcut, window, cx),
             InputAction::Ignore => {}
+        }
+    }
+
+    fn run_shortcut(&mut self, shortcut: AppShortcut, window: &mut Window, cx: &mut Context<Self>) {
+        match shortcut {
+            AppShortcut::NewWorkspace => self.spawn_new_workspace(window, cx),
+            AppShortcut::SplitRight => self.split_active(SplitAxis::Horizontal, window, cx),
+            AppShortcut::SplitDown => self.split_active(SplitAxis::Vertical, window, cx),
+            AppShortcut::ClosePane => {
+                let target = {
+                    let mgr = self.manager.lock().unwrap_or_else(|e| e.into_inner());
+                    mgr.active_workspace_id()
+                        .and_then(|ws| mgr.workspace(ws).map(|w| (ws, w.active_pane)))
+                };
+                if let Some((ws_id, pane_id)) = target {
+                    self.close_pane_or_workspace(ws_id, pane_id, window, cx);
+                }
+            }
+            AppShortcut::ToggleDiff => {
+                self.show_diff = !self.show_diff;
+                cx.notify();
+            }
+            AppShortcut::ToggleBoard => {
+                self.show_board = !self.show_board;
+                cx.notify();
+            }
+            AppShortcut::TogglePalette => self.toggle_palette(cx),
+            AppShortcut::ToggleFrost => self.toggle_frosted(window, cx),
+            AppShortcut::ToggleSync => {
+                self.sync_input = !self.sync_input;
+                cx.notify();
+            }
+            AppShortcut::ToggleZoom => self.toggle_zoom(cx),
+            AppShortcut::ToggleZen => {
+                self.zen_mode = !self.zen_mode;
+                cx.notify();
+            }
+            AppShortcut::ResizeShrink => self.adjust_root_ratio(-0.05, cx),
+            AppShortcut::ResizeGrow => self.adjust_root_ratio(0.05, cx),
+            AppShortcut::ScrollUp => self.scroll_active_pty(true, 10, cx),
+            AppShortcut::ScrollDown => self.scroll_active_pty(false, 10, cx),
+            AppShortcut::NextUnread => self.jump_next_unread(window, cx),
+            AppShortcut::CopyBuffer => self.copy_selection_or_buffer(cx),
+            AppShortcut::PasteClipboard => self.paste_clipboard(cx),
         }
     }
 
@@ -1233,7 +1268,11 @@ impl Render for ZmuxView {
                         .text_xs()
                         .text_color(t.text_muted())
                         .child(status_left)
-                        .child(crate::shortcuts::status_hint()),
+                        .child(if self.leader_armed {
+                            "leader: h l i m v  esc cancels".to_string()
+                        } else {
+                            crate::shortcuts::status_hint()
+                        }),
                 ),
         );
 

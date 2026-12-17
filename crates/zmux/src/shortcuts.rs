@@ -157,6 +157,11 @@ mod tests {
         use crate::palette::build_palette_entries;
         for e in build_palette_entries(&[]) {
             let Some(sc) = e.shortcut else { continue };
+            if let Some(k) = sc.strip_prefix("Ctrl+Space ") {
+                let a = leader_action(&k.to_ascii_lowercase()).expect(sc);
+                assert_eq!(leader_long_label(a).as_deref(), Some(sc));
+                continue;
+            }
             let k = sc.strip_prefix("Ctrl+Shift+").expect(sc);
             let k = k.chars().next().unwrap();
             assert!(matches!(press(k), InputAction::Shortcut(_)), "{sc}");

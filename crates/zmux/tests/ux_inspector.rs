@@ -361,7 +361,7 @@ fn render_split_applies_split_ratio_to_rendered_children() {
     assert!(
         binds_ratio,
         "ZmuxView::render_split ignores `SplitNode::Split.ratio` in pattern `{pattern}`; \
-         Ctrl+Shift+H/L updates ws.layout.ratio and sync_pty_sizes resizes PTYs by ratio, \
+         Ctrl+Space h/l (leader) updates ws.layout.ratio and sync_pty_sizes resizes PTYs by ratio, \
          so render_split must also apply ratio to visual split children"
     );
 

@@ -48,12 +48,8 @@ pub fn map_keystroke(
             "b" => return InputAction::Shortcut(AppShortcut::ToggleBoard),
             "p" => return InputAction::Shortcut(AppShortcut::TogglePalette),
             "s" => return InputAction::Shortcut(AppShortcut::ToggleSync),
-            "m" => return InputAction::Shortcut(AppShortcut::ToggleZoom),
             "z" => return InputAction::Shortcut(AppShortcut::ToggleZen),
             "t" => return InputAction::Shortcut(AppShortcut::ToggleFrost),
-            "h" => return InputAction::Shortcut(AppShortcut::ResizeShrink),
-            "l" => return InputAction::Shortcut(AppShortcut::ResizeGrow),
-            "i" => return InputAction::Shortcut(AppShortcut::NextUnread),
             "c" => return InputAction::Shortcut(AppShortcut::CopyBuffer),
             "v" => return InputAction::Shortcut(AppShortcut::PasteClipboard),
             _ => {}
