@@ -54,10 +54,10 @@ zmux focus <ws> <pane>                                            # Focus a work
 zmux close <ws> <pane>                                            # Close a pane
 zmux rename <ws> <name>                                           # Rename a workspace (trimmed, at most 48 characters)
 zmux notify [--workspace <ws>] [--pane <pane>] [--title <t>] <body>
-zmux mail send [--workspace <ws>] [--from <pane>] --to <pane> [--subject <t>] <body>
+zmux mail send [--workspace <ws>] [--from <pane>] --to <pane> [--subject <t>] <body>   # --pane works like --from; --to also takes all
 zmux mail inbox [--workspace <ws>] [--pane <pane>] [--unread] [--json]
 zmux mail ack [--workspace <ws>] [--pane <pane>] ID
-zmux board set [--workspace <ws>] [--pane <pane>] [--pin] <key> <body>
+zmux board set [--workspace <ws>] [--pane <pane>] [--pin] <key> <value>
 zmux board ls [--workspace <ws>] [--json]
 zmux board rm [--workspace <ws>] <key>
 zmux board clear [--workspace <ws>]

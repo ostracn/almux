@@ -496,3 +496,90 @@ fn cli_parses_rename_with_one_or_many_words_and_rejects_bad_input() {
     assert!(parse_args(&args(&["rename"])).is_err());
     assert!(parse_args(&args(&["rename", "abc", "x"])).is_err());
 }
+
+#[test]
+fn cli_parses_bare_ls_split_and_new_defaults() {
+    assert_eq!(parse_args(&args(&["ls"])), Ok(Command::Ls { json: false }));
+    assert_eq!(
+        parse_args(&args(&["split"])),
+        Ok(Command::Split {
+            axis: SplitAxis::Horizontal
+        })
+    );
+    assert_eq!(
+        parse_args(&args(&["new"])),
+        Ok(Command::New {
+            name: "workspace".into(),
+            worktree: None,
+            cwd: None,
+        })
+    );
+    assert_eq!(
+        parse_args(&args(&["new", "--cwd", "a/b"])),
+        Ok(Command::New {
+            name: "workspace".into(),
+            worktree: None,
+            cwd: Some(PathBuf::from("a/b")),
+        })
+    );
+    assert!(parse_args(&args(&["new", "--bogus"])).is_err());
+}
+
+#[test]
+fn cli_parses_mail_ack_and_pane_alias_for_from() {
+    assert_eq!(
+        parse_args(&args(&[
+            "mail",
+            "ack",
+            "--workspace",
+            "1",
+            "--pane",
+            "2",
+            "9"
+        ])),
+        Ok(Command::MailAck {
+            workspace_id: Some(1),
+            pane_id: Some(2),
+            message_id: 9,
+        })
+    );
+    let via_pane = parse_args(&args(&["mail", "send", "--pane", "3", "--to", "4", "hi"]));
+    let via_from = parse_args(&args(&["mail", "send", "--from", "3", "--to", "4", "hi"]));
+    assert!(via_pane.is_ok());
+    assert_eq!(via_pane, via_from);
+    assert!(parse_args(&args(&[
+        "mail", "send", "--from", "3", "--pane", "3", "--to", "4", "hi"
+    ]))
+    .is_err());
+}
+
+#[test]
+fn cli_parses_hook_leniently_and_diff_strictly() {
+    assert_eq!(
+        parse_args(&args(&["hook"])),
+        Ok(Command::Hook { json: false })
+    );
+    assert_eq!(
+        parse_args(&args(&["hook", "--json"])),
+        Ok(Command::Hook { json: true })
+    );
+    assert_eq!(
+        parse_args(&args(&["hook", "--bogus"])),
+        Ok(Command::Hook { json: false })
+    );
+    assert_eq!(
+        parse_args(&args(&["hook", "--json", "x"])),
+        Ok(Command::Hook { json: true })
+    );
+    assert_eq!(
+        parse_args(&args(&["diff"])),
+        Ok(Command::Diff { path: None })
+    );
+    assert_eq!(
+        parse_args(&args(&["diff", "a/b"])),
+        Ok(Command::Diff {
+            path: Some(PathBuf::from("a/b"))
+        })
+    );
+    assert!(parse_args(&args(&["diff", "--foo"])).is_err());
+}
