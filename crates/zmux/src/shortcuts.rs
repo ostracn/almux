@@ -27,6 +27,14 @@ pub const LEADER: [(AppShortcut, char); 5] = [
     (AppShortcut::PasteClipboard, 'v'),
 ];
 
+/// How long an armed leader waits for its letter.
+pub const LEADER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// True while a leader armed at `armed_at` has not timed out.
+pub fn leader_live(armed_at: Option<std::time::Instant>, now: std::time::Instant) -> bool {
+    armed_at.is_some_and(|at| now.saturating_duration_since(at) < LEADER_TIMEOUT)
+}
+
 /// True for Ctrl+Space with no Shift or Alt.
 pub fn is_leader(key: &str, control: bool, shift: bool, alt: bool) -> bool {
     key == "space" && control && !shift && !alt
@@ -205,5 +213,18 @@ mod tests {
             "Zoom (Ctrl+Space M)"
         );
         assert_eq!(leader_hint(), "leader: h l i m v  esc cancels");
+    }
+
+    #[test]
+    fn leader_live_window() {
+        use std::time::{Duration, Instant};
+        let now = Instant::now();
+        let ago = |s| now.checked_sub(Duration::from_secs(s)).unwrap();
+        assert!(!leader_live(None, now));
+        assert!(leader_live(Some(now), now));
+        assert!(leader_live(Some(ago(1)), now));
+        assert!(!leader_live(Some(ago(2)), now));
+        assert!(!leader_live(Some(ago(10)), now));
+        assert!(leader_live(Some(now + Duration::from_secs(1)), now));
     }
 }

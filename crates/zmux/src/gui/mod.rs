@@ -37,7 +37,7 @@ use crate::palette::{
     build_palette_entries, filter_palette, PaletteAction, MAX_VISIBLE_PALETTE_ITEMS,
 };
 use crate::refresh::git_refresh_due;
-use crate::shortcuts::{is_leader, leader_action};
+use crate::shortcuts::{is_leader, leader_action, leader_hint, leader_live};
 use crate::terminal_input::{insert_cursor_marker, map_keystroke, AppShortcut, InputAction};
 use crate::theme::{load_ui_prefs, save_ui_prefs, Radius, Space, Theme, UiPrefs};
 
@@ -53,7 +53,7 @@ pub(super) struct ZmuxView {
     pub(super) show_sidebar: bool,
     pub(super) sync_input: bool,
     pub(super) zen_mode: bool,
-    pub(super) leader_armed: bool,
+    pub(super) leader_armed: Option<Instant>,
     pub(super) zoomed_pane: Option<PaneId>,
     pub(super) rss_label: String,
     last_rss_refresh: Instant,
@@ -177,7 +177,7 @@ impl ZmuxView {
             show_sidebar: true,
             sync_input: false,
             zen_mode: false,
-            leader_armed: false,
+            leader_armed: None,
             zoomed_pane: None,
             rss_label: process_rss_bytes()
                 .map(format_mib)
@@ -777,10 +777,12 @@ impl ZmuxView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.leader_armed
-            && (event.keystroke.key.eq_ignore_ascii_case("escape") || self.show_palette)
-        {
-            self.leader_armed = false;
+        let armed = leader_live(self.leader_armed, Instant::now());
+        if !armed {
+            self.leader_armed = None; // a stale arm must never swallow a key
+        }
+        if armed && (event.keystroke.key.eq_ignore_ascii_case("escape") || self.show_palette) {
+            self.leader_armed = None;
             cx.notify();
             if !self.show_palette {
                 return; // Esc only cancels the leader
@@ -818,8 +820,8 @@ impl ZmuxView {
         let ks = &event.keystroke;
         let m = ks.modifiers;
         let leader = is_leader(&ks.key, m.control, m.shift, m.alt);
-        if self.leader_armed {
-            self.leader_armed = false;
+        if armed && self.leader_armed.is_some() {
+            self.leader_armed = None;
             if leader {
                 self.mouse.selection = None;
                 self.write_active_pty(&[0x00]);
@@ -831,7 +833,7 @@ impl ZmuxView {
             return;
         }
         if leader {
-            self.leader_armed = true;
+            self.leader_armed = Some(Instant::now());
             cx.notify();
             return;
         }
@@ -1268,8 +1270,8 @@ impl Render for ZmuxView {
                         .text_xs()
                         .text_color(t.text_muted())
                         .child(status_left)
-                        .child(if self.leader_armed {
-                            "leader: h l i m v  esc cancels".to_string()
+                        .child(if leader_live(self.leader_armed, Instant::now()) {
+                            leader_hint()
                         } else {
                             crate::shortcuts::status_hint()
                         }),
