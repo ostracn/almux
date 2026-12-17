@@ -5,7 +5,7 @@ use zmux_mux::ipc::{IpcClient, IpcCommand, IpcResponse};
 use zmux_mux::mailbox::{MailRecipient, MessageId};
 use zmux_mux::workspace::{PaneId, SplitAxis, WorkspaceId};
 
-const USAGE: &str = "usage: zmux | zmux new [name] [--worktree <slug>] [--cwd <dir>] | zmux split [--right|--down] | zmux ls [--json] | zmux focus <ws> <pane> | zmux close <ws> <pane> | zmux rename <ws> <name> | zmux notify [--workspace <ws>] [--pane <pane>] [--title <t>] <body> | zmux mail send [--workspace <ws>] [--from <pane>] --to <pane|all> [--subject <t>] <body> | zmux mail inbox [--workspace <ws>] [--pane <pane>] [--unread] [--json] | zmux mail ack [--workspace <ws>] [--pane <pane>] <id> | zmux board set [--workspace <ws>] [--pane <pane>] [--pin] <key> <value> | zmux board ls [--workspace <ws>] [--json] | zmux board rm [--workspace <ws>] <key> | zmux board clear [--workspace <ws>] | zmux diff [path] | zmux hook [--json] | zmux skill | zmux shell-init <bash|zsh|fish|powershell>";
+const USAGE: &str = "usage: zmux | zmux new [name] [--worktree <slug>] [--cwd <dir>] | zmux split [--right|--down] | zmux ls [--json] | zmux focus <ws> <pane> | zmux close <ws> <pane> | zmux rename <ws> <name> | zmux notify [--workspace <ws>] [--pane <pane>] [--title <t>] <body> | zmux mail send [--workspace <ws>] [--from|--pane <pane>] --to <pane|all> [--subject <t>] <body> | zmux mail inbox [--workspace <ws>] [--pane <pane>] [--unread] [--json] | zmux mail ack [--workspace <ws>] [--pane <pane>] <id> | zmux board set [--workspace <ws>] [--pane <pane>] [--pin] <key> <value> | zmux board ls [--workspace <ws>] [--json] | zmux board rm [--workspace <ws>] <key> | zmux board clear [--workspace <ws>] | zmux diff [path] | zmux hook [--json] | zmux skill | zmux shell-init <bash|zsh|fish|powershell>";
 
 pub const AGENT_SKILL_MARKDOWN: &str = r#"---
 name: zmux-tools
@@ -149,9 +149,10 @@ pub fn parse_args(args: &[String]) -> Result<Command, String> {
         ["board", "rm", rest @ ..] => parse_board_rm(rest),
         ["board", "clear", rest @ ..] => parse_board_clear(rest),
         ["diff"] => Ok(Command::Diff { path: None }),
-        ["diff", p] => Ok(Command::Diff {
+        ["diff", p] if !p.starts_with("--") => Ok(Command::Diff {
             path: Some(PathBuf::from(p)),
         }),
+        // Lenient on purpose: a hook must never fail an agent over extra arguments.
         ["hook", rest @ ..] => Ok(Command::Hook {
             json: rest.contains(&"--json"),
         }),
@@ -259,7 +260,10 @@ fn parse_mail_send(rest: &[&str]) -> Result<Command, String> {
                         .map_err(|_| USAGE.to_string())?,
                 );
             }
-            "--from" => {
+            "--from" | "--pane" => {
+                if from_pane.is_some() {
+                    return Err(USAGE.to_string());
+                }
                 i += 1;
                 from_pane = Some(
                     rest.get(i)
@@ -833,5 +837,26 @@ pub async fn run_ipc_command(home: &Path, cmd: &Command) -> Result<String, Strin
             }
         }
         _ => Err("not an IPC command".to_string()),
+    }
+}
+
+#[cfg(test)]
+mod consistency_tests {
+    use super::*;
+
+    fn p(s: &[&str]) -> Result<Command, String> {
+        parse_args(&s.iter().map(|x| x.to_string()).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn mail_send_pane_alias_and_dup() {
+        assert!(p(&["mail", "send", "--pane", "2", "--to", "3", "hi"]).is_ok());
+        assert!(p(&["mail", "send", "--from", "2", "--pane", "2", "--to", "3", "hi"]).is_err());
+    }
+
+    #[test]
+    fn diff_rejects_flag_like_path() {
+        assert!(p(&["diff", "--bogus"]).is_err());
+        assert!(p(&["diff", "src"]).is_ok());
     }
 }
