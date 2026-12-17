@@ -1,6 +1,13 @@
 pub mod feed_view;
+mod mail_view;
 mod menu;
+mod mouse;
+use mouse::wire_pane_mouse;
+mod pane_header;
 mod panels;
+mod rename;
+mod resize;
+mod tooltips;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -23,7 +30,7 @@ use zmux_mux::workspace::{
 use zmux_pty::{CellColor, PtyConfig, PtySession, ScreenSnapshot};
 
 use crate::layout::compute_pane_grid_sizes;
-use crate::menu_state::MenuEvent;
+use crate::menu_state::{escape_layer, Layer};
 use crate::metrics::{format_mib, process_rss_bytes, rss_changed};
 use crate::palette::{
     build_palette_entries, filter_palette, PaletteAction, MAX_VISIBLE_PALETTE_ITEMS,
@@ -53,6 +60,10 @@ pub(super) struct ZmuxView {
     pub(super) palette_query: String,
     pub(super) palette_selected: usize,
     pub(super) theme: Theme,
+    mouse: mouse::MouseState,
+    resize: resize::ResizeState,
+    rename_edit: Option<crate::rename::NameEdit>,
+    selected_mail: Option<zmux_mux::mailbox::MessageId>,
     pub(super) focus_handle: FocusHandle,
     last_mux_revision: u64,
     wake: Wake,
@@ -170,6 +181,10 @@ impl ZmuxView {
             last_rss_bytes: process_rss_bytes().unwrap_or(0),
             last_activity: BTreeMap::new(),
             cached_snapshots: BTreeMap::new(),
+            mouse: mouse::MouseState::default(),
+            resize: Default::default(),
+            rename_edit: None,
+            selected_mail: None,
             palette_query: String::new(),
             palette_selected: 0,
             theme,
@@ -747,12 +762,29 @@ impl ZmuxView {
             self.handle_palette_key(event, window, cx);
             return;
         }
-        if event.keystroke.key.eq_ignore_ascii_case("escape")
-            && crate::menu_state::escape_swallowed(self.show_menu)
-        {
-            self.show_menu = crate::menu_state::menu_after(self.show_menu, MenuEvent::Escape);
-            cx.notify();
+        if self.rename_key(event, window, cx) {
             return;
+        }
+        if self.escape_closes_menu(event, cx) {
+            return;
+        }
+        if event.keystroke.key.eq_ignore_ascii_case("escape") {
+            let drawers = !self.zen_mode;
+            let layer = escape_layer(
+                self.show_menu,
+                self.show_diff && drawers,
+                self.show_board && drawers,
+            );
+            match layer {
+                Some(Layer::Menu) => self.show_menu = false,
+                Some(Layer::Diff) => self.show_diff = false,
+                Some(Layer::Board) => self.show_board = false,
+                None => {}
+            }
+            if layer.is_some() {
+                cx.notify();
+                return;
+            }
         }
 
         let ks = &event.keystroke;
@@ -766,6 +798,7 @@ impl ZmuxView {
 
         match action {
             InputAction::WritePty(bytes) => {
+                self.mouse.selection = None;
                 self.write_active_pty(&bytes);
                 cx.notify();
             }
@@ -807,15 +840,8 @@ impl ZmuxView {
                 AppShortcut::ScrollUp => self.scroll_active_pty(true, 10, cx),
                 AppShortcut::ScrollDown => self.scroll_active_pty(false, 10, cx),
                 AppShortcut::NextUnread => self.jump_next_unread(window, cx),
-                AppShortcut::CopyBuffer => self.copy_active_buffer(cx),
-                AppShortcut::PasteClipboard => {
-                    if let Some(item) = cx.read_from_clipboard() {
-                        if let Some(text) = item.text() {
-                            self.write_active_pty(text.as_bytes());
-                            cx.notify();
-                        }
-                    }
-                }
+                AppShortcut::CopyBuffer => self.copy_selection_or_buffer(cx),
+                AppShortcut::PasteClipboard => self.paste_clipboard(cx),
             },
             InputAction::Ignore => {}
         }
@@ -852,6 +878,7 @@ impl ZmuxView {
         ws_id: WorkspaceId,
         active_pane: PaneId,
         node: &SplitNode,
+        path: Vec<bool>,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let t = self.theme;
@@ -926,6 +953,13 @@ impl ZmuxView {
                         .iter()
                         .enumerate()
                         .map(|(row_idx, spans)| {
+                            if let Some(el) = s
+                                .lines
+                                .get(row_idx)
+                                .and_then(|l| self.mouse.row_override(pid, row_idx, l, &t))
+                            {
+                                return el;
+                            }
                             if is_focused && scrollback == 0 && row_idx == cursor_row {
                                 let plain =
                                     s.lines.get(row_idx).map(String::as_str).unwrap_or_default();
@@ -992,6 +1026,7 @@ impl ZmuxView {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, _, window, cx| {
+                            this.rename_edit = None;
                             let mut mgr = this.manager.lock().unwrap_or_else(|e| e.into_inner());
                             let _ = mgr.focus_pane(ws_id, pid);
                             drop(mgr);
@@ -999,182 +1034,35 @@ impl ZmuxView {
                             cx.notify();
                         }),
                     )
+                    .child(self.render_pane_header(
+                        ws_id,
+                        pid,
+                        pane_header::HeaderInfo {
+                            title,
+                            agent_label,
+                            dot_color,
+                            scrollback,
+                            unread_mail,
+                            is_zoomed,
+                        },
+                        cx,
+                    ))
                     .child(
-                        div()
-                            .h(px(30.))
-                            .px(Space::sm())
-                            .bg(t.bg_header())
-                            .border_b_1()
-                            .border_color(t.border())
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .justify_between()
-                            .text_xs()
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_row()
-                                    .gap(Space::sm())
-                                    .items_center()
-                                    .child(
-                                        div()
-                                            .w(px(6.))
-                                            .h(px(6.))
-                                            .rounded(Radius::pill())
-                                            .bg(dot_color),
-                                    )
-                                    .child(div().text_color(t.text_primary()).child(title))
-                                    .child(
-                                        div()
-                                            .px(px(6.))
-                                            .py(px(1.))
-                                            .rounded(Radius::sm())
-                                            .bg(t.bg_card_active())
-                                            .text_color(t.text_secondary())
-                                            .child(agent_label),
-                                    )
-                                    .when(scrollback > 0, |el| {
-                                        el.child(
-                                            div()
-                                                .px(px(6.))
-                                                .py(px(1.))
-                                                .rounded(Radius::pill())
-                                                .bg(t.bg_card_active())
-                                                .border_1()
-                                                .border_color(t.border_focus())
-                                                .text_color(t.text_primary())
-                                                .cursor_pointer()
-                                                .on_mouse_down(
-                                                    MouseButton::Left,
-                                                    cx.listener(move |this, _, _, cx| {
-                                                        cx.stop_propagation();
-                                                        let ptys = this
-                                                            .ptys
-                                                            .lock()
-                                                            .unwrap_or_else(|e| e.into_inner());
-                                                        if let Some(s) = ptys.get(&pid) {
-                                                            s.scroll_to_bottom();
-                                                        }
-                                                        cx.notify();
-                                                    }),
-                                                )
-                                                .child(format!("↑{scrollback} · live")),
-                                        )
-                                    })
-                                    .when(unread_mail > 0, |el| {
-                                        el.child(
-                                            div()
-                                                .px(px(6.))
-                                                .py(px(1.))
-                                                .rounded(Radius::pill())
-                                                .bg(crate::theme::warm_orange(0xff))
-                                                .text_color(t.bg_base())
-                                                .cursor_pointer()
-                                                .on_mouse_down(
-                                                    MouseButton::Left,
-                                                    cx.listener(move |this, _, _, cx| {
-                                                        cx.stop_propagation();
-                                                        this.ack_all_pane_mail(ws_id, pid, cx);
-                                                    }),
-                                                )
-                                                .child(format!("mail:{unread_mail} · ack")),
-                                        )
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_row()
-                                    .gap(Space::xs())
-                                    .text_color(t.text_muted())
-                                    .child(
-                                        div()
-                                            .px(Space::xs())
-                                            .cursor_pointer()
-                                            .on_mouse_down(
-                                                MouseButton::Left,
-                                                cx.listener(move |this, _, window, cx| {
-                                                    cx.stop_propagation();
-                                                    let mut mgr = this
-                                                        .manager
-                                                        .lock()
-                                                        .unwrap_or_else(|e| e.into_inner());
-                                                    let _ = mgr.focus_pane(ws_id, pid);
-                                                    drop(mgr);
-                                                    this.toggle_zoom(cx);
-                                                    window.focus(&this.focus_handle, cx);
-                                                }),
-                                            )
-                                            .child(if is_zoomed { "[-]" } else { "[+]" }),
-                                    )
-                                    .child(
-                                        div()
-                                            .px(Space::xs())
-                                            .cursor_pointer()
-                                            .on_mouse_down(
-                                                MouseButton::Left,
-                                                cx.listener(move |this, _, window, cx| {
-                                                    cx.stop_propagation();
-                                                    this.split_pane_by_id(
-                                                        ws_id,
-                                                        pid,
-                                                        SplitAxis::Horizontal,
-                                                        window,
-                                                        cx,
-                                                    );
-                                                }),
-                                            )
-                                            .child("|"),
-                                    )
-                                    .child(
-                                        div()
-                                            .px(Space::xs())
-                                            .cursor_pointer()
-                                            .on_mouse_down(
-                                                MouseButton::Left,
-                                                cx.listener(move |this, _, window, cx| {
-                                                    cx.stop_propagation();
-                                                    this.split_pane_by_id(
-                                                        ws_id,
-                                                        pid,
-                                                        SplitAxis::Vertical,
-                                                        window,
-                                                        cx,
-                                                    );
-                                                }),
-                                            )
-                                            .child("-"),
-                                    )
-                                    .child(
-                                        div()
-                                            .px(Space::xs())
-                                            .cursor_pointer()
-                                            .on_mouse_down(
-                                                MouseButton::Left,
-                                                cx.listener(move |this, _, window, cx| {
-                                                    cx.stop_propagation();
-                                                    this.close_pane_or_workspace(
-                                                        ws_id, pid, window, cx,
-                                                    );
-                                                }),
-                                            )
-                                            .child("x"),
-                                    ),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .id(("pane-scroll", pid))
-                            .flex_1()
-                            .overflow_scroll()
-                            .p(Space::sm())
-                            .flex()
-                            .flex_col()
-                            .font_family("Consolas")
-                            .text_xs()
-                            .text_color(t.text_primary())
-                            .children(rendered_rows),
+                        wire_pane_mouse(
+                            div().id(("pane-scroll", pid)),
+                            pid,
+                            &self.mouse.bounds,
+                            cx,
+                        )
+                        .flex_1()
+                        .overflow_scroll()
+                        .p(Space::sm())
+                        .flex()
+                        .flex_col()
+                        .font_family("Consolas")
+                        .text_xs()
+                        .text_color(t.text_primary())
+                        .children(rendered_rows),
                     )
                     .into_any_element()
             }
@@ -1184,59 +1072,17 @@ impl ZmuxView {
                 first,
                 second,
             } => {
-                let r = if ratio.is_finite() {
-                    ratio.clamp(0.1, 0.9)
-                } else {
-                    0.5
-                };
-                let first_el = self.render_split(ws_id, active_pane, first, cx);
-                let second_el = self.render_split(ws_id, active_pane, second, cx);
-                match axis {
-                    SplitAxis::Horizontal => div()
-                        .flex_1()
-                        .flex()
-                        .flex_row()
-                        .gap(px(6.))
-                        .child(
-                            div()
-                                .w(gpui::relative(r))
-                                .min_w(px(380.))
-                                .h_full()
-                                .flex()
-                                .child(first_el),
-                        )
-                        .child(
-                            div()
-                                .w(gpui::relative(1.0 - r))
-                                .min_w(px(380.))
-                                .h_full()
-                                .flex()
-                                .child(second_el),
-                        )
-                        .into_any_element(),
-                    SplitAxis::Vertical => div()
-                        .flex_1()
-                        .flex()
-                        .flex_col()
-                        .gap(px(6.))
-                        .child(
-                            div()
-                                .h(gpui::relative(r))
-                                .min_h(px(220.))
-                                .w_full()
-                                .flex()
-                                .child(first_el),
-                        )
-                        .child(
-                            div()
-                                .h(gpui::relative(1.0 - r))
-                                .min_h(px(220.))
-                                .w_full()
-                                .flex()
-                                .child(second_el),
-                        )
-                        .into_any_element(),
-                }
+                let child_path = |side: bool| [path.as_slice(), &[side]].concat();
+                let first_el = self.render_split(ws_id, active_pane, first, child_path(false), cx);
+                let second_el = self.render_split(ws_id, active_pane, second, child_path(true), cx);
+                self.render_divided(
+                    ws_id,
+                    path,
+                    (*axis, *ratio),
+                    (first, second),
+                    (first_el, second_el),
+                    cx,
+                )
             }
         }
     }
@@ -1287,15 +1133,35 @@ impl Render for ZmuxView {
             Some(ws) => {
                 let zoomed_node = self.zoomed_pane.map(SplitNode::Leaf);
                 let layout = zoomed_node.as_ref().unwrap_or(&ws.layout);
-                self.render_split(ws.id, ws.active_pane, layout, cx)
+                self.render_split(ws.id, ws.active_pane, layout, Vec::new(), cx)
             }
             None => div()
                 .flex_1()
                 .flex()
+                .flex_col()
                 .items_center()
                 .justify_center()
+                .gap(Space::md())
                 .text_color(t.text_muted())
-                .child("No active workspace — click + Workspace or press Ctrl+Shift+N.")
+                .child("No active workspace.")
+                .child(
+                    div()
+                        .px(Space::md())
+                        .py(Space::sm())
+                        .rounded(Radius::md())
+                        .bg(t.bg_card_active())
+                        .text_color(t.text_primary())
+                        .cursor_pointer()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, window, cx| this.spawn_new_workspace(window, cx)),
+                        )
+                        .child("+ New workspace"),
+                )
+                .child(format!(
+                    "or press {}",
+                    crate::shortcuts::long_label(AppShortcut::NewWorkspace).unwrap_or_default()
+                ))
                 .into_any_element(),
         };
 
@@ -1351,7 +1217,7 @@ impl Render for ZmuxView {
                         .text_xs()
                         .text_color(t.text_muted())
                         .child(status_left)
-                        .child("^⇧P palette · ^⇧S sync · ^⇧M zoom · ^⇧Z zen · ^⇧T glass"),
+                        .child(crate::shortcuts::status_hint()),
                 ),
         );
 
@@ -1359,13 +1225,18 @@ impl Render for ZmuxView {
             body = body.child(self.render_board_drawer(active_ws.as_ref(), cx));
         }
         if !self.zen_mode && self.show_diff {
-            body = body.child(self.render_diff_drawer(active_ws.as_ref()));
+            body = body.child(self.render_diff_drawer(active_ws.as_ref(), cx));
         }
 
         let mut root = div()
             .relative()
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::handle_key_down))
+            .on_mouse_move(cx.listener(|this, ev, _, cx| this.drag_divider(ev, cx)))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| this.end_divider_drag()),
+            )
             .size_full()
             .bg(t.bg_base())
             .flex()
@@ -1378,6 +1249,9 @@ impl Render for ZmuxView {
         }
         if self.show_menu {
             root = root.child(self.render_menu_dropdown(cx));
+        }
+        if let Some(menu) = self.render_context_menu(cx) {
+            root = root.child(menu);
         }
 
         root

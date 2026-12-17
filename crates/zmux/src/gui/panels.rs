@@ -1,9 +1,13 @@
-use gpui::{canvas, div, point, prelude::*, px, rgba, Context, MouseButton, PathBuilder};
+use gpui::{
+    canvas, div, point, prelude::*, px, rgba, Context, MouseButton, MouseDownEvent, PathBuilder,
+};
 use zmux_mux::workspace::{Workspace, WorkspaceId};
 
+use crate::gui::tooltips::tip;
 use crate::gui::{feed_view, ZmuxView};
 use crate::logo::{piece_colors, snapped_pieces};
 use crate::palette::{build_palette_entries, filter_palette, MAX_VISIBLE_PALETTE_ITEMS};
+use crate::terminal_input::AppShortcut;
 use crate::theme::{Radius, Space};
 
 /// Ribbon Z (titlebar brand glyph): three filled GPUI paths, bars in `bar`, diagonal in `diagonal`.
@@ -188,6 +192,34 @@ impl ZmuxView {
             .into_any_element()
     }
 
+    /// Header X that closes the board or diff drawer.
+    fn drawer_close(&self, board: bool, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let t = self.theme;
+        div()
+            .id(if board { "board-close" } else { "diff-close" })
+            .px(Space::sm())
+            .py(px(2.))
+            .rounded(Radius::sm())
+            .text_color(t.text_muted())
+            .cursor_pointer()
+            .hover(|s| s.bg(t.bg_card_active()).text_color(t.text_primary()))
+            .tooltip(tip(t, "Close (Esc)".to_string()))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    if board {
+                        this.show_board = false;
+                    } else {
+                        this.show_diff = false;
+                    }
+                    cx.notify();
+                }),
+            )
+            .child("✕")
+            .into_any_element()
+    }
+
     pub(super) fn render_board_drawer(
         &self,
         active_ws: Option<&Workspace>,
@@ -202,6 +234,7 @@ impl ZmuxView {
         entries.retain(|e| !feed_view::is_feed_key(&e.key));
         entries.sort_by(|a, b| b.pinned.cmp(&a.pinned).then_with(|| a.key.cmp(&b.key)));
         let feed_section = feed_view::render_feed_section(t, &feed_rows, self.feed_filter, cx);
+        let mail_section = active_ws.and_then(|w| self.render_mail_section(w, cx));
 
         div()
             .id("board-scroll")
@@ -230,30 +263,40 @@ impl ZmuxView {
                             .text_color(t.text_primary())
                             .child(format!("Whiteboard ({})", entries.len())),
                     )
-                    .when_some(board_ws_id, |el, ws_id| {
-                        el.child(
-                            div()
-                                .px(Space::sm())
-                                .py(px(2.))
-                                .rounded(Radius::sm())
-                                .bg(t.bg_card())
-                                .border_1()
-                                .border_color(t.border())
-                                .text_color(t.text_muted())
-                                .cursor_pointer()
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(move |this, _, _, cx| {
-                                        let mut mgr =
-                                            this.manager.lock().unwrap_or_else(|e| e.into_inner());
-                                        let _ = mgr.whiteboard_clear(ws_id);
-                                        drop(mgr);
-                                        cx.notify();
-                                    }),
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(Space::xs())
+                            .when_some(board_ws_id, |el, ws_id| {
+                                el.child(
+                                    div()
+                                        .px(Space::sm())
+                                        .py(px(2.))
+                                        .rounded(Radius::sm())
+                                        .bg(t.bg_card())
+                                        .border_1()
+                                        .border_color(t.border())
+                                        .text_color(t.text_muted())
+                                        .cursor_pointer()
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(move |this, _, _, cx| {
+                                                let mut mgr = this
+                                                    .manager
+                                                    .lock()
+                                                    .unwrap_or_else(|e| e.into_inner());
+                                                let _ = mgr.whiteboard_clear(ws_id);
+                                                drop(mgr);
+                                                cx.notify();
+                                            }),
+                                        )
+                                        .child("Clear"),
                                 )
-                                .child("Clear"),
-                        )
-                    }),
+                            })
+                            .child(self.drawer_close(true, cx)),
+                    ),
             )
             .when(entries.is_empty() && feed_rows.is_empty(), |el| {
                 el.child(
@@ -262,7 +305,7 @@ impl ZmuxView {
                         .child("Empty — run `zmux board set <key> <value>` from any pane."),
                 )
             })
-            .children(entries.into_iter().map(|entry| {
+            .children(entries.into_iter().enumerate().map(|(entry_idx, entry)| {
                 let pin_label = if entry.pinned { "unpin" } else { "pin" };
                 let key_for_pin = entry.key.clone();
                 let val_for_pin = entry.value.clone();
@@ -303,8 +346,18 @@ impl ZmuxView {
                                     .when_some(board_ws_id, |el, ws_id| {
                                         el.child(
                                             div()
+                                                .id(("board-pin", entry_idx))
                                                 .px(Space::xs())
                                                 .cursor_pointer()
+                                                .tooltip(tip(
+                                                    t,
+                                                    if next_pinned {
+                                                        "Pin entry"
+                                                    } else {
+                                                        "Unpin entry"
+                                                    }
+                                                    .to_string(),
+                                                ))
                                                 .on_mouse_down(
                                                     MouseButton::Left,
                                                     cx.listener(move |this, _, _, cx| {
@@ -328,8 +381,10 @@ impl ZmuxView {
                                         )
                                         .child(
                                             div()
+                                                .id(("board-rm", entry_idx))
                                                 .px(Space::xs())
                                                 .cursor_pointer()
+                                                .tooltip(tip(t, "Remove entry".to_string()))
                                                 .on_mouse_down(
                                                     MouseButton::Left,
                                                     cx.listener(move |this, _, _, cx| {
@@ -357,10 +412,15 @@ impl ZmuxView {
                     )
             }))
             .children(feed_section)
+            .children(mail_section)
             .into_any_element()
     }
 
-    pub(super) fn render_diff_drawer(&self, active_ws: Option<&Workspace>) -> gpui::AnyElement {
+    pub(super) fn render_diff_drawer(
+        &self,
+        active_ws: Option<&Workspace>,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
         let t = self.theme;
         let files = active_ws
             .and_then(|w| w.git.as_ref())
@@ -395,9 +455,17 @@ impl ZmuxView {
             .child(
                 div()
                     .pb(Space::xs())
-                    .text_sm()
-                    .text_color(t.text_primary())
-                    .child(format!("Git Diff ({} files)", files.len())),
+                    .flex()
+                    .flex_row()
+                    .justify_between()
+                    .items_center()
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(t.text_primary())
+                            .child(format!("Git Diff ({} files)", files.len())),
+                    )
+                    .child(self.drawer_close(false, cx)),
             )
             .when(!files.is_empty(), |el| {
                 el.child(
@@ -485,7 +553,37 @@ impl ZmuxView {
                             .text_xs()
                             .text_color(t.text_muted())
                             .child("WORKSPACES")
-                            .child(format!("{}", workspaces.len())),
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(Space::sm())
+                                    .child(format!("{}", workspaces.len()))
+                                    .child(
+                                        div()
+                                            .id("ws-new")
+                                            .px(Space::xs())
+                                            .rounded(Radius::sm())
+                                            .text_color(t.text_primary())
+                                            .cursor_pointer()
+                                            .hover(|s| s.bg(t.bg_card_active()))
+                                            .tooltip(tip(
+                                                t,
+                                                crate::shortcuts::tip(
+                                                    "New workspace",
+                                                    Some(AppShortcut::NewWorkspace),
+                                                ),
+                                            ))
+                                            .on_mouse_down(
+                                                MouseButton::Left,
+                                                cx.listener(|this, _, window, cx| {
+                                                    this.spawn_new_workspace(window, cx)
+                                                }),
+                                            )
+                                            .child("+"),
+                                    ),
+                            ),
                     )
                     .child(
                         div()
@@ -497,6 +595,7 @@ impl ZmuxView {
                             .gap(Space::xs())
                             .children(workspaces.iter().map(|ws| {
                                 let ws_id = ws.id;
+                                let ws_name = ws.name.clone();
                                 let is_active = Some(ws_id) == active_ws_id;
                                 let has_unread =
                                     ws.panes.values().any(|p| p.notification.is_some());
@@ -530,16 +629,22 @@ impl ZmuxView {
                                     .cursor_pointer()
                                     .on_mouse_down(
                                         MouseButton::Left,
-                                        cx.listener(move |this, _, window, cx| {
-                                            let mut mgr = this
-                                                .manager
-                                                .lock()
-                                                .unwrap_or_else(|e| e.into_inner());
-                                            let _ = mgr.select_workspace(ws_id);
-                                            drop(mgr);
-                                            window.focus(&this.focus_handle, cx);
-                                            cx.notify();
-                                        }),
+                                        cx.listener(
+                                            move |this, ev: &MouseDownEvent, window, cx| {
+                                                let mut mgr = this
+                                                    .manager
+                                                    .lock()
+                                                    .unwrap_or_else(|e| e.into_inner());
+                                                let _ = mgr.select_workspace(ws_id);
+                                                drop(mgr);
+                                                this.rename_edit = None;
+                                                if ev.click_count >= 2 {
+                                                    this.begin_rename(ws_id, &ws_name);
+                                                }
+                                                window.focus(&this.focus_handle, cx);
+                                                cx.notify();
+                                            },
+                                        ),
                                     )
                                     .flex()
                                     .flex_col()
@@ -551,7 +656,7 @@ impl ZmuxView {
                                             .justify_between()
                                             .text_xs()
                                             .text_color(t.text_primary())
-                                            .child(ws.name.clone())
+                                            .child(self.sidebar_label(ws_id, &ws.name))
                                             .child(
                                                 div()
                                                     .flex()
@@ -561,8 +666,13 @@ impl ZmuxView {
                                                     .child(format!("{}p", ws.panes.len()))
                                                     .child(
                                                         div()
+                                                            .id(("ws-close", ws_id))
                                                             .px(px(3.))
                                                             .cursor_pointer()
+                                                            .tooltip(tip(
+                                                                t,
+                                                                "Close workspace".to_string(),
+                                                            ))
                                                             .on_mouse_down(
                                                                 MouseButton::Left,
                                                                 cx.listener(

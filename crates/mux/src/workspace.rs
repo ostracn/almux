@@ -79,6 +79,22 @@ impl SplitNode {
         }
     }
 
+    /// Set the ratio of the split reached by `path` (false = first child, true = second).
+    pub fn set_ratio_at(&mut self, path: &[bool], ratio: f32) -> bool {
+        match (path.split_first(), &mut *self) {
+            (None, node) => node.set_ratio(ratio),
+            (
+                Some((&second, rest)),
+                SplitNode::Split {
+                    first: f,
+                    second: s,
+                    ..
+                },
+            ) => if second { s } else { f }.set_ratio_at(rest, ratio),
+            _ => false,
+        }
+    }
+
     fn split_leaf(&mut self, target: PaneId, new_pane: PaneId, axis: SplitAxis) -> bool {
         match self {
             SplitNode::Leaf(id) if *id == target => {
@@ -231,7 +247,7 @@ impl WorkspaceManager {
         self.next_pane_id += 1;
         let ws_id = self.next_workspace_id;
         let pane_id = self.next_pane_id;
-        let title = name.into();
+        let title = clean_workspace_name(&name.into()).unwrap_or_else(|| "workspace".to_string());
 
         let pane = PaneState {
             id: pane_id,
@@ -371,6 +387,42 @@ impl WorkspaceManager {
         };
         if !ws.layout.set_ratio(ratio) {
             return Err(format!("workspace {ws_id} has no split to resize"));
+        }
+        self.bump();
+        Ok(())
+    }
+
+    /// Rename a workspace. The name is trimmed and capped at `MAX_WORKSPACE_NAME_CHARS`; an
+    /// empty name is rejected. Renaming to the current name changes nothing.
+    pub fn rename_workspace(&mut self, ws_id: WorkspaceId, name: &str) -> Result<String, String> {
+        let Some(clean) = clean_workspace_name(name) else {
+            return Err("workspace name must not be empty".to_string());
+        };
+        let Some(ws) = self.workspaces.get_mut(&ws_id) else {
+            return Err(format!("workspace {ws_id} not found"));
+        };
+        if ws.name != clean {
+            ws.name = clean.clone();
+            self.bump();
+        }
+        Ok(clean)
+    }
+
+    /// Resize the split at `path` below the workspace root (empty path = the root split).
+    pub fn resize_split(
+        &mut self,
+        ws_id: WorkspaceId,
+        path: &[bool],
+        ratio: f32,
+    ) -> Result<(), String> {
+        if ratio.is_nan() {
+            return Err("split ratio must not be NaN".to_string());
+        }
+        let Some(ws) = self.workspaces.get_mut(&ws_id) else {
+            return Err(format!("workspace {ws_id} not found"));
+        };
+        if !ws.layout.set_ratio_at(path, ratio) {
+            return Err(format!("workspace {ws_id} has no split at that path"));
         }
         self.bump();
         Ok(())
@@ -771,6 +823,24 @@ impl FeedCall {
 
 /// Keys under this prefix belong to the tool-use feed and are refused from user writes.
 pub const FEED_KEY_PREFIX: &str = "feed/";
+
+/// Longest workspace name kept, in characters.
+pub const MAX_WORKSPACE_NAME_CHARS: usize = 48;
+
+/// Drop control characters, trim `raw` and cap it at `MAX_WORKSPACE_NAME_CHARS`; None when
+/// nothing is left. Every name entry point (create, rename) goes through here.
+pub fn clean_workspace_name(raw: &str) -> Option<String> {
+    let name: String = raw
+        .chars()
+        .filter(|c| !c.is_control())
+        .collect::<String>()
+        .trim()
+        .chars()
+        .take(MAX_WORKSPACE_NAME_CHARS)
+        .collect();
+    let name = name.trim_end().to_string();
+    (!name.is_empty()).then_some(name)
+}
 
 pub fn is_reserved_key(key: &str) -> bool {
     key.trim().starts_with(FEED_KEY_PREFIX)

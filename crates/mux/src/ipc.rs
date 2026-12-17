@@ -34,6 +34,10 @@ pub enum IpcCommand {
         workspace_id: WorkspaceId,
         pane_id: PaneId,
     },
+    RenameWorkspace {
+        workspace_id: WorkspaceId,
+        name: String,
+    },
     Notify {
         workspace_id: WorkspaceId,
         pane_id: PaneId,
@@ -303,6 +307,12 @@ fn dispatch(manager: &Arc<Mutex<WorkspaceManager>>, cmd: IpcCommand) -> IpcRespo
             Ok(()) => IpcResponse::Ok,
             Err(message) => IpcResponse::Error { message },
         },
+        IpcCommand::RenameWorkspace { workspace_id, name } => {
+            match mgr.rename_workspace(workspace_id, &name) {
+                Ok(_) => IpcResponse::Ok,
+                Err(message) => IpcResponse::Error { message },
+            }
+        }
         IpcCommand::Notify {
             workspace_id,
             pane_id,

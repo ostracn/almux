@@ -5,7 +5,7 @@ use zmux_mux::ipc::{IpcClient, IpcCommand, IpcResponse};
 use zmux_mux::mailbox::{MailRecipient, MessageId};
 use zmux_mux::workspace::{PaneId, SplitAxis, WorkspaceId};
 
-const USAGE: &str = "usage: zmux | zmux new [name] [--worktree <slug>] [--cwd <dir>] | zmux split [--right|--down] | zmux ls [--json] | zmux focus <ws> <pane> | zmux close <ws> <pane> | zmux notify [--workspace <ws>] [--pane <pane>] [--title <t>] <body> | zmux mail send [--workspace <ws>] [--from <pane>] --to <pane|all> [--subject <t>] <body> | zmux mail inbox [--workspace <ws>] [--pane <pane>] [--unread] [--json] | zmux mail ack [--workspace <ws>] [--pane <pane>] <id> | zmux board set [--workspace <ws>] [--pane <pane>] [--pin] <key> <value> | zmux board ls [--workspace <ws>] [--json] | zmux board rm [--workspace <ws>] <key> | zmux board clear [--workspace <ws>] | zmux diff [path] | zmux hook [--json] | zmux skill";
+const USAGE: &str = "usage: zmux | zmux new [name] [--worktree <slug>] [--cwd <dir>] | zmux split [--right|--down] | zmux ls [--json] | zmux focus <ws> <pane> | zmux close <ws> <pane> | zmux rename <ws> <name> | zmux notify [--workspace <ws>] [--pane <pane>] [--title <t>] <body> | zmux mail send [--workspace <ws>] [--from <pane>] --to <pane|all> [--subject <t>] <body> | zmux mail inbox [--workspace <ws>] [--pane <pane>] [--unread] [--json] | zmux mail ack [--workspace <ws>] [--pane <pane>] <id> | zmux board set [--workspace <ws>] [--pane <pane>] [--pin] <key> <value> | zmux board ls [--workspace <ws>] [--json] | zmux board rm [--workspace <ws>] <key> | zmux board clear [--workspace <ws>] | zmux diff [path] | zmux hook [--json] | zmux skill";
 
 pub const AGENT_SKILL_MARKDOWN: &str = r#"---
 name: zmux-tools
@@ -56,6 +56,10 @@ pub enum Command {
     Close {
         workspace_id: WorkspaceId,
         pane_id: PaneId,
+    },
+    Rename {
+        workspace_id: WorkspaceId,
+        name: String,
     },
     Notify {
         workspace_id: Option<WorkspaceId>,
@@ -128,6 +132,10 @@ pub fn parse_args(args: &[String]) -> Result<Command, String> {
         ["close", ws, pane] => Ok(Command::Close {
             workspace_id: ws.parse().map_err(|_| USAGE.to_string())?,
             pane_id: pane.parse().map_err(|_| USAGE.to_string())?,
+        }),
+        ["rename", ws, name @ ..] if !name.is_empty() => Ok(Command::Rename {
+            workspace_id: ws.parse().map_err(|_| USAGE.to_string())?,
+            name: name.join(" "),
         }),
         ["notify", rest @ ..] => parse_notify(rest),
         ["mail", "send", rest @ ..] => parse_mail_send(rest),
@@ -628,6 +636,15 @@ pub async fn run_ipc_command(home: &Path, cmd: &Command) -> Result<String, Strin
                 })
                 .await?;
             Ok(format!("closed workspace {workspace_id} pane {pane_id}"))
+        }
+        Command::Rename { workspace_id, name } => {
+            client
+                .send(&IpcCommand::RenameWorkspace {
+                    workspace_id: *workspace_id,
+                    name: name.clone(),
+                })
+                .await?;
+            Ok(format!("renamed workspace {workspace_id}"))
         }
         Command::Notify {
             workspace_id,

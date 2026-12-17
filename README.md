@@ -44,6 +44,7 @@ zmux split [--right|--down]                                       # Split the ac
 zmux ls [--json]                                                  # List workspaces & panes
 zmux focus <ws> <pane>                                            # Focus a workspace and pane
 zmux close <ws> <pane>                                            # Close a pane
+zmux rename <ws> <name>                                           # Rename a workspace (trimmed, at most 48 characters)
 zmux notify [--workspace <ws>] [--pane <pane>] [--title <t>] <body>
 zmux mail send [--workspace <ws>] [--from <pane>] --to <pane> [--subject <t>] <body>
 zmux mail inbox [--workspace <ws>] [--pane <pane>] [--unread] [--json]

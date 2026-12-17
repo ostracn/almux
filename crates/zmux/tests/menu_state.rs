@@ -1,4 +1,6 @@
-use zmux::menu_state::{escape_swallowed, menu_after, wrap_index, MenuEvent};
+use zmux::menu_state::{
+    crumb_parts, escape_layer, escape_swallowed, menu_after, wrap_index, Layer, MenuEvent,
+};
 use zmux::theme::{warm_orange, warm_yellow, Theme, WARM_ORANGE_HEX, WARM_YELLOW_HEX};
 
 #[test]
@@ -50,4 +52,36 @@ fn dropdown_is_opaque_and_neutral_in_both_modes() {
         assert_eq!(c.a, 1.0);
         assert!(c.r == c.g && c.g == c.b);
     }
+}
+
+#[test]
+fn escape_closes_menu_then_diff_then_board_then_reaches_the_terminal() {
+    assert_eq!(escape_layer(true, true, true), Some(Layer::Menu));
+    assert_eq!(escape_layer(false, true, true), Some(Layer::Diff));
+    assert_eq!(escape_layer(false, false, true), Some(Layer::Board));
+    assert_eq!(escape_layer(false, false, false), None);
+    assert_eq!(escape_layer(true, false, false), Some(Layer::Menu));
+}
+
+#[test]
+fn repeated_escape_peels_every_layer_exactly_once() {
+    let (mut menu, mut diff, mut board) = (true, true, true);
+    let mut seen = Vec::new();
+    while let Some(l) = escape_layer(menu, diff, board) {
+        seen.push(l);
+        match l {
+            Layer::Menu => menu = false,
+            Layer::Diff => diff = false,
+            Layer::Board => board = false,
+        }
+    }
+    assert_eq!(seen, [Layer::Menu, Layer::Diff, Layer::Board]);
+}
+
+#[test]
+fn crumb_keeps_the_name_apart_from_the_branch_tail() {
+    let (name, tail) = crumb_parts("my-project", "feat/x");
+    assert_eq!(name, "my-project");
+    assert_eq!(tail, " / feat/x");
+    assert_eq!(format!("{name}{tail}"), "my-project / feat/x");
 }
