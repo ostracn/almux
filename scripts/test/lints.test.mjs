@@ -62,7 +62,7 @@ test('per-commit test gate allows pure docs or ci commits with no src changes', 
   const docsOnly = checkCommitDiffHasTests({
     subject: 'docs: update readme',
     files: ['README.md'],
-    addedLines: ['# locus'],
+    addedLines: ['# zmux'],
     removedLines: [],
   });
   assert.equal(docsOnly.ok, true);
@@ -119,7 +119,7 @@ test('quality linter allows unwrap inside #[cfg(test)] and clean prod code passe
   ].join('\n');
   assert.deepEqual(scanSourceText('crates/core/src/math.rs', cleanRust), []);
 
-  const dir = mkdtempSync(join(tmpdir(), 'locus-lint-'));
+  const dir = mkdtempSync(join(tmpdir(), 'zmux-lint-'));
   mkdirSync(join(dir, 'crates', 'core', 'src'), { recursive: true });
   writeFileSync(join(dir, 'crates', 'core', 'src', 'lib.rs'), cleanRust);
   assert.deepEqual(scanDirectory(dir), []);
@@ -157,7 +157,7 @@ test('quality linter catches leaked Anthropic OAuth access and refresh tokens ac
   );
 
   // End-to-end scanDirectory must catch leaked OAuth tokens on disk.
-  const dir = mkdtempSync(join(tmpdir(), 'locus-oauth-leak-'));
+  const dir = mkdtempSync(join(tmpdir(), 'zmux-oauth-leak-'));
   mkdirSync(join(dir, 'crates', 'creds', 'src'), { recursive: true });
   writeFileSync(
     join(dir, 'crates', 'creds', 'src', 'leak.rs'),

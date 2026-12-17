@@ -79,10 +79,10 @@ pub fn allocate_worktree(repo_dir: &Path, slug: &str) -> Result<WorktreeAllocati
     let parent = root.parent().unwrap_or(&root);
     let clean = sanitize_slug(slug);
     // legacy wire name: shared with out-of-repo plugin (existing worktrees keep this prefix)
-    let branch = format!("almux/{clean}");
+    let branch = format!("zmux/{clean}");
     let wt_dir = parent
         .join(format!("{repo_name}-wt"))
-        .join(format!("almux-{clean}"));
+        .join(format!("zmux-{clean}"));
 
     if let Some(p) = wt_dir.parent() {
         std::fs::create_dir_all(p)

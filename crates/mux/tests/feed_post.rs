@@ -1,10 +1,10 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use locus_mux::ipc::{IpcClient, IpcCommand, IpcResponse, IpcServer};
-use locus_mux::whiteboard::{MAX_WHITEBOARD_ENTRIES, MAX_WHITEBOARD_VALUE_BYTES};
-use locus_mux::workspace::{SplitAxis, WorkspaceManager};
 use tempfile::tempdir;
+use zmux_mux::ipc::{IpcClient, IpcCommand, IpcResponse, IpcServer};
+use zmux_mux::whiteboard::{MAX_WHITEBOARD_ENTRIES, MAX_WHITEBOARD_VALUE_BYTES};
+use zmux_mux::workspace::{SplitAxis, WorkspaceManager};
 
 fn setup() -> (WorkspaceManager, u64, u64, u64) {
     let mut mgr = WorkspaceManager::new();

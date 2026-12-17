@@ -1,0 +1,10 @@
+{
+  "zmux-feed": {
+    "PreToolUse": [
+      { "matcher": "*", "hooks": [{ "command": "zmux hook --json" }] }
+    ],
+    "PostToolUse": [
+      { "matcher": "*", "hooks": [{ "command": "zmux hook --json" }] }
+    ]
+  }
+}
