@@ -1,13 +1,12 @@
 # locus
 
-Pure-Rust, MIT-licensed native **GPUI** terminal multiplexer for agentic work — vertical workspaces, split panes, live git worktree & diff inspection, OSC notification rings, and automatic per-agent account switching (`claude` login pool + `agy` profiles).
+Pure-Rust, MIT-licensed native **GPUI** terminal multiplexer for agentic work — vertical workspaces, split panes, live git worktree & diff inspection, OSC notification rings.
+
+Account switching, credential handling and API failover are not part of this app; they live in the separate tool `zen` (a Windows command-line tool that pools Claude Code logins and shows usage with `zen status`; see its README for setup).
 
 ## Features
 
 - **Native GPUI shell**: Pure black & neutral gray aesthetic with a live **frosted/transparent glass** toggle (`frost: on/off` or `Ctrl+Shift+T`, persisted in `$LOCUS_HOME/ui.json`).
-- **Automatic agent account switching**:
-  - Auto-starts an embedded `claude` account-pool proxy when `$LOCUS_HOME/config.toml` exists (or reuses a running `locus serve` instance) and injects `ANTHROPIC_BASE_URL` into every pane.
-  - Configures `agy` profile routing per pane automatically.
 - **Vertical workspaces & split panes**:
   - Horizontally and vertically scrollable split canvas with readable pane minimum dimensions so opening many sessions stays usable.
   - One-click isolated git worktree workspaces (`+wt`), live branch & `+insertions / -deletions` counters, and a toggleable `Git Diff` drawer (`Ctrl+Shift+G`).
@@ -23,7 +22,6 @@ Pure-Rust, MIT-licensed native **GPUI** terminal multiplexer for agentic work �
 | `Ctrl+Shift+W` | Close active pane (or workspace if last pane) |
 | `Ctrl+Shift+G` | Toggle Git Diff drawer |
 | `Ctrl+Shift+B` | Toggle Workspace Whiteboard drawer |
-| `Ctrl+Shift+O` | Toggle Overview & Account Switcher panel |
 | `Ctrl+Shift+P` | Open fuzzy Command Palette |
 | `Ctrl+Shift+S` | Toggle Broadcast Sync Input (type into all panes at once) |
 | `Ctrl+Shift+M` | Toggle Pane Zoom (100% canvas without losing splits) |
@@ -55,8 +53,6 @@ locus board clear [--workspace <ws>]
 locus diff [path]                                                  # Inspect git diff without requiring GUI
 locus hook [--json]                                                # Agent hook: post a tool use from stdin to the whiteboard (always exits 0; --json prints {})
 locus skill                                                        # Print agent-ready SKILL.md for mail & whiteboard tools
-locus serve [--port N]                                             # Run standalone Claude login-pool proxy
-locus status [--json]                                              # Inspect proxy login pool status
 ```
 
 ## Tool-use feed
@@ -74,25 +70,12 @@ The same hook works for other agents through template files in `plugins/locus-fe
 
 `locus setup` will automate these steps later.
 
-## Codex proxy
-
-List Codex accounts in `$LOCUS_HOME/config.toml` next to any `[[login]]` entries:
-
-```toml
-[[codex_login]]
-name = "work"
-dir = "~/.codex-work"   # a CODEX_HOME-style directory holding auth.json
-```
-
-The proxy reads `<dir>/auth.json` on each request (`OPENAI_API_KEY`, else `tokens.access_token`) and sends it as the bearer token. Codex panes get `OPENAI_BASE_URL=http://127.0.0.1:<port>/codex/<workspace>-<pane>/v1`, so each pane sticks to one login and fails over to another on a 429. `POST /v1/responses` and `/v1/chat/completions` work without the pane prefix. Names must not contain `:` (Codex logins are stored as `codex:<name>`, so Claude and Codex names can repeat). The upstream is `https://api.openai.com` unless `LOCUS_CODEX_UPSTREAM` is set. `locus status` lists Codex logins too.
-
 ## Migrating from almux
 
 Nothing is copied or deleted; existing data keeps working.
 
-- Home: `LOCUS_HOME` wins, then the legacy `ALMUX_HOME`, then `~/.locus`. If only `~/.almux` exists, it is used as a whole (config, UI state, serve info and usage database).
-- Database: `locus.db` is used; an existing `almux.db` in the same home is opened when `locus.db` is absent.
-- Env vars: `ALMUX_WORKSPACE`, `ALMUX_PANE` and the `ALMUX_*_ACCOUNT` variables are now `LOCUS_*`. Plugin-facing variables (`ALMUX_UPSTREAM`, `ALMUX_MAILBOX_DIR` and similar) are unchanged.
+- Home: `LOCUS_HOME` wins, then the legacy `ALMUX_HOME`, then `~/.locus`. If only `~/.almux` exists, it is used as a whole (config and UI state).
+- Env vars: `ALMUX_WORKSPACE` and `ALMUX_PANE` are now `LOCUS_WORKSPACE` and `LOCUS_PANE`.
 
 ## Development
 

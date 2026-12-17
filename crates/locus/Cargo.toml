@@ -9,12 +9,8 @@ publish.workspace = true
 locus-feed = { path = "../feed" }
 locus-mux = { path = "../mux" }
 locus-pty = { path = "../pty" }
-creds = { path = "../creds" }
 gpui.workspace = true
 gpui_platform.workspace = true
-pool = { path = "../pool" }
-proxy = { path = "../proxy" }
-reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true

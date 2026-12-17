@@ -14,6 +14,11 @@ pub fn process_rss_bytes() -> Option<u64> {
     }
 }
 
+/// True when the shown RSS differs by at least 2 MiB, so working-set jitter does not repaint.
+pub fn rss_changed(shown: u64, now: u64) -> bool {
+    shown.abs_diff(now) >= 2 * 1024 * 1024
+}
+
 pub fn format_mib(bytes: u64) -> String {
     let mib = (bytes as f64) / (1024.0 * 1024.0);
     format!("{mib:.1} MB")
@@ -77,4 +82,18 @@ fn linux_rss_bytes() -> Option<u64> {
     let raw = std::fs::read_to_string("/proc/self/statm").ok()?;
     let pages: u64 = raw.split_whitespace().nth(1)?.parse().ok()?;
     Some(pages.saturating_mul(4096))
+}
+
+#[cfg(test)]
+mod rss_tests {
+    use super::rss_changed;
+
+    #[test]
+    fn small_jitter_is_ignored_and_big_moves_count() {
+        let mb = 1024 * 1024;
+        assert!(!rss_changed(70 * mb, 71 * mb));
+        assert!(!rss_changed(71 * mb, 70 * mb));
+        assert!(rss_changed(70 * mb, 72 * mb));
+        assert!(rss_changed(72 * mb, 70 * mb));
+    }
 }

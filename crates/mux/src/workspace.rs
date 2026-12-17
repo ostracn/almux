@@ -7,6 +7,7 @@ use crate::git::GitSummary;
 use crate::mailbox::{
     cap_utf8, MailMessage, MailRecipient, MessageId, MAX_BODY_BYTES, MAX_MESSAGES_PER_WORKSPACE,
 };
+use crate::wake::Wake;
 use crate::whiteboard::{
     WhiteboardEntry, MAX_WHITEBOARD_ENTRIES, MAX_WHITEBOARD_KEY_BYTES, MAX_WHITEBOARD_VALUE_BYTES,
 };
@@ -41,7 +42,6 @@ pub struct PaneState {
     pub title: String,
     pub cwd: PathBuf,
     pub agent: Option<AgentKind>,
-    pub account: Option<String>,
     pub notification: Option<Notification>,
     pub listening_ports: Vec<u16>,
     pub alive: bool,
@@ -164,6 +164,8 @@ pub struct WorkspaceManager {
     feed_owned: BTreeSet<(WorkspaceId, String)>,
     #[serde(default)]
     revision: u64,
+    #[serde(skip)]
+    wake: Wake,
     active_workspace: Option<WorkspaceId>,
     order: Vec<WorkspaceId>,
     workspaces: BTreeMap<WorkspaceId, Workspace>,
@@ -180,11 +182,21 @@ impl WorkspaceManager {
         self.revision
     }
 
+    /// Signal fired on every revision bump so the UI can sleep until something changes.
+    pub fn wake(&self) -> Wake {
+        self.wake.clone()
+    }
+
+    fn bump(&mut self) {
+        self.revision += 1;
+        self.wake.notify();
+    }
+
     pub fn set_workspace_git(&mut self, ws_id: WorkspaceId, git: GitSummary) -> bool {
         if let Some(ws) = self.workspaces.get_mut(&ws_id) {
             if ws.git.as_ref() != Some(&git) {
                 ws.git = Some(git);
-                self.revision += 1;
+                self.bump();
                 return true;
             }
         }
@@ -226,7 +238,6 @@ impl WorkspaceManager {
             title: title.clone(),
             cwd: cwd.clone(),
             agent: None,
-            account: None,
             notification: None,
             listening_ports: Vec::new(),
             alive: true,
@@ -249,7 +260,7 @@ impl WorkspaceManager {
         self.order.push(ws_id);
         self.workspaces.insert(ws_id, ws);
         self.active_workspace = Some(ws_id);
-        self.revision += 1;
+        self.bump();
         (ws_id, pane_id)
     }
 
@@ -258,7 +269,7 @@ impl WorkspaceManager {
             return Err(format!("workspace {ws_id} not found"));
         }
         self.active_workspace = Some(ws_id);
-        self.revision += 1;
+        self.bump();
         Ok(())
     }
 
@@ -270,7 +281,7 @@ impl WorkspaceManager {
         if self.active_workspace == Some(ws_id) {
             self.active_workspace = self.order.first().copied();
         }
-        self.revision += 1;
+        self.bump();
         Ok(())
     }
 
@@ -298,14 +309,13 @@ impl WorkspaceManager {
                 title: format!("pane-{new_id}"),
                 cwd: source.cwd,
                 agent: None,
-                account: source.account,
                 notification: None,
                 listening_ports: Vec::new(),
                 alive: true,
             },
         );
         ws.active_pane = new_id;
-        self.revision += 1;
+        self.bump();
         Ok(new_id)
     }
 
@@ -334,7 +344,7 @@ impl WorkspaceManager {
         if ws.active_pane == pane_id {
             ws.active_pane = ws.layout.first_leaf();
         }
-        self.revision += 1;
+        self.bump();
         Ok(())
     }
 
@@ -348,7 +358,7 @@ impl WorkspaceManager {
         pane.notification = None;
         ws.active_pane = pane_id;
         self.active_workspace = Some(ws_id);
-        self.revision += 1;
+        self.bump();
         Ok(())
     }
 
@@ -362,7 +372,7 @@ impl WorkspaceManager {
         if !ws.layout.set_ratio(ratio) {
             return Err(format!("workspace {ws_id} has no split to resize"));
         }
-        self.revision += 1;
+        self.bump();
         Ok(())
     }
 
@@ -380,7 +390,7 @@ impl WorkspaceManager {
             return Err(format!("pane {pane_id} not found in workspace {ws_id}"));
         };
         pane.notification = Some(Notification { title, body });
-        self.revision += 1;
+        self.bump();
         Ok(())
     }
 
@@ -467,7 +477,7 @@ impl WorkspaceManager {
             }
         }
 
-        self.revision += 1;
+        self.bump();
         Ok(msg)
     }
 
@@ -521,7 +531,7 @@ impl WorkspaceManager {
             ));
         }
         msg.read_by.insert(pane_id);
-        self.revision += 1;
+        self.bump();
         Ok(())
     }
 
@@ -612,7 +622,7 @@ impl WorkspaceManager {
             order_seq: self.next_board_seq,
         };
         ws.whiteboard.insert(norm_key, entry.clone());
-        self.revision += 1;
+        self.bump();
         Ok(entry)
     }
 
@@ -723,7 +733,7 @@ impl WorkspaceManager {
         let removed = ws.whiteboard.remove(&norm_key).is_some();
         self.feed_owned.remove(&(ws_id, norm_key));
         if removed {
-            self.revision += 1;
+            self.bump();
         }
         Ok(removed)
     }
@@ -736,7 +746,7 @@ impl WorkspaceManager {
         ws.whiteboard.clear();
         self.feed_owned.retain(|(w, _)| *w != ws_id);
         if removed > 0 {
-            self.revision += 1;
+            self.bump();
         }
         Ok(removed)
     }
@@ -764,4 +774,36 @@ pub const FEED_KEY_PREFIX: &str = "feed/";
 
 pub fn is_reserved_key(key: &str) -> bool {
     key.trim().starts_with(FEED_KEY_PREFIX)
+}
+
+/// Guess the agent from a terminal title or command line.
+pub fn detect_agent_from_hint(hint: &str) -> Option<AgentKind> {
+    let lower = hint.to_ascii_lowercase();
+    for token in lower.split(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_') {
+        match token {
+            "claude" | "claude-code" => return Some(AgentKind::Claude),
+            "codex" | "openai-codex" => return Some(AgentKind::Codex),
+            "agy" | "antigravity" => return Some(AgentKind::Agy),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Environment injected into a pane: only the `LOCUS_*` coordination variables.
+/// Agent credentials and endpoints are never set here; a pane sees only what the app inherited.
+pub fn pane_env(
+    home: &std::path::Path,
+    workspace_id: Option<&str>,
+    pane_id: Option<&str>,
+) -> BTreeMap<String, String> {
+    let mut env = BTreeMap::new();
+    env.insert("LOCUS_HOME".to_string(), home.display().to_string());
+    if let Some(ws) = workspace_id {
+        env.insert("LOCUS_WORKSPACE".to_string(), ws.to_string());
+    }
+    if let Some(pane) = pane_id {
+        env.insert("LOCUS_PANE".to_string(), pane.to_string());
+    }
+    env
 }

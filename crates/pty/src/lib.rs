@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use locus_mux::osc::{OscEvent, OscParser};
+use locus_mux::wake::Wake;
 use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
 
 pub const DEFAULT_SCROLLBACK_LINES: usize = 500;
@@ -48,6 +49,8 @@ pub struct PtyConfig {
     pub rows: u16,
     pub scrollback_lines: usize,
     pub env: BTreeMap<String, String>,
+    /// Notified from the reader thread whenever output or liveness changes.
+    pub wake: Option<Wake>,
 }
 
 impl Default for PtyConfig {
@@ -60,6 +63,7 @@ impl Default for PtyConfig {
             rows: 30,
             scrollback_lines: DEFAULT_SCROLLBACK_LINES,
             env: BTreeMap::new(),
+            wake: None,
         }
     }
 }
@@ -144,6 +148,12 @@ impl PtySession {
         let alive_bg = Arc::clone(&alive);
         let writer_bg = Arc::clone(&writer);
         let gen_bg = Arc::clone(&generation);
+        let wake_bg = config.wake.clone();
+        let ping = move || {
+            if let Some(w) = &wake_bg {
+                w.notify();
+            }
+        };
 
         std::thread::spawn(move || {
             let mut osc = OscParser::new();
@@ -153,6 +163,7 @@ impl PtySession {
                     Ok(0) | Err(_) => {
                         alive_bg.store(false, Ordering::SeqCst);
                         gen_bg.fetch_add(1, Ordering::Release);
+                        ping();
                         break;
                     }
                     Ok(n) => {
@@ -168,6 +179,7 @@ impl PtySession {
                             vt.screen().cursor_position()
                         };
                         gen_bg.fetch_add(1, Ordering::Release);
+                        ping();
                         // Answer CSI 6 n (Device Status Report) so Windows ConPTY & shells don't stall.
                         if chunk.windows(4).any(|w| w == b"\x1b[6n") {
                             let reply = format!("\x1b[{};{}R", row + 1, col + 1);

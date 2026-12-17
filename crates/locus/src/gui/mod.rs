@@ -12,22 +12,23 @@ use gpui::{
     IntoElement, KeyDownEvent, MouseButton, Render, Rgba, TitlebarOptions, Window, WindowBounds,
     WindowOptions,
 };
-use locus_mux::account::{detect_agent_from_hint, AccountRouter};
 use locus_mux::git::{allocate_worktree, inspect_git};
 use locus_mux::ipc::IpcServer;
 use locus_mux::osc::OscEvent;
+use locus_mux::wake::Wake;
 use locus_mux::workspace::{
-    AgentKind, PaneId, SplitAxis, SplitNode, WorkspaceId, WorkspaceManager,
+    detect_agent_from_hint, pane_env, AgentKind, PaneId, SplitAxis, SplitNode, WorkspaceId,
+    WorkspaceManager,
 };
 use locus_pty::{CellColor, PtyConfig, PtySession, ScreenSnapshot};
 
-use crate::embedded_proxy::{resolve_or_start_proxy, ProxyHandle};
 use crate::layout::compute_pane_grid_sizes;
 use crate::menu_state::MenuEvent;
-use crate::metrics::{format_mib, process_rss_bytes};
+use crate::metrics::{format_mib, process_rss_bytes, rss_changed};
 use crate::palette::{
     build_palette_entries, filter_palette, PaletteAction, MAX_VISIBLE_PALETTE_ITEMS,
 };
+use crate::refresh::git_refresh_due;
 use crate::terminal_input::{insert_cursor_marker, map_keystroke, AppShortcut, InputAction};
 use crate::theme::{load_ui_prefs, save_ui_prefs, Radius, Space, Theme, UiPrefs};
 
@@ -35,9 +36,6 @@ pub(super) struct LocusView {
     home: PathBuf,
     pub(super) manager: Arc<Mutex<WorkspaceManager>>,
     pub(super) ptys: Arc<Mutex<BTreeMap<PaneId, PtySession>>>,
-    pub(super) router: AccountRouter,
-    pub(super) proxy_port: Option<u16>,
-    pub(super) show_overview: bool,
     pub(super) show_board: bool,
     pub(super) feed_filter: Option<u64>,
     pub(super) show_diff: bool,
@@ -49,6 +47,7 @@ pub(super) struct LocusView {
     pub(super) zoomed_pane: Option<PaneId>,
     pub(super) rss_label: String,
     last_rss_refresh: Instant,
+    last_rss_bytes: u64,
     pub(super) last_activity: BTreeMap<PaneId, Instant>,
     pub(super) cached_snapshots: BTreeMap<PaneId, (u64, Arc<ScreenSnapshot>)>,
     pub(super) palette_query: String,
@@ -56,21 +55,17 @@ pub(super) struct LocusView {
     pub(super) theme: Theme,
     pub(super) focus_handle: FocusHandle,
     last_mux_revision: u64,
+    wake: Wake,
+    git_last: Option<(WorkspaceId, Instant)>,
+    git_focus_gained: bool,
     last_pty_gens: BTreeMap<PaneId, u64>,
     last_pty_sizes: BTreeMap<PaneId, (u16, u16)>,
-    _proxy: ProxyHandle,
     _ipc: Option<IpcServer>,
     _runtime: Arc<tokio::runtime::Runtime>,
 }
 
 impl LocusView {
-    fn new(
-        home: PathBuf,
-        proxy_port: Option<u16>,
-        frosted: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    fn new(home: PathBuf, frosted: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
         let runtime = Arc::new(
             tokio::runtime::Builder::new_multi_thread()
@@ -78,20 +73,6 @@ impl LocusView {
                 .build()
                 .expect("build tokio runtime"),
         );
-
-        let proxy = resolve_or_start_proxy(&home, proxy_port, &runtime);
-        let resolved_port = proxy.port();
-        let mut router = AccountRouter::new(home.clone(), resolved_port);
-        if let Ok(text) = std::fs::read_to_string(home.join("config.toml")) {
-            if let Ok(cfg) = pool::config::parse(&text) {
-                if !cfg.codex_logins.is_empty() {
-                    router = router.with_codex_proxy_port(resolved_port);
-                }
-                for login in cfg.logins {
-                    router.add_claude_account(login.name);
-                }
-            }
-        }
 
         let mut mgr = WorkspaceManager::new();
         let ws_name = cwd
@@ -105,17 +86,20 @@ impl LocusView {
         }
 
         let mut ptys = BTreeMap::new();
-        let env = router.pane_env(None, Some(&ws_id.to_string()), Some(&pane_id.to_string()));
+        let env = pane_env(&home, Some(&ws_id.to_string()), Some(&pane_id.to_string()));
         if let Ok(session) = PtySession::spawn(PtyConfig {
             cwd,
             cols: 110,
             rows: 32,
             env,
+            wake: Some(mgr.wake()),
             ..Default::default()
         }) {
             ptys.insert(pane_id, session);
         }
 
+        let wake = mgr.wake();
+        let git_last = Some((ws_id, Instant::now()));
         let manager = Arc::new(Mutex::new(mgr));
         let ptys = Arc::new(Mutex::new(ptys));
 
@@ -123,34 +107,15 @@ impl LocusView {
             .block_on(IpcServer::start(&home, Arc::clone(&manager)))
             .ok();
 
-        // Offload git diff polling to Tokio background threads so the GPUI thread never stalls.
-        let bg_mgr = Arc::clone(&manager);
-        runtime.spawn(async move {
-            loop {
-                tokio::time::sleep(Duration::from_millis(2500)).await;
-                let target = {
-                    let m = bg_mgr.lock().unwrap_or_else(|e| e.into_inner());
-                    m.active_workspace_id()
-                        .and_then(|id| m.workspace(id).map(|w| (id, w.cwd.clone())))
-                };
-                if let Some((active_id, active_cwd)) = target {
-                    if let Ok(Ok(git)) =
-                        tokio::task::spawn_blocking(move || inspect_git(&active_cwd)).await
-                    {
-                        let mut m = bg_mgr.lock().unwrap_or_else(|e| e.into_inner());
-                        m.set_workspace_git(active_id, git);
-                    }
-                }
-            }
-        });
-
         let focus_handle = cx.focus_handle();
         window.focus(&focus_handle, cx);
         let theme = Theme::from_frosted(frosted);
         window.set_background_appearance(theme.window_background());
 
-        // 16ms (60fps) dirty-generation poll: notifies GPUI ONLY when PTY output or mux state changed.
+        // Sleep until a PTY or the mux signals; the 16ms pause coalesces bursts to <= 60 redraws/s.
+        let loop_wake = wake.clone();
         cx.spawn(async move |view, cx| loop {
+            loop_wake.notified().await;
             cx.background_executor()
                 .timer(Duration::from_millis(16))
                 .await;
@@ -167,13 +132,28 @@ impl LocusView {
         })
         .detach();
 
+        // Coarse 2s tick, only for what has no event source: the RSS label and the 30s git refresh.
+        let tick_wake = wake.clone();
+        cx.spawn(async move |view, cx| loop {
+            cx.background_executor().timer(Duration::from_secs(2)).await;
+            if view.update(cx, |_, _| tick_wake.notify()).is_err() {
+                break;
+            }
+        })
+        .detach();
+
+        cx.observe_window_activation(window, |this, window, _cx| {
+            if window.is_window_active() {
+                this.git_focus_gained = true;
+                this.wake.notify();
+            }
+        })
+        .detach();
+
         Self {
             home,
             manager,
             ptys,
-            router,
-            proxy_port: resolved_port,
-            show_overview: false,
             show_board: false,
             feed_filter: None,
             show_diff: false,
@@ -187,6 +167,7 @@ impl LocusView {
                 .map(format_mib)
                 .unwrap_or_else(|| "n/a".to_string()),
             last_rss_refresh: Instant::now(),
+            last_rss_bytes: process_rss_bytes().unwrap_or(0),
             last_activity: BTreeMap::new(),
             cached_snapshots: BTreeMap::new(),
             palette_query: String::new(),
@@ -194,9 +175,11 @@ impl LocusView {
             theme,
             focus_handle,
             last_mux_revision: 0,
+            wake,
+            git_last,
+            git_focus_gained: false,
             last_pty_gens: BTreeMap::new(),
             last_pty_sizes: BTreeMap::new(),
-            _proxy: proxy,
             _ipc: ipc,
             _runtime: runtime,
         }
@@ -219,7 +202,7 @@ impl LocusView {
             for (&pid, pane) in &ws.panes {
                 live_ids.insert(pid);
                 if !ptys.contains_key(&pid) {
-                    missing.push((ws.id, pid, pane.cwd.clone(), pane.account.clone()));
+                    missing.push((ws.id, pid, pane.cwd.clone()));
                 }
             }
         }
@@ -238,21 +221,17 @@ impl LocusView {
             if self.zoomed_pane == Some(pid) {
                 self.zoomed_pane = None;
             }
-            self.router.clear_pane_accounts(pid);
             dirty = true;
         }
 
-        for (ws_id, pid, cwd, account) in missing {
-            let env = self.router.pane_env(
-                account.as_deref(),
-                Some(&ws_id.to_string()),
-                Some(&pid.to_string()),
-            );
+        for (ws_id, pid, cwd) in missing {
+            let env = pane_env(&self.home, Some(&ws_id.to_string()), Some(&pid.to_string()));
             if let Ok(session) = PtySession::spawn(PtyConfig {
                 cwd,
                 cols: 100,
                 rows: 30,
                 env,
+                wake: Some(self.wake.clone()),
                 ..Default::default()
             }) {
                 self.last_pty_gens.insert(pid, session.generation());
@@ -310,12 +289,31 @@ impl LocusView {
         }
         if self.last_rss_refresh.elapsed() >= Duration::from_secs(2) {
             self.last_rss_refresh = Instant::now();
-            let next_rss = process_rss_bytes()
-                .map(format_mib)
-                .unwrap_or_else(|| "n/a".to_string());
-            if next_rss != self.rss_label {
-                self.rss_label = next_rss;
-                dirty = true;
+            if let Some(bytes) = process_rss_bytes() {
+                if rss_changed(self.last_rss_bytes, bytes) {
+                    self.last_rss_bytes = bytes;
+                    self.rss_label = format_mib(bytes);
+                    dirty = true;
+                }
+            }
+        }
+        let active = mgr.active_workspace_id();
+        let now = Instant::now();
+        if git_refresh_due(self.git_last, active, self.git_focus_gained, now) {
+            let target = active.and_then(|id| mgr.workspace(id).map(|w| (id, w.cwd.clone())));
+            if let Some((id, cwd)) = target {
+                self.git_last = Some((id, now));
+                self.git_focus_gained = false;
+                let bg_mgr = Arc::clone(&self.manager);
+                // inspect_git spawns git children: keep it off the GPUI thread.
+                self._runtime.spawn(async move {
+                    if let Ok(Ok(git)) =
+                        tokio::task::spawn_blocking(move || inspect_git(&cwd)).await
+                    {
+                        let mut m = bg_mgr.lock().unwrap_or_else(|e| e.into_inner());
+                        m.set_workspace_git(id, git);
+                    }
+                });
             }
         }
         dirty
@@ -523,24 +521,6 @@ impl LocusView {
         cx.notify();
     }
 
-    pub(super) fn rotate_pane_agent_account(
-        &mut self,
-        ws_id: WorkspaceId,
-        pid: PaneId,
-        agent: AgentKind,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(next) = self.router.rotate_pane_account(pid, agent) {
-            let mut mgr = self.manager.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(ws) = mgr.workspace_mut(ws_id) {
-                if let Some(pane) = ws.panes.get_mut(&pid) {
-                    pane.account = Some(next);
-                }
-            }
-        }
-        cx.notify();
-    }
-
     pub(super) fn close_workspace_by_id(
         &mut self,
         ws_id: WorkspaceId,
@@ -611,10 +591,6 @@ impl LocusView {
                 if let Some((ws_id, pane_id)) = target {
                     self.close_pane_or_workspace(ws_id, pane_id, window, cx);
                 }
-            }
-            PaletteAction::ToggleOverview => {
-                self.show_overview = !self.show_overview;
-                cx.notify();
             }
             PaletteAction::ToggleBoard => {
                 self.show_board = !self.show_board;
@@ -818,10 +794,6 @@ impl LocusView {
                     self.show_board = !self.show_board;
                     cx.notify();
                 }
-                AppShortcut::ToggleOverview => {
-                    self.show_overview = !self.show_overview;
-                    cx.notify();
-                }
                 AppShortcut::TogglePalette => self.toggle_palette(cx),
                 AppShortcut::ToggleFrost => self.toggle_frosted(window, cx),
                 AppShortcut::ToggleSync => {
@@ -857,9 +829,6 @@ impl LocusView {
         let mut canvas_w = f32::from(vp.width) - 16.0;
         if !self.zen_mode {
             canvas_w -= 248.0;
-            if self.show_overview {
-                canvas_w -= 360.0;
-            }
             if self.show_board {
                 canvas_w -= 340.0;
             }
@@ -1288,15 +1257,10 @@ fn cell_color_to_rgba(color: CellColor, fallback: Rgba) -> Rgba {
 impl Render for LocusView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
-        let (workspaces, active_ws_id, unread_total) = {
+        let (workspaces, active_ws_id) = {
             let mgr = self.manager.lock().unwrap_or_else(|e| e.into_inner());
             let list: Vec<_> = mgr.workspaces().into_iter().cloned().collect();
-            let unread: usize = list
-                .iter()
-                .flat_map(|w| w.panes.values())
-                .filter(|p| p.notification.is_some())
-                .count();
-            (list, mgr.active_workspace_id(), unread)
+            (list, mgr.active_workspace_id())
         };
 
         let active_ws = active_ws_id
@@ -1319,13 +1283,8 @@ impl Render for LocusView {
             self.cached_snapshots.clear();
         }
 
-        let proxy_label = match self.proxy_port {
-            Some(p) => format!("claude · 127.0.0.1:{p}"),
-            None => "claude · local".to_string(),
-        };
-
-        let menubar = self.render_menubar(active_ws.as_ref(), unread_total, cx);
-        let sidebar = self.render_sidebar(&workspaces, active_ws_id, &proxy_label, cx);
+        let menubar = self.render_menubar(active_ws.as_ref(), cx);
+        let sidebar = self.render_sidebar(&workspaces, active_ws_id, cx);
 
         let canvas = match &active_ws {
             Some(ws) => {
@@ -1399,14 +1358,6 @@ impl Render for LocusView {
                 ),
         );
 
-        if !self.zen_mode && self.show_overview {
-            body = body.child(self.render_overview_drawer(
-                &workspaces,
-                active_ws.as_ref(),
-                unread_total,
-                cx,
-            ));
-        }
         if !self.zen_mode && self.show_board {
             body = body.child(self.render_board_drawer(active_ws.as_ref(), cx));
         }
@@ -1436,7 +1387,7 @@ impl Render for LocusView {
     }
 }
 
-pub fn launch_gui(home: PathBuf, proxy_port: Option<u16>) -> Result<(), String> {
+pub fn launch_gui(home: PathBuf) -> Result<(), String> {
     let prefs = load_ui_prefs(&home);
     let initial_bg = Theme::from_frosted(prefs.frosted).window_background();
     Application::with_platform(gpui_platform::current_platform(false)).run(move |cx: &mut App| {
@@ -1455,9 +1406,7 @@ pub fn launch_gui(home: PathBuf, proxy_port: Option<u16>) -> Result<(), String> 
                         }),
                         ..Default::default()
                     },
-                    move |window, cx| {
-                        cx.new(|cx| LocusView::new(h, proxy_port, frosted, window, cx))
-                    },
+                    move |window, cx| cx.new(|cx| LocusView::new(h, frosted, window, cx)),
                 )
                 .await;
         })

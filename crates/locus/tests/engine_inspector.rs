@@ -150,7 +150,7 @@ fn command_palette_keyboard_selection_matches_rendered_list_bounds() {
         .find("fn render_palette_overlay(")
         .expect("crates/locus/src/gui/panels.rs should define fn render_palette_overlay");
     let overlay_end = panels_src[overlay_start..]
-        .find("fn render_overview_drawer(")
+        .find("fn render_board_drawer(")
         .map(|off| overlay_start + off)
         .unwrap_or(panels_src.len());
     let overlay_body = &panels_src[overlay_start..overlay_end];
