@@ -26,14 +26,22 @@ Account switching, credential handling and API failover are not part of this app
 | `Ctrl+Shift+B` | Toggle Workspace Whiteboard drawer |
 | `Ctrl+Shift+P` | Open fuzzy Command Palette |
 | `Ctrl+Shift+S` | Toggle Broadcast Sync Input (type into all panes at once) |
-| `Ctrl+Shift+M` | Toggle Pane Zoom (100% canvas without losing splits) |
 | `Ctrl+Shift+Z` | Toggle Zen Focus Mode (full-bleed frosted glass) |
 | `Ctrl+Shift+T` | Toggle frosted/transparent glass mode |
-| `Ctrl+Shift+H` / `L` | Shrink / grow split ratio |
 | `Shift+PageUp` / `PageDown` | Scroll active terminal history |
-| `Ctrl+Shift+C` / `V` | Copy active buffer / paste clipboard |
-| `Ctrl+Shift+I` | Jump to next unread notification pane |
+| `Ctrl+Shift+C` | Copy active buffer |
 | `Ctrl+Shift+V` | Paste clipboard into active terminal |
+
+### Leader (Ctrl+Space, then a key)
+
+Press `Ctrl+Space`, then one key. `Esc` (or any other key) cancels. `Ctrl+Space` no longer sends NUL to the terminal; `Ctrl+@` still does.
+
+| Keys | Action |
+|---|---|
+| `Ctrl+Space` `h` / `l` | Shrink / grow split ratio |
+| `Ctrl+Space` `i` | Jump to next unread notification pane |
+| `Ctrl+Space` `m` | Toggle Pane Zoom (100% canvas without losing splits) |
+| `Ctrl+Space` `v` | Paste clipboard into active terminal |
 
 ## CLI Commands
 

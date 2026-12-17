@@ -86,7 +86,7 @@ pub fn build_palette_entries(workspaces: &[Workspace]) -> Vec<PaletteEntry> {
         PaletteEntry {
             title: "Toggle Pane Zoom".into(),
             subtitle: "Expand active pane to 100% canvas without losing splits".into(),
-            shortcut: Some("Ctrl+Shift+M"),
+            shortcut: Some("Ctrl+Space M"),
             action: PaletteAction::ToggleZoom,
         },
         PaletteEntry {
@@ -98,7 +98,7 @@ pub fn build_palette_entries(workspaces: &[Workspace]) -> Vec<PaletteEntry> {
         PaletteEntry {
             title: "Jump to Next Unread Pane".into(),
             subtitle: "Focus next pane with unread notification or mail".into(),
-            shortcut: Some("Ctrl+Shift+I"),
+            shortcut: Some("Ctrl+Space I"),
             action: PaletteAction::NextUnread,
         },
         PaletteEntry {

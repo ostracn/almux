@@ -89,12 +89,8 @@ const SHORTCUT_KEYS: &[(&str, AppShortcut)] = &[
     ("b", AppShortcut::ToggleBoard),
     ("p", AppShortcut::TogglePalette),
     ("s", AppShortcut::ToggleSync),
-    ("m", AppShortcut::ToggleZoom),
     ("z", AppShortcut::ToggleZen),
     ("t", AppShortcut::ToggleFrost),
-    ("h", AppShortcut::ResizeShrink),
-    ("l", AppShortcut::ResizeGrow),
-    ("i", AppShortcut::NextUnread),
     ("c", AppShortcut::CopyBuffer),
     ("v", AppShortcut::PasteClipboard),
 ];
@@ -246,6 +242,17 @@ fn map_keystroke_invariants_pbt() {
                     "Ctrl+Shift+{variant} with key_char={key_char:?} leaked {res:?}"
                 );
             }
+        }
+
+        // 7. Keys moved to the leader chord are no longer Ctrl+Shift shortcuts.
+        for k in ["h", "l", "i", "m", "H", "L", "I", "M"] {
+            let res = map_keystroke(k, key_char, true, true, false);
+            assert_named!(
+                res == InputAction::Ignore,
+                "leader-keys-ignored-under-ctrl-shift",
+                seed,
+                "Ctrl+Shift+{k} returned {res:?}, expected Ignore"
+            );
         }
     }
 }
