@@ -15,6 +15,9 @@ use crate::whiteboard::{
 pub type WorkspaceId = u64;
 pub type PaneId = u64;
 
+/// Most panes allowed stacked top to bottom in one column.
+pub const MAX_VERTICAL_STACK: usize = 3;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum SplitAxis {
@@ -62,6 +65,15 @@ pub enum SplitNode {
     },
 }
 
+fn h_split(first: SplitNode, second: SplitNode) -> SplitNode {
+    SplitNode::Split {
+        axis: SplitAxis::Horizontal,
+        ratio: 0.5,
+        first: Box::new(first),
+        second: Box::new(second),
+    }
+}
+
 impl SplitNode {
     pub fn ratio(&self) -> Option<f32> {
         match self {
@@ -97,6 +109,61 @@ impl SplitNode {
             ) => if second { s } else { f }.set_ratio_at(rest, ratio),
             _ => false,
         }
+    }
+
+    /// Tallest column if `target` were split down: target counts 2, other leaves 1.
+    fn stack_height_if_split_down(&self, target: PaneId) -> usize {
+        match self {
+            SplitNode::Leaf(id) => {
+                if *id == target {
+                    2
+                } else {
+                    1
+                }
+            }
+            SplitNode::Split {
+                axis,
+                first,
+                second,
+                ..
+            } => {
+                let (a, b) = (
+                    first.stack_height_if_split_down(target),
+                    second.stack_height_if_split_down(target),
+                );
+                if *axis == SplitAxis::Vertical {
+                    a + b
+                } else {
+                    a.max(b)
+                }
+            }
+        }
+    }
+
+    fn contains(&self, id: PaneId) -> bool {
+        match self {
+            SplitNode::Leaf(x) => *x == id,
+            SplitNode::Split { first, second, .. } => first.contains(id) || second.contains(id),
+        }
+    }
+
+    /// Sideways split: add `new_pane` as a new full-height column right of the column holding `target`.
+    fn split_column(&mut self, target: PaneId, new_pane: PaneId) -> bool {
+        if !self.contains(target) {
+            return false;
+        }
+        if let SplitNode::Split {
+            axis: SplitAxis::Horizontal,
+            first,
+            second,
+            ..
+        } = self
+        {
+            return first.split_column(target, new_pane) || second.split_column(target, new_pane);
+        }
+        let old = std::mem::replace(self, SplitNode::Leaf(new_pane));
+        *self = h_split(old, SplitNode::Leaf(new_pane));
+        true
     }
 
     fn split_leaf(&mut self, target: PaneId, new_pane: PaneId, axis: SplitAxis) -> bool {
@@ -345,9 +412,21 @@ impl WorkspaceManager {
         let Some(source) = ws.panes.get(&target_pane).cloned() else {
             return Err(format!("pane {target_pane} not found in workspace {ws_id}"));
         };
+        if axis == SplitAxis::Vertical
+            && ws.layout.stack_height_if_split_down(target_pane) > MAX_VERTICAL_STACK
+        {
+            return Err(format!(
+                "cannot stack more than {MAX_VERTICAL_STACK} panes vertically"
+            ));
+        }
         self.next_pane_id += 1;
         let new_id = self.next_pane_id;
-        if !ws.layout.split_leaf(target_pane, new_id, axis) {
+        let placed = if axis == SplitAxis::Horizontal {
+            ws.layout.split_column(target_pane, new_id)
+        } else {
+            ws.layout.split_leaf(target_pane, new_id, axis)
+        };
+        if !placed {
             return Err(format!("pane {target_pane} not found in workspace layout"));
         }
         ws.panes.insert(
@@ -912,4 +991,70 @@ pub fn pane_env(
         env.insert("ZMUX_PANE".to_string(), pane.to_string());
     }
     env
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn v(a: SplitNode, b: SplitNode) -> SplitNode {
+        SplitNode::Split {
+            axis: SplitAxis::Vertical,
+            ratio: 0.5,
+            first: Box::new(a),
+            second: Box::new(b),
+        }
+    }
+    fn h(a: SplitNode, b: SplitNode) -> SplitNode {
+        SplitNode::Split {
+            axis: SplitAxis::Horizontal,
+            ratio: 0.5,
+            first: Box::new(a),
+            second: Box::new(b),
+        }
+    }
+    fn l(i: PaneId) -> SplitNode {
+        SplitNode::Leaf(i)
+    }
+
+    #[test]
+    fn split_column_single_leaf() {
+        let mut n = l(1);
+        assert!(n.split_column(1, 2));
+        assert_eq!(n, h(l(1), l(2)));
+    }
+
+    #[test]
+    fn split_column_middle_of_stack_wraps_whole_stack() {
+        let stack = v(l(1), v(l(2), l(3)));
+        let mut n = stack.clone();
+        assert!(n.split_column(2, 4));
+        assert_eq!(n, h(stack, l(4)));
+    }
+
+    #[test]
+    fn split_column_nested_columns() {
+        let mut n = h(l(1), l(2));
+        assert!(n.split_column(2, 3));
+        assert_eq!(n, h(l(1), h(l(2), l(3))));
+        assert!(!n.split_column(99, 4));
+    }
+
+    #[test]
+    fn leaf_split_down_counts_two() {
+        assert_eq!(l(1).stack_height_if_split_down(1), 2);
+    }
+
+    #[test]
+    fn vertical_sums_children() {
+        assert_eq!(v(l(1), l(2)).stack_height_if_split_down(2), 3);
+        assert_eq!(v(v(l(1), l(2)), l(3)).stack_height_if_split_down(3), 4);
+    }
+
+    #[test]
+    fn horizontal_takes_max() {
+        let t = h(v(v(l(1), l(2)), l(3)), l(4));
+        assert_eq!(t.stack_height_if_split_down(4), 3);
+        assert_eq!(t.stack_height_if_split_down(1), 4);
+    }
 }
