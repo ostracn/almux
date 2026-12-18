@@ -2,141 +2,77 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use tempfile::tempdir;
-use zmux_mux::barn::{MAX_BARN_ENTRIES, MAX_BARN_KEY_BYTES, MAX_BARN_VALUE_BYTES};
+use zmux_mux::barn::{MAX_BARN_ENTRIES, MAX_BARN_VALUE_BYTES};
 use zmux_mux::ipc::{IpcClient, IpcCommand, IpcResponse, IpcServer};
 use zmux_mux::workspace::{SplitAxis, WorkspaceManager};
 
+fn ev(id: &str, outcome: &str) -> String {
+    format!(r#"{{"tool":"Bash","summary":"s","outcome":"{outcome}","at_ms":1,"id":"{id}"}}"#)
+}
+
 #[test]
-fn barn_set_get_list_pin_revision_delete_and_clear_are_workspace_scoped() {
+fn barn_post_get_list_revision_delete_and_clear_are_workspace_scoped() {
     let mut mgr = WorkspaceManager::new();
     let (ws1, p1) = mgr.create_workspace("alpha", PathBuf::from("."));
     let p2 = mgr.split_pane(ws1, p1, SplitAxis::Horizontal).unwrap();
     let (ws2, other_pane) = mgr.create_workspace("beta", PathBuf::from("."));
 
-    // Unpinned entry + pinned entry -> pinned sorts first regardless of alphabetical order.
     let e1 = mgr
-        .barn_set(
-            ws1,
-            "notes".into(),
-            "initial context".into(),
-            Some(p1),
-            false,
-        )
+        .feed_post(ws1, p1, ev("a", "requested"))
+        .unwrap()
         .unwrap();
     assert_eq!(e1.revision, 1);
-    assert!(!e1.pinned);
-
-    let e2 = mgr
-        .barn_set(
-            ws1,
-            "zzz-plan".into(),
-            "step 1: parser, step 2: tests".into(),
-            Some(p2),
-            true,
-        )
-        .unwrap();
+    assert_eq!(e1.author_pane, Some(p1));
+    let e2 = mgr.feed_post(ws1, p2, ev("b", "ok")).unwrap().unwrap();
     assert_eq!(e2.revision, 1);
-    assert!(e2.pinned);
+    assert_eq!(e2.author_pane, Some(p2));
 
     let list = mgr.barn_list(ws1).unwrap();
     assert_eq!(list.len(), 2);
-    assert_eq!(list[0].key, "zzz-plan");
-    assert_eq!(list[1].key, "notes");
+    assert!(list[0].key < list[1].key);
 
-    // Updating an existing key increments revision and preserves workspace isolation.
-    let updated = mgr
-        .barn_set(
-            ws1,
-            "notes".into(),
-            "updated context".into(),
-            Some(p2),
-            false,
-        )
-        .unwrap();
+    // Posting the same call id again updates the row and increments revision.
+    let updated = mgr.feed_post(ws1, p1, ev("a", "ok")).unwrap().unwrap();
+    assert_eq!(updated.key, e1.key);
     assert_eq!(updated.revision, 2);
-    assert_eq!(updated.author_pane, Some(p2));
-    assert_eq!(
-        mgr.barn_get(ws1, "notes").unwrap().unwrap().value,
-        "updated context"
-    );
+    assert!(mgr
+        .barn_get(ws1, &e1.key)
+        .unwrap()
+        .unwrap()
+        .value
+        .contains(r#""outcome":"ok""#));
+    assert!(mgr.barn_get(ws2, &e1.key).unwrap().is_none());
     assert!(mgr.barn_list(ws2).unwrap().is_empty());
 
-    // Author pane from another workspace must be rejected.
-    assert!(mgr
-        .barn_set(
-            ws1,
-            "bad".into(),
-            "cross-ws".into(),
-            Some(other_pane),
-            false
-        )
-        .is_err());
-    // Empty key or empty value must be rejected.
-    assert!(mgr
-        .barn_set(ws1, "   ".into(), "val".into(), None, false)
-        .is_err());
-    assert!(mgr
-        .barn_set(ws1, "k".into(), "   ".into(), None, false)
-        .is_err());
+    // A pane from another workspace and an empty value are rejected.
+    assert!(mgr.feed_post(ws1, other_pane, "x".into()).is_err());
+    assert!(mgr.feed_post(ws1, p1, "   ".into()).is_err());
 
-    // Delete & clear
-    assert!(mgr.barn_delete(ws1, "notes").unwrap());
-    assert!(!mgr.barn_delete(ws1, "notes").unwrap());
+    assert!(mgr.barn_delete(ws1, &e1.key).unwrap());
+    assert!(!mgr.barn_delete(ws1, &e1.key).unwrap());
     assert_eq!(mgr.barn_clear(ws1).unwrap(), 1);
     assert!(mgr.barn_list(ws1).unwrap().is_empty());
 }
 
 #[test]
-fn barn_bounds_memory_protects_pinned_entries_and_caps_utf8() {
+fn barn_bounds_memory_and_caps_utf8_values() {
     let mut mgr = WorkspaceManager::new();
     let (ws1, p1) = mgr.create_workspace("alpha", PathBuf::from("."));
 
-    // Pin 1 critical entry, then fill past MAX_BARN_ENTRIES with unpinned notes.
-    mgr.barn_set(
-        ws1,
-        "architecture".into(),
-        "core design".into(),
-        Some(p1),
-        true,
-    )
-    .unwrap();
     for i in 0..(MAX_BARN_ENTRIES + 10) {
-        mgr.barn_set(
-            ws1,
-            format!("note-{i:03}"),
-            format!("body-{i}"),
-            None,
-            false,
-        )
-        .unwrap();
+        mgr.feed_post(ws1, p1, format!("body-{i}")).unwrap();
     }
-    let list = mgr.barn_list(ws1).unwrap();
-    assert_eq!(list.len(), MAX_BARN_ENTRIES);
-    assert!(
-        mgr.barn_get(ws1, "architecture").unwrap().is_some(),
-        "pinned entry must be protected from unpinned eviction"
-    );
+    assert_eq!(mgr.barn_list(ws1).unwrap().len(), MAX_BARN_ENTRIES);
 
-    // UTF-8 key and value capping never panics and stays within byte limits.
-    let huge_key = "λ".repeat(MAX_BARN_KEY_BYTES);
+    // UTF-8 value capping never panics and stays within the byte limit.
     let huge_val = "🦀".repeat(MAX_BARN_VALUE_BYTES);
-    let capped = mgr.barn_set(ws1, huge_key, huge_val, None, false).unwrap();
-    assert!(capped.key.len() <= MAX_BARN_KEY_BYTES);
+    let capped = mgr.feed_post(ws1, p1, huge_val).unwrap().unwrap();
     assert!(capped.value.len() <= MAX_BARN_VALUE_BYTES);
-
-    // If all entries are pinned and full, inserting a new key returns a clean error.
-    let (ws2, _) = mgr.create_workspace("full-pinned", PathBuf::from("."));
-    for i in 0..MAX_BARN_ENTRIES {
-        mgr.barn_set(ws2, format!("pin-{i:03}"), "locked".into(), None, true)
-            .unwrap();
-    }
-    assert!(mgr
-        .barn_set(ws2, "overflow".into(), "nope".into(), None, false)
-        .is_err());
+    assert!(std::str::from_utf8(capped.value.as_bytes()).is_ok());
 }
 
 #[tokio::test]
-async fn ipc_roundtrips_barn_set_list_delete_and_clear() {
+async fn ipc_roundtrips_feed_post_list_delete_and_clear() {
     let home = tempdir().unwrap();
     let manager = Arc::new(Mutex::new(WorkspaceManager::new()));
     let (ws_id, p1) = {
@@ -149,24 +85,22 @@ async fn ipc_roundtrips_barn_set_list_delete_and_clear() {
         .unwrap();
     let client = IpcClient::from_home(home.path()).unwrap();
 
-    match client
-        .send(&IpcCommand::BarnSet {
+    let key = match client
+        .send(&IpcCommand::FeedPost {
             workspace_id: ws_id,
-            key: "plan".into(),
+            pane_id: p1,
             value: "ship barn".into(),
-            author_pane: Some(p1),
-            pinned: true,
         })
         .await
         .unwrap()
     {
         IpcResponse::BarnEntry { entry } => {
-            assert_eq!(entry.key, "plan");
             assert_eq!(entry.revision, 1);
-            assert!(entry.pinned);
+            assert_eq!(entry.author_pane, Some(p1));
+            entry.key
         }
         other => panic!("unexpected response: {other:?}"),
-    }
+    };
 
     match client
         .send(&IpcCommand::BarnList {
@@ -185,7 +119,7 @@ async fn ipc_roundtrips_barn_set_list_delete_and_clear() {
     client
         .send(&IpcCommand::BarnDelete {
             workspace_id: ws_id,
-            key: "plan".into(),
+            key,
         })
         .await
         .unwrap();
@@ -222,24 +156,26 @@ fn barn_deterministic_simulation_preserves_invariants() {
 
     for step in 0..400u64 {
         let ws = if next_u64() % 2 == 0 { ws1 } else { ws2 };
-        let author = if ws == ws1 {
+        let pane = if ws == ws1 {
             if next_u64() % 2 == 0 {
-                Some(p1)
+                p1
             } else {
-                Some(p2)
+                p2
             }
         } else {
-            Some(p3)
+            p3
         };
-        let key = format!("k-{}", next_u64() % 80);
         match next_u64() % 5 {
             0..=2 => {
-                let pinned = next_u64() % 5 == 0;
                 let val = format!("step-{step}-payload-{}", next_u64() % 1000);
-                let _ = mgr.barn_set(ws, key, val, author, pinned);
+                let _ = mgr.feed_post(ws, pane, val);
             }
             3 => {
-                let _ = mgr.barn_delete(ws, &key);
+                let keys = mgr.barn_list(ws).unwrap();
+                if !keys.is_empty() {
+                    let k = &keys[(next_u64() as usize) % keys.len()].key;
+                    let _ = mgr.barn_delete(ws, k);
+                }
             }
             _ => {
                 let _ = mgr.barn_clear(ws);
@@ -249,18 +185,12 @@ fn barn_deterministic_simulation_preserves_invariants() {
         for check_ws in [ws1, ws2] {
             let entries = mgr.barn_list(check_ws).unwrap();
             assert!(entries.len() <= MAX_BARN_ENTRIES);
-            // Verify pinned entries always precede unpinned entries.
-            let mut seen_unpinned = false;
+            let keys: Vec<&String> = entries.iter().map(|e| &e.key).collect();
+            assert!(
+                keys.windows(2).all(|w| w[0] < w[1]),
+                "keys not unique and ascending at step {step}"
+            );
             for entry in &entries {
-                if !entry.pinned {
-                    seen_unpinned = true;
-                } else {
-                    assert!(
-                        !seen_unpinned,
-                        "pinned entry appeared after unpinned entry at step {step}"
-                    );
-                }
-                assert!(entry.key.len() <= MAX_BARN_KEY_BYTES);
                 assert!(entry.value.len() <= MAX_BARN_VALUE_BYTES);
                 assert!(entry.revision >= 1);
             }

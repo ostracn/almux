@@ -241,7 +241,6 @@ mod tests {
             key: key.to_string(),
             value: value.to_string(),
             author_pane: None,
-            pinned: false,
             revision: 1,
             order_seq: 0,
         }

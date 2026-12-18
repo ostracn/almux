@@ -88,13 +88,6 @@ pub enum IpcCommand {
         pane_id: PaneId,
         message_id: MessageId,
     },
-    BarnSet {
-        workspace_id: WorkspaceId,
-        key: String,
-        value: String,
-        author_pane: Option<PaneId>,
-        pinned: bool,
-    },
     BarnList {
         workspace_id: WorkspaceId,
     },
@@ -406,11 +399,6 @@ fn fix_workspace(manager: &Arc<Mutex<WorkspaceManager>>, mut cmd: IpcCommand) ->
             pane_id: p,
             ..
         }
-        | IpcCommand::BarnSet {
-            workspace_id: w,
-            author_pane: Some(p),
-            ..
-        }
         | IpcCommand::FeedPost {
             workspace_id: w,
             pane_id: p,
@@ -629,22 +617,6 @@ fn dispatch_locked(manager: &Arc<Mutex<WorkspaceManager>>, cmd: IpcCommand) -> I
             message_id,
         } => match mgr.ack_mail(workspace_id, pane_id, message_id) {
             Ok(()) => IpcResponse::Ok,
-            Err(message) => IpcResponse::Error { message },
-        },
-        IpcCommand::BarnSet { ref key, .. } if crate::workspace::is_reserved_key(key) => {
-            IpcResponse::Error {
-                message: "keys starting with `feed/` are reserved for the tool-use feed"
-                    .to_string(),
-            }
-        }
-        IpcCommand::BarnSet {
-            workspace_id,
-            key,
-            value,
-            author_pane,
-            pinned,
-        } => match mgr.barn_set(workspace_id, key, value, author_pane, pinned) {
-            Ok(entry) => IpcResponse::BarnEntry { entry },
             Err(message) => IpcResponse::Error { message },
         },
         IpcCommand::BarnList { workspace_id } => match mgr.barn_list(workspace_id) {

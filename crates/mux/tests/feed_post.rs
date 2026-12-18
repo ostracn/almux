@@ -32,7 +32,6 @@ fn posts_visible_entry_attributed_to_pane_and_bumps_revision() {
         .expect("posted");
     assert_eq!(e.key, format!("feed/{p1}/0000000001"));
     assert_eq!(e.author_pane, Some(p1));
-    assert!(!e.pinned);
     assert!(mgr.revision() > before);
     assert_eq!(feed_keys(&mgr, ws), vec![e.key]);
 }
@@ -74,34 +73,26 @@ fn full_feed_barn_evicts_only_its_oldest_feed_entry() {
 }
 
 #[test]
-fn mixed_barn_never_evicts_hand_written_or_pinned_entries() {
-    let (mut mgr, ws, p1, _) = setup();
-    mgr.barn_set(ws, "plan".into(), "keep".into(), None, true)
-        .unwrap();
-    mgr.barn_set(ws, "note".into(), "keep too".into(), Some(p1), false)
-        .unwrap();
-    for i in 0..(MAX_BARN_ENTRIES * 2) {
-        mgr.feed_post(ws, p1, format!("v{i}")).unwrap();
+fn feed_flood_evicts_only_the_oldest_entries() {
+    let (mut mgr, ws, p1, p2) = setup();
+    let mut posted = Vec::new();
+    for i in 0..(MAX_BARN_ENTRIES + 5) {
+        let pane = if i % 2 == 0 { p1 } else { p2 };
+        let e = mgr.feed_post(ws, pane, format!("v{i}")).unwrap().unwrap();
+        posted.push((e.order_seq, e.key));
     }
-    let list = mgr.barn_list(ws).unwrap();
-    assert_eq!(list.len(), MAX_BARN_ENTRIES);
-    assert!(list.iter().any(|e| e.key == "plan"));
-    assert!(list.iter().any(|e| e.key == "note"));
-    assert_eq!(feed_keys(&mgr, ws).len(), MAX_BARN_ENTRIES - 2);
-}
-
-#[test]
-fn barn_full_of_hand_written_entries_drops_the_feed_entry_and_changes_nothing() {
-    let (mut mgr, ws, p1, _) = setup();
-    for i in 0..MAX_BARN_ENTRIES {
-        mgr.barn_set(ws, format!("n{i:03}"), "x".into(), None, i % 2 == 0)
-            .unwrap();
-    }
-    let before = mgr.barn_list(ws).unwrap();
-    let rev = mgr.revision();
-    assert_eq!(mgr.feed_post(ws, p1, "late".into()).unwrap(), None);
-    assert_eq!(mgr.barn_list(ws).unwrap(), before);
-    assert_eq!(mgr.revision(), rev);
+    posted.sort();
+    let mut expected: Vec<String> = posted[5..].iter().map(|(_, k)| k.clone()).collect();
+    expected.sort();
+    let mut got: Vec<String> = mgr
+        .barn_list(ws)
+        .unwrap()
+        .into_iter()
+        .map(|e| e.key)
+        .collect();
+    got.sort();
+    assert_eq!(got.len(), MAX_BARN_ENTRIES);
+    assert_eq!(got, expected);
 }
 
 #[test]

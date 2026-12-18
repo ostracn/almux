@@ -2,9 +2,9 @@
 
 # zmux
 
-Terminal multiplexer for running Claude, Codex and agy side by side, with a shared workspace barn, mailbox and live tool-use feed.
+Terminal multiplexer for running Claude, Codex and agy side by side, with a hook-fed workspace barn, mailbox and live tool-use feed.
 
-Each workspace holds split panes that run any CLI (Claude Code, Codex, agy or a plain shell), and the panes talk to each other through a shared mailbox and barn. It is written in Rust on [GPUI](https://crates.io/crates/gpui), with no embedded browser.
+Each workspace holds split panes that run any CLI (Claude Code, Codex, agy or a plain shell), and the panes talk to each other through a shared mailbox; the barn logs their tool use. It is written in Rust on [GPUI](https://crates.io/crates/gpui), with no embedded browser.
 
 Account switching, credential handling and API failover are not part of this app; they live in the separate tool `zen` (a Windows command-line tool that pools Claude Code logins and shows usage with `zen status`; see its README for setup).
 
@@ -16,9 +16,9 @@ Early and in active development. CI builds and tests on Windows and Ubuntu; macO
 
 - **Workspaces and panes**: vertical workspaces in a sidebar, each with split panes. Split right adds a full-height column; split down stacks panes inside a column, at most 3 per column. Drag the dividers to resize (double-click a divider to reset it), zoom one pane to the full canvas, or hide everything else in zen mode.
 - **Git-aware**: one-click isolated git worktree workspaces, live branch and `+insertions / -deletions` counters in the sidebar, and a Git Diff drawer for staged and unstaged changes. Panes that report their directory (OSC 7, see `zmux shell-init`) keep the workspace and its git status in step with where the shell actually is.
-- **Agents that talk to each other**: an in-memory mailbox (`zmux mail`) and a per-workspace barn (`zmux barn`). Notifications mark panes that need attention, and Ctrl+Space `i` jumps to the next one. `zmux skill` prints agent-ready instructions for using both.
+- **Agents that talk to each other**: an in-memory mailbox (`zmux mail`) and a per-workspace barn, the hook-fed log of tool use (inspect with `zmux barn ls`, prune with `barn rm` and `barn clear`). Notifications mark panes that need attention, and Ctrl+Space `i` jumps to the next one. `zmux skill` prints agent-ready instructions for using both.
 - **Tool-use feed**: an opt-in hook posts every tool call an agent makes to the barn, with credentials redacted (see below).
-- **Scriptable**: a loopback IPC server and the CLI below let any shell or agent create workspaces, split and close panes, rename workspaces, send and read mail, and use the barn.
+- **Scriptable**: a loopback IPC server and the CLI below let any shell or agent create workspaces, split and close panes, rename workspaces, send and read mail, and read and prune the barn.
 - **Terminal comfort**: mouse selection with word and line clicks, wheel scrolling of pane history, a right-click menu, clickable links, bracketed paste, and broadcast input to every pane in a workspace.
 - **Look**: black and neutral grey, with an optional frosted-glass window (`Ctrl+Shift+T`, remembered in `$ZMUX_HOME/ui.json`), window controls in the title bar and hover tooltips.
 
@@ -100,7 +100,6 @@ zmux notify [--workspace <ws>] [--pane <pane>] [--title <t>] <body>
 zmux mail send [--workspace <ws>] [--from <pane>] --to <pane> [--subject <t>] <body>   # --pane works like --from; --to also takes all
 zmux mail inbox [--workspace <ws>] [--pane <pane>] [--unread] [--json]
 zmux mail ack [--workspace <ws>] [--pane <pane>] ID
-zmux barn set [--workspace <ws>] [--pane <pane>] [--pin] <key> <value>
 zmux barn ls [--workspace <ws>] [--json]
 zmux barn rm [--workspace <ws>] <key>
 zmux barn clear [--workspace <ws>]

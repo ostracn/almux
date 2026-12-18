@@ -6,7 +6,7 @@ use zmux_mux::ipc::{IpcClient, IpcCommand, IpcResponse};
 use zmux_mux::mailbox::{MailRecipient, MessageId};
 use zmux_mux::workspace::{PaneId, SplitAxis, WorkspaceId};
 
-const USAGE: &str = "usage: zmux | zmux new [name] [--worktree <slug>] [--cwd <dir>] | zmux split [--right|--down] | zmux ls [--json] | zmux focus <ws> <pane> | zmux close <ws> <pane> | zmux move <ws> <pane> --to <ws> | zmux detach <ws> <pane> [--name <n>] | zmux rename <ws> <name> | zmux notify [--workspace <ws>] [--pane <pane>] [--title <t>] <body> | zmux mail send [--workspace <ws>] [--from|--pane <pane>] --to <pane|all> [--subject <t>] <body> | zmux mail inbox [--workspace <ws>] [--pane <pane>] [--unread] [--json] | zmux mail ack [--workspace <ws>] [--pane <pane>] <id> | zmux barn set [--workspace <ws>] [--pane <pane>] [--pin] <key> <value> | zmux barn ls [--workspace <ws>] [--json] | zmux barn rm [--workspace <ws>] <key> | zmux barn clear [--workspace <ws>] | zmux pane run [--workspace <ws>] [--pane <pane>] [--right|--down] [--keep-open] [--env K=V]... -- <program> [args...] | zmux pane send [--workspace <ws>] [--enter] <pane> <text>... | zmux pane tail [--workspace <ws>] [--lines <n>] [--json] <pane> | zmux diff [path] | zmux hook [--json] | zmux hook --gate --check <command> [--wait <t>] [--json] | zmux skill | zmux shell-init <bash|zsh|fish|powershell>";
+const USAGE: &str = "usage: zmux | zmux new [name] [--worktree <slug>] [--cwd <dir>] | zmux split [--right|--down] | zmux ls [--json] | zmux focus <ws> <pane> | zmux close <ws> <pane> | zmux move <ws> <pane> --to <ws> | zmux detach <ws> <pane> [--name <n>] | zmux rename <ws> <name> | zmux notify [--workspace <ws>] [--pane <pane>] [--title <t>] <body> | zmux mail send [--workspace <ws>] [--from|--pane <pane>] --to <pane|all> [--subject <t>] <body> | zmux mail inbox [--workspace <ws>] [--pane <pane>] [--unread] [--json] | zmux mail ack [--workspace <ws>] [--pane <pane>] <id> | zmux barn ls [--workspace <ws>] [--json] | zmux barn rm [--workspace <ws>] <key> | zmux barn clear [--workspace <ws>] | zmux pane run [--workspace <ws>] [--pane <pane>] [--right|--down] [--keep-open] [--env K=V]... -- <program> [args...] | zmux pane send [--workspace <ws>] [--enter] <pane> <text>... | zmux pane tail [--workspace <ws>] [--lines <n>] [--json] <pane> | zmux diff [path] | zmux hook [--json] | zmux hook --gate --check <command> [--wait <t>] [--json] | zmux skill | zmux shell-init <bash|zsh|fish|powershell>";
 
 pub const AGENT_SKILL_MARKDOWN: &str = r#"---
 name: zmux-tools
@@ -17,11 +17,10 @@ description: Coordinate multi-pane agent work inside zmux using the workspace ba
 
 Every pane spawned by `zmux` receives `ZMUX_HOME`, `ZMUX_WORKSPACE`, and `ZMUX_PANE`. Use the `zmux` CLI directly from your shell to coordinate with sibling panes in the same workspace (the barn and mailbox are in-memory and are lost when zmux exits).
 
-## Workspace Barn (shared scratchpad & context)
-- Read shared workspace context: `zmux barn ls --json`
-- Post or update a note (use `--pin` for plans/decisions): `zmux barn set --pin plan "1. parser 2. tests"`
-- Remove a stale note: `zmux barn rm <key>`
-- Clear workspace barn: `zmux barn clear`
+## Workspace Barn (tool-use log, written by the agent hooks)
+- Read what the agents in this workspace have done: `zmux barn ls --json`
+- Remove a stale entry: `zmux barn rm <key>`
+- Clear the barn: `zmux barn clear`
 
 ## Pane Mailbox (directed handoffs & broadcasts)
 - Send to a specific sibling pane: `zmux mail send --to <pane_id> --subject review "ready for checks"`
@@ -95,13 +94,6 @@ pub enum Command {
         workspace_id: Option<WorkspaceId>,
         pane_id: Option<PaneId>,
         message_id: MessageId,
-    },
-    BarnSet {
-        workspace_id: Option<WorkspaceId>,
-        author_pane: Option<PaneId>,
-        pinned: bool,
-        key: String,
-        value: String,
     },
     BarnLs {
         workspace_id: Option<WorkspaceId>,
@@ -237,7 +229,6 @@ pub fn parse_args(args: &[String]) -> Result<Command, String> {
         ["mail", "send", rest @ ..] => parse_mail_send(rest),
         ["mail", "inbox", rest @ ..] => parse_mail_inbox(rest),
         ["mail", "ack", rest @ ..] => parse_mail_ack(rest),
-        ["barn", "set", rest @ ..] => parse_barn_set(rest),
         ["barn", "ls", rest @ ..] => parse_barn_ls(rest),
         ["barn", "rm", rest @ ..] => parse_barn_rm(rest),
         ["barn", "clear", rest @ ..] => parse_barn_clear(rest),
@@ -494,62 +485,6 @@ fn resolve_ws(workspace_id: Option<WorkspaceId>) -> Result<WorkspaceId, String> 
                 .and_then(|s| s.parse().ok())
         })
         .ok_or_else(|| "specify --workspace or set ZMUX_WORKSPACE".to_string())
-}
-
-fn parse_barn_set(rest: &[&str]) -> Result<Command, String> {
-    let mut workspace_id = None;
-    let mut author_pane = None;
-    let mut pinned = false;
-    let mut key: Option<String> = None;
-    let mut value_parts = Vec::new();
-    let mut i = 0;
-    while i < rest.len() {
-        if key.is_none() {
-            match rest[i] {
-                "--workspace" => {
-                    i += 1;
-                    workspace_id = Some(
-                        rest.get(i)
-                            .ok_or_else(|| USAGE.to_string())?
-                            .parse()
-                            .map_err(|_| USAGE.to_string())?,
-                    );
-                }
-                "--pane" => {
-                    i += 1;
-                    author_pane = Some(
-                        rest.get(i)
-                            .ok_or_else(|| USAGE.to_string())?
-                            .parse()
-                            .map_err(|_| USAGE.to_string())?,
-                    );
-                }
-                "--pin" => pinned = true,
-                other if other.starts_with('-') => return Err(USAGE.to_string()),
-                word => key = Some(word.to_string()),
-            }
-        } else {
-            value_parts.push(rest[i]);
-        }
-        i += 1;
-    }
-    let Some(key) = key else {
-        return Err(USAGE.to_string());
-    };
-    let value = value_parts.join(" ");
-    if key.trim().is_empty() || value.trim().is_empty() {
-        return Err(USAGE.to_string());
-    }
-    if zmux_mux::workspace::is_reserved_key(&key) {
-        return Err("keys starting with `feed/` are reserved for the tool-use feed".to_string());
-    }
-    Ok(Command::BarnSet {
-        workspace_id,
-        author_pane,
-        pinned,
-        key,
-        value,
-    })
 }
 
 fn parse_barn_ls(rest: &[&str]) -> Result<Command, String> {
@@ -1012,41 +947,6 @@ pub async fn run_ipc_command(home: &Path, cmd: &Command) -> Result<String, Strin
                 .await?;
             Ok(format!("acked mail #{message_id} for pane {p_id}"))
         }
-        Command::BarnSet {
-            workspace_id,
-            author_pane,
-            pinned,
-            key,
-            value,
-        } => {
-            let ws_id = resolve_ws(*workspace_id)?;
-            let env_ws = std::env::var("ZMUX_WORKSPACE")
-                .ok()
-                .and_then(|s| s.parse::<WorkspaceId>().ok());
-            let author = (*author_pane).or_else(|| {
-                if env_ws == Some(ws_id) {
-                    std::env::var("ZMUX_PANE").ok().and_then(|s| s.parse().ok())
-                } else {
-                    None
-                }
-            });
-            match client
-                .send(&IpcCommand::BarnSet {
-                    workspace_id: ws_id,
-                    key: key.clone(),
-                    value: value.clone(),
-                    author_pane: author,
-                    pinned: *pinned,
-                })
-                .await?
-            {
-                IpcResponse::BarnEntry { entry } => Ok(format!(
-                    "set barn '{}' (r{}) in workspace {ws_id}",
-                    entry.key, entry.revision
-                )),
-                other => Err(format!("unexpected response: {other:?}")),
-            }
-        }
         Command::BarnLs { workspace_id, json } => {
             let ws_id = resolve_ws(*workspace_id)?;
             match client
@@ -1061,11 +961,7 @@ pub async fn run_ipc_command(home: &Path, cmd: &Command) -> Result<String, Strin
                     } else {
                         let mut out = String::new();
                         for e in entries {
-                            let pin = if e.pinned { "[pin] " } else { "" };
-                            out.push_str(&format!(
-                                "{pin}{} (r{}): {}\n",
-                                e.key, e.revision, e.value
-                            ));
+                            out.push_str(&format!("{} (r{}): {}\n", e.key, e.revision, e.value));
                         }
                         Ok(out)
                     }
