@@ -426,3 +426,17 @@ fn claude_outcomes_are_unchanged() {
         Outcome::Unknown
     );
 }
+
+#[test]
+fn mcp_board_tool_topic_is_shown_not_masked() {
+    let sum = |input: Value| {
+        let raw = json!({"hook_event_name":"PostToolUse","tool_name":"mcp__zmux__board_set","tool_input":input,"tool_response":{}})
+            .to_string();
+        parse_hook(&raw).expect("event").summary
+    };
+    let ok = sum(json!({"topic":"live-test","text":"written by claude"}));
+    assert!(ok.contains("topic=live-test"), "{ok}");
+    assert!(!ok.contains("[redacted]"), "{ok}");
+    let masked = sum(json!({"key":"live-test","text":"x"}));
+    assert!(masked.contains("key=[redacted]"), "{masked}");
+}
