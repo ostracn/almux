@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 
 use tempfile::tempdir;
 use zmux::cli::{parse_args, run_ipc_command, Command};
-use zmux_mux::ipc::IpcServer;
+use zmux_mux::ipc::{IpcClient, IpcCommand, IpcServer};
 use zmux_mux::mailbox::MailRecipient;
 use zmux_mux::workspace::{SplitAxis, WorkspaceManager};
 
@@ -171,7 +171,7 @@ async fn diff_does_not_require_ipc_server() {
     assert!(out.contains("0 files"));
 
     let skill_out = run_ipc_command(home.path(), &Command::Skill).await.unwrap();
-    assert!(skill_out.contains("zmux board set"));
+    assert!(skill_out.contains("zmux barn ls"));
     assert!(skill_out.contains("zmux mail send"));
 }
 
@@ -330,40 +330,36 @@ async fn cli_mail_commands_roundtrip_over_live_ipc() {
     let msgs_after: serde_json::Value = serde_json::from_str(&after_ack).unwrap();
     assert!(msgs_after.as_array().unwrap().is_empty());
 
-    // Whiteboard CLI roundtrip over live IPC
-    let set_out = run_ipc_command(
-        dir.path(),
-        &Command::BoardSet {
-            workspace_id: Some(1),
-            author_pane: Some(1),
-            pinned: true,
-            key: "plan".into(),
-            value: "ship whiteboard".into(),
-        },
-    )
-    .await
-    .unwrap();
-    assert!(set_out.contains("plan") && set_out.contains("r1"));
+    // Barn CLI roundtrip over live IPC
+    IpcClient::from_home(dir.path())
+        .unwrap()
+        .send(&IpcCommand::FeedPost {
+            workspace_id: 1,
+            pane_id: 1,
+            value: r#"{"tool":"Bash"}"#.into(),
+        })
+        .await
+        .unwrap();
 
-    let board_json = run_ipc_command(
+    let barn_json = run_ipc_command(
         dir.path(),
-        &Command::BoardLs {
+        &Command::BarnLs {
             workspace_id: Some(1),
             json: true,
         },
     )
     .await
     .unwrap();
-    let entries: serde_json::Value = serde_json::from_str(&board_json).unwrap();
+    let entries: serde_json::Value = serde_json::from_str(&barn_json).unwrap();
     assert_eq!(entries.as_array().unwrap().len(), 1);
-    assert_eq!(entries[0]["key"], "plan");
-    assert_eq!(entries[0]["pinned"], true);
+    assert_eq!(entries[0]["key"], "feed/1/0000000001");
+    assert!(entries[0].get("pinned").is_none());
 
     run_ipc_command(
         dir.path(),
-        &Command::BoardRm {
+        &Command::BarnRm {
             workspace_id: Some(1),
-            key: "plan".into(),
+            key: "feed/1/0000000001".into(),
         },
     )
     .await
@@ -371,7 +367,7 @@ async fn cli_mail_commands_roundtrip_over_live_ipc() {
 
     let cleared = run_ipc_command(
         dir.path(),
-        &Command::BoardClear {
+        &Command::BarnClear {
             workspace_id: Some(1),
         },
     )
@@ -383,67 +379,28 @@ async fn cli_mail_commands_roundtrip_over_live_ipc() {
 }
 
 #[test]
-fn cli_parses_board_set_ls_rm_and_clear_commands() {
+fn cli_parses_barn_ls_rm_and_clear_commands() {
     assert_eq!(
-        parse_args(&args(&[
-            "board",
-            "set",
-            "--workspace",
-            "1",
-            "--pane",
-            "2",
-            "--pin",
-            "plan",
-            "ship",
-            "fast"
-        ])),
-        Ok(Command::BoardSet {
-            workspace_id: Some(1),
-            author_pane: Some(2),
-            pinned: true,
-            key: "plan".into(),
-            value: "ship fast".into(),
-        })
-    );
-    assert_eq!(
-        parse_args(&args(&["board", "ls", "--workspace", "1", "--json"])),
-        Ok(Command::BoardLs {
+        parse_args(&args(&["barn", "ls", "--workspace", "1", "--json"])),
+        Ok(Command::BarnLs {
             workspace_id: Some(1),
             json: true,
         })
     );
     assert_eq!(
-        parse_args(&args(&["board", "rm", "--workspace", "1", "plan"])),
-        Ok(Command::BoardRm {
+        parse_args(&args(&["barn", "rm", "--workspace", "1", "plan"])),
+        Ok(Command::BarnRm {
             workspace_id: Some(1),
             key: "plan".into(),
         })
     );
     assert_eq!(
-        parse_args(&args(&["board", "clear", "--workspace", "1"])),
-        Ok(Command::BoardClear {
+        parse_args(&args(&["barn", "clear", "--workspace", "1"])),
+        Ok(Command::BarnClear {
             workspace_id: Some(1),
         })
     );
-    assert!(parse_args(&args(&["board", "set", "only-key"])).is_err());
-    assert!(parse_args(&args(&["board", "rm"])).is_err());
-    assert_eq!(
-        parse_args(&args(&[
-            "board",
-            "set",
-            "cmd",
-            "cargo",
-            "test",
-            "--workspace"
-        ])),
-        Ok(Command::BoardSet {
-            workspace_id: None,
-            author_pane: None,
-            pinned: false,
-            key: "cmd".into(),
-            value: "cargo test --workspace".into(),
-        })
-    );
+    assert!(parse_args(&args(&["barn", "rm"])).is_err());
 }
 
 #[test]
@@ -451,29 +408,9 @@ fn skill_text_says_state_is_in_memory_and_mentions_no_proxy() {
     use zmux::cli::AGENT_SKILL_MARKDOWN as s;
     assert!(s.contains("in-memory"));
     assert!(!s.contains("zmux.db") && !s.to_lowercase().contains("proxy"));
-    for cmd in [
-        "zmux board set",
-        "zmux board ls",
-        "zmux mail send",
-        "zmux mail inbox",
-    ] {
+    for cmd in ["zmux barn ls", "zmux mail send", "zmux mail inbox"] {
         assert!(s.contains(cmd), "{cmd}");
     }
-}
-
-#[test]
-fn board_set_rejects_the_reserved_feed_prefix_with_a_clear_error() {
-    let args: Vec<String> = ["board", "set", "feed/1/0000000001", "mine"]
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
-    let err = zmux::cli::parse_args(&args).unwrap_err();
-    assert!(err.contains("reserved"), "{err}");
-    let ok: Vec<String> = ["board", "set", "feedback", "fine"]
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
-    assert!(zmux::cli::parse_args(&ok).is_ok());
 }
 
 #[test]

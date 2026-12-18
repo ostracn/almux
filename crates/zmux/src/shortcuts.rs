@@ -9,7 +9,7 @@ pub const CHORDS: [(AppShortcut, char); 12] = [
     (AppShortcut::SplitDown, 'E'),
     (AppShortcut::ClosePane, 'W'),
     (AppShortcut::ToggleDiff, 'G'),
-    (AppShortcut::ToggleBoard, 'B'),
+    (AppShortcut::ToggleBarn, 'B'),
     (AppShortcut::TogglePalette, 'P'),
     (AppShortcut::ToggleSync, 'S'),
     (AppShortcut::ToggleZen, 'Z'),

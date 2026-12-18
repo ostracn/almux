@@ -1,9 +1,9 @@
-//! Drawer "Feed" section: tool-use entries (`feed/<pane>/<seq>`) shown apart from board notes.
+//! Drawer "Feed" section: tool-use entries (`feed/<pane>/<seq>`) shown apart from barn notes.
 
 use std::collections::BTreeMap;
 
 use gpui::{div, prelude::*, px, Context, MouseButton};
-use zmux_mux::whiteboard::WhiteboardEntry;
+use zmux_mux::barn::BarnEntry;
 
 use crate::gui::ZmuxView;
 use crate::theme::{warm_orange, Radius, Space, Theme};
@@ -74,7 +74,7 @@ pub fn truncate_display(s: &str) -> String {
     out
 }
 
-fn parse_row(e: &WhiteboardEntry) -> FeedRow {
+fn parse_row(e: &BarnEntry) -> FeedRow {
     let mut parts = e.key[FEED_PREFIX.len()..].splitn(2, '/');
     let pane = parts.next().and_then(|p| p.parse().ok());
     let seq = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
@@ -102,7 +102,7 @@ fn parse_row(e: &WhiteboardEntry) -> FeedRow {
     }
 }
 
-pub fn parse_feed_entries(entries: &[WhiteboardEntry]) -> Vec<FeedRow> {
+pub fn parse_feed_entries(entries: &[BarnEntry]) -> Vec<FeedRow> {
     entries
         .iter()
         .filter(|e| is_feed_key(&e.key))
@@ -236,18 +236,17 @@ pub(super) fn render_feed_section(
 mod tests {
     use super::*;
 
-    fn entry(key: &str, value: &str) -> WhiteboardEntry {
-        WhiteboardEntry {
+    fn entry(key: &str, value: &str) -> BarnEntry {
+        BarnEntry {
             key: key.to_string(),
             value: value.to_string(),
             author_pane: None,
-            pinned: false,
             revision: 1,
             order_seq: 0,
         }
     }
 
-    fn ev(key: &str, tool: &str, outcome: &str) -> WhiteboardEntry {
+    fn ev(key: &str, tool: &str, outcome: &str) -> BarnEntry {
         let v = format!(r#"{{"tool":"{tool}","summary":"s","outcome":"{outcome}","at_ms":1}}"#);
         entry(key, &v)
     }

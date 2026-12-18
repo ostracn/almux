@@ -192,11 +192,11 @@ impl ZmuxView {
             .into_any_element()
     }
 
-    /// Header X that closes the board or diff drawer.
-    fn drawer_close(&self, board: bool, cx: &mut Context<Self>) -> gpui::AnyElement {
+    /// Header X that closes the barn or diff drawer.
+    fn drawer_close(&self, barn: bool, cx: &mut Context<Self>) -> gpui::AnyElement {
         let t = self.theme;
         div()
-            .id(if board { "board-close" } else { "diff-close" })
+            .id(if barn { "barn-close" } else { "diff-close" })
             .px(Space::sm())
             .py(px(2.))
             .rounded(Radius::sm())
@@ -208,8 +208,8 @@ impl ZmuxView {
                 MouseButton::Left,
                 cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
-                    if board {
-                        this.show_board = false;
+                    if barn {
+                        this.show_barn = false;
                     } else {
                         this.show_diff = false;
                     }
@@ -220,24 +220,22 @@ impl ZmuxView {
             .into_any_element()
     }
 
-    pub(super) fn render_board_drawer(
+    pub(super) fn render_barn_drawer(
         &self,
         active_ws: Option<&Workspace>,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let t = self.theme;
-        let board_ws_id = active_ws.map(|w| w.id);
-        let mut entries: Vec<_> = active_ws
-            .map(|w| w.whiteboard.values().cloned().collect())
+        let barn_ws_id = active_ws.map(|w| w.id);
+        let entries: Vec<_> = active_ws
+            .map(|w| w.barn.values().cloned().collect())
             .unwrap_or_default();
         let feed_rows = feed_view::parse_feed_entries(&entries);
-        entries.retain(|e| !feed_view::is_feed_key(&e.key));
-        entries.sort_by(|a, b| b.pinned.cmp(&a.pinned).then_with(|| a.key.cmp(&b.key)));
         let feed_section = feed_view::render_feed_section(t, &feed_rows, self.feed_filter, cx);
         let mail_section = active_ws.and_then(|w| self.render_mail_section(w, cx));
 
         div()
-            .id("board-scroll")
+            .id("barn-scroll")
             .w(px(340.))
             .flex_shrink_0()
             .h_full()
@@ -261,7 +259,7 @@ impl ZmuxView {
                         div()
                             .text_sm()
                             .text_color(t.text_primary())
-                            .child(format!("Whiteboard ({})", entries.len())),
+                            .child(format!("Barn ({})", entries.len())),
                     )
                     .child(
                         div()
@@ -269,7 +267,7 @@ impl ZmuxView {
                             .flex_row()
                             .items_center()
                             .gap(Space::xs())
-                            .when_some(board_ws_id, |el, ws_id| {
+                            .when_some(barn_ws_id, |el, ws_id| {
                                 el.child(
                                     div()
                                         .px(Space::sm())
@@ -287,7 +285,7 @@ impl ZmuxView {
                                                     .manager
                                                     .lock()
                                                     .unwrap_or_else(|e| e.into_inner());
-                                                let _ = mgr.whiteboard_clear(ws_id);
+                                                let _ = mgr.barn_clear(ws_id);
                                                 drop(mgr);
                                                 cx.notify();
                                             }),
@@ -298,119 +296,13 @@ impl ZmuxView {
                             .child(self.drawer_close(true, cx)),
                     ),
             )
-            .when(entries.is_empty() && feed_rows.is_empty(), |el| {
+            .when(entries.is_empty(), |el| {
                 el.child(
                     div()
                         .text_color(t.text_muted())
-                        .child("Empty — run `zmux board set <key> <value>` from any pane."),
+                        .child("Empty — agent hooks fill this as tools run (see `zmux hook`)."),
                 )
             })
-            .children(entries.into_iter().enumerate().map(|(entry_idx, entry)| {
-                let pin_label = if entry.pinned { "unpin" } else { "pin" };
-                let key_for_pin = entry.key.clone();
-                let val_for_pin = entry.value.clone();
-                let author_for_pin = entry.author_pane;
-                let next_pinned = !entry.pinned;
-                let key_for_rm = entry.key.clone();
-                let meta = match entry.author_pane {
-                    Some(pid) => format!("r{} · p{pid}", entry.revision),
-                    None => format!("r{}", entry.revision),
-                };
-                div()
-                    .p(Space::sm())
-                    .rounded(Radius::md())
-                    .bg(t.bg_card())
-                    .border_1()
-                    .border_color(if entry.pinned {
-                        t.border_focus()
-                    } else {
-                        t.border()
-                    })
-                    .flex()
-                    .flex_col()
-                    .gap(Space::xs())
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .justify_between()
-                            .items_center()
-                            .child(div().text_color(t.text_primary()).child(entry.key))
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_row()
-                                    .gap(Space::xs())
-                                    .text_color(t.text_muted())
-                                    .child(meta)
-                                    .when_some(board_ws_id, |el, ws_id| {
-                                        el.child(
-                                            div()
-                                                .id(("board-pin", entry_idx))
-                                                .px(Space::xs())
-                                                .cursor_pointer()
-                                                .tooltip(tip(
-                                                    t,
-                                                    if next_pinned {
-                                                        "Pin entry"
-                                                    } else {
-                                                        "Unpin entry"
-                                                    }
-                                                    .to_string(),
-                                                ))
-                                                .on_mouse_down(
-                                                    MouseButton::Left,
-                                                    cx.listener(move |this, _, _, cx| {
-                                                        cx.stop_propagation();
-                                                        let mut mgr = this
-                                                            .manager
-                                                            .lock()
-                                                            .unwrap_or_else(|e| e.into_inner());
-                                                        let _ = mgr.whiteboard_set(
-                                                            ws_id,
-                                                            key_for_pin.clone(),
-                                                            val_for_pin.clone(),
-                                                            author_for_pin,
-                                                            next_pinned,
-                                                        );
-                                                        drop(mgr);
-                                                        cx.notify();
-                                                    }),
-                                                )
-                                                .child(pin_label),
-                                        )
-                                        .child(
-                                            div()
-                                                .id(("board-rm", entry_idx))
-                                                .px(Space::xs())
-                                                .cursor_pointer()
-                                                .tooltip(tip(t, "Remove entry".to_string()))
-                                                .on_mouse_down(
-                                                    MouseButton::Left,
-                                                    cx.listener(move |this, _, _, cx| {
-                                                        cx.stop_propagation();
-                                                        let mut mgr = this
-                                                            .manager
-                                                            .lock()
-                                                            .unwrap_or_else(|e| e.into_inner());
-                                                        let _ = mgr
-                                                            .whiteboard_delete(ws_id, &key_for_rm);
-                                                        drop(mgr);
-                                                        cx.notify();
-                                                    }),
-                                                )
-                                                .child("x"),
-                                        )
-                                    }),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .font_family("Consolas")
-                            .text_color(t.text_secondary())
-                            .child(entry.value),
-                    )
-            }))
             .children(feed_section)
             .children(mail_section)
             .into_any_element()

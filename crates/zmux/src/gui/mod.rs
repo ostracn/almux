@@ -53,7 +53,7 @@ pub(super) struct ZmuxView {
     pub(super) ptys: Arc<Mutex<BTreeMap<PaneId, PtySession>>>,
     /// Panes whose process failed to start; never retried until the pane closes.
     pub(super) spawn_failures: Arc<Mutex<BTreeMap<PaneId, String>>>,
-    pub(super) show_board: bool,
+    pub(super) show_barn: bool,
     pub(super) feed_filter: Option<u64>,
     pub(super) show_diff: bool,
     pub(super) show_palette: bool,
@@ -187,7 +187,7 @@ impl ZmuxView {
             manager,
             ptys,
             spawn_failures,
-            show_board: false,
+            show_barn: false,
             feed_filter: None,
             show_diff: false,
             show_palette: false,
@@ -682,8 +682,8 @@ impl ZmuxView {
                     self.close_pane_or_workspace(ws_id, pane_id, window, cx);
                 }
             }
-            PaletteAction::ToggleBoard => {
-                self.show_board = !self.show_board;
+            PaletteAction::ToggleBarn => {
+                self.show_barn = !self.show_barn;
                 cx.notify();
             }
             PaletteAction::ToggleDiff => {
@@ -866,12 +866,12 @@ impl ZmuxView {
             let layer = escape_layer(
                 self.show_menu,
                 self.show_diff && drawers,
-                self.show_board && drawers,
+                self.show_barn && drawers,
             );
             match layer {
                 Some(Layer::Menu) => self.show_menu = false,
                 Some(Layer::Diff) => self.show_diff = false,
-                Some(Layer::Board) => self.show_board = false,
+                Some(Layer::Barn) => self.show_barn = false,
                 None => {}
             }
             if layer.is_some() {
@@ -938,8 +938,8 @@ impl ZmuxView {
                 self.show_diff = !self.show_diff;
                 cx.notify();
             }
-            AppShortcut::ToggleBoard => {
-                self.show_board = !self.show_board;
+            AppShortcut::ToggleBarn => {
+                self.show_barn = !self.show_barn;
                 cx.notify();
             }
             AppShortcut::TogglePalette => self.toggle_palette(cx),
@@ -968,7 +968,7 @@ impl ZmuxView {
         let mut canvas_w = f32::from(vp.width);
         if !self.zen_mode {
             canvas_w -= 248.0;
-            if self.show_board {
+            if self.show_barn {
                 canvas_w -= 340.0;
             }
             if self.show_diff {
@@ -1342,8 +1342,8 @@ impl Render for ZmuxView {
                 ),
         );
 
-        if !self.zen_mode && self.show_board {
-            body = body.child(self.render_board_drawer(active_ws.as_ref(), cx));
+        if !self.zen_mode && self.show_barn {
+            body = body.child(self.render_barn_drawer(active_ws.as_ref(), cx));
         }
         if !self.zen_mode && self.show_diff {
             body = body.child(self.render_diff_drawer(active_ws.as_ref(), cx));

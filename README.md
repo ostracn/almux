@@ -2,9 +2,9 @@
 
 # zmux
 
-Terminal multiplexer for running Claude, Codex and agy side by side, with a shared workspace board, mailbox and live tool-use feed.
+Terminal multiplexer for running Claude, Codex and agy side by side, with a hook-fed workspace barn, mailbox and live tool-use feed.
 
-Each workspace holds split panes that run any CLI (Claude Code, Codex, agy or a plain shell), and the panes talk to each other through a shared mailbox and whiteboard. It is written in Rust on [GPUI](https://crates.io/crates/gpui), with no embedded browser.
+Each workspace holds split panes that run any CLI (Claude Code, Codex, agy or a plain shell), and the panes talk to each other through a shared mailbox; the barn logs their tool use. It is written in Rust on [GPUI](https://crates.io/crates/gpui), with no embedded browser.
 
 Account switching, credential handling and API failover are not part of this app; they live in the separate tool `zen` (a Windows command-line tool that pools Claude Code logins and shows usage with `zen status`; see its README for setup).
 
@@ -16,9 +16,9 @@ Early and in active development. CI builds and tests on Windows and Ubuntu; macO
 
 - **Workspaces and panes**: vertical workspaces in a sidebar, each with split panes. Split right adds a full-height column; split down stacks panes inside a column, at most 3 per column. Drag the dividers to resize (double-click a divider to reset it), zoom one pane to the full canvas, or hide everything else in zen mode.
 - **Git-aware**: one-click isolated git worktree workspaces, live branch and `+insertions / -deletions` counters in the sidebar, and a Git Diff drawer for staged and unstaged changes. Panes that report their directory (OSC 7, see `zmux shell-init`) keep the workspace and its git status in step with where the shell actually is.
-- **Agents that talk to each other**: an in-memory mailbox (`zmux mail`) and a per-workspace whiteboard (`zmux board`). Notifications mark panes that need attention, and Ctrl+Space `i` jumps to the next one. `zmux skill` prints agent-ready instructions for using both.
-- **Tool-use feed**: an opt-in hook posts every tool call an agent makes to the whiteboard, with credentials redacted (see below).
-- **Scriptable**: a loopback IPC server and the CLI below let any shell or agent create workspaces, split and close panes, rename workspaces, send and read mail, and use the whiteboard.
+- **Agents that talk to each other**: an in-memory mailbox (`zmux mail`) and a per-workspace barn, the hook-fed log of tool use (inspect with `zmux barn ls`, prune with `barn rm` and `barn clear`). Notifications mark panes that need attention, and Ctrl+Space `i` jumps to the next one. `zmux skill` prints agent-ready instructions for using both.
+- **Tool-use feed**: an opt-in hook posts every tool call an agent makes to the barn, with credentials redacted (see below).
+- **Scriptable**: a loopback IPC server and the CLI below let any shell or agent create workspaces, split and close panes, rename workspaces, send and read mail, and read and prune the barn.
 - **Terminal comfort**: mouse selection with word and line clicks, wheel scrolling of pane history, a right-click menu, clickable links, bracketed paste, and broadcast input to every pane in a workspace.
 - **Look**: black and neutral grey, with an optional frosted-glass window (`Ctrl+Shift+T`, remembered in `$ZMUX_HOME/ui.json`), window controls in the title bar and hover tooltips.
 
@@ -45,7 +45,7 @@ Pasting wraps the text in `ESC[200~ … ESC[201~` only in panes whose program tu
 | `Ctrl+Shift+E` | Split active pane down |
 | `Ctrl+Shift+W` | Close active pane (or workspace if last pane) |
 | `Ctrl+Shift+G` | Toggle Git Diff drawer |
-| `Ctrl+Shift+B` | Toggle Workspace Whiteboard drawer |
+| `Ctrl+Shift+B` | Toggle Workspace Barn drawer |
 | `Ctrl+Shift+P` | Open fuzzy Command Palette |
 | `Ctrl+Shift+S` | Toggle Broadcast Sync Input (type into all panes at once) |
 | `Ctrl+Shift+Z` | Toggle Zen Focus Mode |
@@ -79,7 +79,7 @@ cargo run -p zmux --release          # launch the GUI
 cargo install --path crates/zmux     # or install the `zmux` binary
 ```
 
-State lives under `$ZMUX_HOME` (default `~/.zmux`). Workspaces, mailbox, whiteboard and feed are in memory and are gone when zmux exits and are never written to disk. Settings such as the glass toggle are saved in `ui.json`.
+State lives under `$ZMUX_HOME` (default `~/.zmux`). Workspaces, mailbox, barn and feed are in memory and are gone when zmux exits and are never written to disk. Settings such as the glass toggle are saved in `ui.json`.
 
 ## CLI Commands
 
@@ -100,14 +100,13 @@ zmux notify [--workspace <ws>] [--pane <pane>] [--title <t>] <body>
 zmux mail send [--workspace <ws>] [--from <pane>] --to <pane> [--subject <t>] <body>   # --pane works like --from; --to also takes all
 zmux mail inbox [--workspace <ws>] [--pane <pane>] [--unread] [--json]
 zmux mail ack [--workspace <ws>] [--pane <pane>] ID
-zmux board set [--workspace <ws>] [--pane <pane>] [--pin] <key> <value>
-zmux board ls [--workspace <ws>] [--json]
-zmux board rm [--workspace <ws>] <key>
-zmux board clear [--workspace <ws>]
+zmux barn ls [--workspace <ws>] [--json]
+zmux barn rm [--workspace <ws>] <key>
+zmux barn clear [--workspace <ws>]
 zmux hook --gate --check <command> [--wait N] [--json]          # Let a command allow or deny a tool call: it gets the hook JSON on stdin, exit 0 allows, any other exit denies with its output as the reason; a timeout or error allows
 zmux diff [path]                                                  # Inspect git diff without requiring GUI
-zmux hook [--json]                                                # Agent hook: post a tool use from stdin to the whiteboard (always exits 0; --json prints {})
-zmux skill                                                        # Print agent-ready SKILL.md for mail & whiteboard tools
+zmux hook [--json]                                                # Agent hook: post a tool use from stdin to the barn (always exits 0; --json prints {})
+zmux skill                                                        # Print agent-ready SKILL.md for mail & barn tools
 zmux shell-init zsh                                               # Print a prompt snippet that reports the directory (also: bash, fish, powershell)
 ```
 
@@ -117,7 +116,7 @@ Moving a pane keeps its running program and appends it as a column in the target
 
 Install the opt-in Claude Code plugin in `plugins/zmux-feed` (for example `claude plugin install` from a marketplace that lists it, or `claude --plugin-dir plugins/zmux-feed`). It runs `zmux hook` before and after every tool call.
 
-Each call is posted to the workspace whiteboard as `feed/<pane>/<seq>` with the tool name, a one-line summary, the outcome and a timestamp, and shows in the board drawer's Feed section, grouped by pane with a pane filter. Credentials in the summary (API keys, bearer tokens, cookies, `auth.json` contents, secret-named variables) are redacted before posting. Entries live only in memory and are gone when Zmux exits. The hook never blocks the agent: it always exits 0.
+Each call is posted to the workspace barn as `feed/<pane>/<seq>` with the tool name, a one-line summary, the outcome and a timestamp, and shows in the barn drawer's Feed section, grouped by pane with a pane filter. Credentials in the summary (API keys, bearer tokens, cookies, `auth.json` contents, secret-named variables) are redacted before posting. Entries live only in memory and are gone when Zmux exits. The hook never blocks the agent: it always exits 0.
 
 ### Codex and agy
 
@@ -145,7 +144,7 @@ A pane started without `--keep-open` is replaced by a plain shell when its progr
 - **`zmux setup`**: automatic install of the Codex and agy hooks.
 - **Releases**: prebuilt binaries and package-manager installs.
 
-Non-goals: an embedded browser, multiplayer or remote collaboration, and saving workspaces, mail or the whiteboard to disk.
+Non-goals: an embedded browser, multiplayer or remote collaboration, and saving workspaces, mail or the barn to disk.
 
 ## Documentation
 

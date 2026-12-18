@@ -259,8 +259,9 @@ fn workspace_manager_revision_tracks_mutations_and_ignores_reads() {
     let r2 = mgr.revision();
     assert!(r2 > r1);
 
-    mgr.whiteboard_set(ws, "k".into(), "v".into(), Some(p1), false)
-        .unwrap();
+    mgr.feed_post(ws, p1, r#"{"tool":"Bash"}"#.into())
+        .unwrap()
+        .expect("posted");
     assert!(mgr.revision() > r2);
 
     let r3 = mgr.revision();

@@ -6,22 +6,21 @@ use zmux_mux::ipc::{IpcClient, IpcCommand, IpcResponse};
 use zmux_mux::mailbox::{MailRecipient, MessageId};
 use zmux_mux::workspace::{PaneId, SplitAxis, WorkspaceId};
 
-const USAGE: &str = "usage: zmux | zmux new [name] [--worktree <slug>] [--cwd <dir>] | zmux split [--right|--down] | zmux ls [--json] | zmux focus <ws> <pane> | zmux close <ws> <pane> | zmux move <ws> <pane> --to <ws> | zmux detach <ws> <pane> [--name <n>] | zmux rename <ws> <name> | zmux notify [--workspace <ws>] [--pane <pane>] [--title <t>] <body> | zmux mail send [--workspace <ws>] [--from|--pane <pane>] --to <pane|all> [--subject <t>] <body> | zmux mail inbox [--workspace <ws>] [--pane <pane>] [--unread] [--json] | zmux mail ack [--workspace <ws>] [--pane <pane>] <id> | zmux board set [--workspace <ws>] [--pane <pane>] [--pin] <key> <value> | zmux board ls [--workspace <ws>] [--json] | zmux board rm [--workspace <ws>] <key> | zmux board clear [--workspace <ws>] | zmux pane run [--workspace <ws>] [--pane <pane>] [--right|--down] [--keep-open] [--env K=V]... -- <program> [args...] | zmux pane send [--workspace <ws>] [--enter] <pane> <text>... | zmux pane tail [--workspace <ws>] [--lines <n>] [--json] <pane> | zmux diff [path] | zmux hook [--json] | zmux hook --gate --check <command> [--wait <t>] [--json] | zmux skill | zmux shell-init <bash|zsh|fish|powershell>";
+const USAGE: &str = "usage: zmux | zmux new [name] [--worktree <slug>] [--cwd <dir>] | zmux split [--right|--down] | zmux ls [--json] | zmux focus <ws> <pane> | zmux close <ws> <pane> | zmux move <ws> <pane> --to <ws> | zmux detach <ws> <pane> [--name <n>] | zmux rename <ws> <name> | zmux notify [--workspace <ws>] [--pane <pane>] [--title <t>] <body> | zmux mail send [--workspace <ws>] [--from|--pane <pane>] --to <pane|all> [--subject <t>] <body> | zmux mail inbox [--workspace <ws>] [--pane <pane>] [--unread] [--json] | zmux mail ack [--workspace <ws>] [--pane <pane>] <id> | zmux barn ls [--workspace <ws>] [--json] | zmux barn rm [--workspace <ws>] <key> | zmux barn clear [--workspace <ws>] | zmux pane run [--workspace <ws>] [--pane <pane>] [--right|--down] [--keep-open] [--env K=V]... -- <program> [args...] | zmux pane send [--workspace <ws>] [--enter] <pane> <text>... | zmux pane tail [--workspace <ws>] [--lines <n>] [--json] <pane> | zmux diff [path] | zmux hook [--json] | zmux hook --gate --check <command> [--wait <t>] [--json] | zmux skill | zmux shell-init <bash|zsh|fish|powershell>";
 
 pub const AGENT_SKILL_MARKDOWN: &str = r#"---
 name: zmux-tools
-description: Coordinate multi-pane agent work inside zmux using the workspace whiteboard, pane mailbox, split controls, and git diff tools.
+description: Coordinate multi-pane agent work inside zmux using the workspace barn, pane mailbox, split controls, and git diff tools.
 ---
 
 # zmux Agent Tools
 
-Every pane spawned by `zmux` receives `ZMUX_HOME`, `ZMUX_WORKSPACE`, and `ZMUX_PANE`. Use the `zmux` CLI directly from your shell to coordinate with sibling panes in the same workspace (the whiteboard and mailbox are in-memory and are lost when zmux exits).
+Every pane spawned by `zmux` receives `ZMUX_HOME`, `ZMUX_WORKSPACE`, and `ZMUX_PANE`. Use the `zmux` CLI directly from your shell to coordinate with sibling panes in the same workspace (the barn and mailbox are in-memory and are lost when zmux exits).
 
-## Workspace Whiteboard (shared scratchpad & context)
-- Read shared workspace context: `zmux board ls --json`
-- Post or update a note (use `--pin` for plans/decisions): `zmux board set --pin plan "1. parser 2. tests"`
-- Remove a stale note: `zmux board rm <key>`
-- Clear workspace board: `zmux board clear`
+## Workspace Barn (tool-use log, written by the agent hooks)
+- Read what the agents in this workspace have done: `zmux barn ls --json`
+- Remove a stale entry: `zmux barn rm <key>`
+- Clear the barn: `zmux barn clear`
 
 ## Pane Mailbox (directed handoffs & broadcasts)
 - Send to a specific sibling pane: `zmux mail send --to <pane_id> --subject review "ready for checks"`
@@ -96,22 +95,15 @@ pub enum Command {
         pane_id: Option<PaneId>,
         message_id: MessageId,
     },
-    BoardSet {
-        workspace_id: Option<WorkspaceId>,
-        author_pane: Option<PaneId>,
-        pinned: bool,
-        key: String,
-        value: String,
-    },
-    BoardLs {
+    BarnLs {
         workspace_id: Option<WorkspaceId>,
         json: bool,
     },
-    BoardRm {
+    BarnRm {
         workspace_id: Option<WorkspaceId>,
         key: String,
     },
-    BoardClear {
+    BarnClear {
         workspace_id: Option<WorkspaceId>,
     },
     PaneRun {
@@ -237,10 +229,9 @@ pub fn parse_args(args: &[String]) -> Result<Command, String> {
         ["mail", "send", rest @ ..] => parse_mail_send(rest),
         ["mail", "inbox", rest @ ..] => parse_mail_inbox(rest),
         ["mail", "ack", rest @ ..] => parse_mail_ack(rest),
-        ["board", "set", rest @ ..] => parse_board_set(rest),
-        ["board", "ls", rest @ ..] => parse_board_ls(rest),
-        ["board", "rm", rest @ ..] => parse_board_rm(rest),
-        ["board", "clear", rest @ ..] => parse_board_clear(rest),
+        ["barn", "ls", rest @ ..] => parse_barn_ls(rest),
+        ["barn", "rm", rest @ ..] => parse_barn_rm(rest),
+        ["barn", "clear", rest @ ..] => parse_barn_clear(rest),
         ["pane", "run", rest @ ..] => parse_pane_run(rest),
         ["pane", "send", rest @ ..] => parse_pane_send(rest),
         ["pane", "tail", rest @ ..] => parse_pane_tail(rest),
@@ -496,63 +487,7 @@ fn resolve_ws(workspace_id: Option<WorkspaceId>) -> Result<WorkspaceId, String> 
         .ok_or_else(|| "specify --workspace or set ZMUX_WORKSPACE".to_string())
 }
 
-fn parse_board_set(rest: &[&str]) -> Result<Command, String> {
-    let mut workspace_id = None;
-    let mut author_pane = None;
-    let mut pinned = false;
-    let mut key: Option<String> = None;
-    let mut value_parts = Vec::new();
-    let mut i = 0;
-    while i < rest.len() {
-        if key.is_none() {
-            match rest[i] {
-                "--workspace" => {
-                    i += 1;
-                    workspace_id = Some(
-                        rest.get(i)
-                            .ok_or_else(|| USAGE.to_string())?
-                            .parse()
-                            .map_err(|_| USAGE.to_string())?,
-                    );
-                }
-                "--pane" => {
-                    i += 1;
-                    author_pane = Some(
-                        rest.get(i)
-                            .ok_or_else(|| USAGE.to_string())?
-                            .parse()
-                            .map_err(|_| USAGE.to_string())?,
-                    );
-                }
-                "--pin" => pinned = true,
-                other if other.starts_with('-') => return Err(USAGE.to_string()),
-                word => key = Some(word.to_string()),
-            }
-        } else {
-            value_parts.push(rest[i]);
-        }
-        i += 1;
-    }
-    let Some(key) = key else {
-        return Err(USAGE.to_string());
-    };
-    let value = value_parts.join(" ");
-    if key.trim().is_empty() || value.trim().is_empty() {
-        return Err(USAGE.to_string());
-    }
-    if zmux_mux::workspace::is_reserved_key(&key) {
-        return Err("keys starting with `feed/` are reserved for the tool-use feed".to_string());
-    }
-    Ok(Command::BoardSet {
-        workspace_id,
-        author_pane,
-        pinned,
-        key,
-        value,
-    })
-}
-
-fn parse_board_ls(rest: &[&str]) -> Result<Command, String> {
+fn parse_barn_ls(rest: &[&str]) -> Result<Command, String> {
     let mut workspace_id = None;
     let mut json = false;
     let mut i = 0;
@@ -572,10 +507,10 @@ fn parse_board_ls(rest: &[&str]) -> Result<Command, String> {
         }
         i += 1;
     }
-    Ok(Command::BoardLs { workspace_id, json })
+    Ok(Command::BarnLs { workspace_id, json })
 }
 
-fn parse_board_rm(rest: &[&str]) -> Result<Command, String> {
+fn parse_barn_rm(rest: &[&str]) -> Result<Command, String> {
     let mut workspace_id = None;
     let mut key = None;
     let mut i = 0;
@@ -599,10 +534,10 @@ fn parse_board_rm(rest: &[&str]) -> Result<Command, String> {
     let Some(key) = key else {
         return Err(USAGE.to_string());
     };
-    Ok(Command::BoardRm { workspace_id, key })
+    Ok(Command::BarnRm { workspace_id, key })
 }
 
-fn parse_board_clear(rest: &[&str]) -> Result<Command, String> {
+fn parse_barn_clear(rest: &[&str]) -> Result<Command, String> {
     let mut workspace_id = None;
     let mut i = 0;
     while i < rest.len() {
@@ -620,7 +555,7 @@ fn parse_board_clear(rest: &[&str]) -> Result<Command, String> {
         }
         i += 1;
     }
-    Ok(Command::BoardClear { workspace_id })
+    Ok(Command::BarnClear { workspace_id })
 }
 
 fn flag_value<'a>(rest: &[&'a str], i: &mut usize) -> Result<&'a str, String> {
@@ -1012,60 +947,21 @@ pub async fn run_ipc_command(home: &Path, cmd: &Command) -> Result<String, Strin
                 .await?;
             Ok(format!("acked mail #{message_id} for pane {p_id}"))
         }
-        Command::BoardSet {
-            workspace_id,
-            author_pane,
-            pinned,
-            key,
-            value,
-        } => {
-            let ws_id = resolve_ws(*workspace_id)?;
-            let env_ws = std::env::var("ZMUX_WORKSPACE")
-                .ok()
-                .and_then(|s| s.parse::<WorkspaceId>().ok());
-            let author = (*author_pane).or_else(|| {
-                if env_ws == Some(ws_id) {
-                    std::env::var("ZMUX_PANE").ok().and_then(|s| s.parse().ok())
-                } else {
-                    None
-                }
-            });
-            match client
-                .send(&IpcCommand::WhiteboardSet {
-                    workspace_id: ws_id,
-                    key: key.clone(),
-                    value: value.clone(),
-                    author_pane: author,
-                    pinned: *pinned,
-                })
-                .await?
-            {
-                IpcResponse::WhiteboardEntry { entry } => Ok(format!(
-                    "set board '{}' (r{}) in workspace {ws_id}",
-                    entry.key, entry.revision
-                )),
-                other => Err(format!("unexpected response: {other:?}")),
-            }
-        }
-        Command::BoardLs { workspace_id, json } => {
+        Command::BarnLs { workspace_id, json } => {
             let ws_id = resolve_ws(*workspace_id)?;
             match client
-                .send(&IpcCommand::WhiteboardList {
+                .send(&IpcCommand::BarnList {
                     workspace_id: ws_id,
                 })
                 .await?
             {
-                IpcResponse::WhiteboardEntries { entries } => {
+                IpcResponse::BarnEntries { entries } => {
                     if *json {
                         serde_json::to_string_pretty(&entries).map_err(|e| e.to_string())
                     } else {
                         let mut out = String::new();
                         for e in entries {
-                            let pin = if e.pinned { "[pin] " } else { "" };
-                            out.push_str(&format!(
-                                "{pin}{} (r{}): {}\n",
-                                e.key, e.revision, e.value
-                            ));
+                            out.push_str(&format!("{} (r{}): {}\n", e.key, e.revision, e.value));
                         }
                         Ok(out)
                     }
@@ -1073,26 +969,26 @@ pub async fn run_ipc_command(home: &Path, cmd: &Command) -> Result<String, Strin
                 other => Err(format!("unexpected response: {other:?}")),
             }
         }
-        Command::BoardRm { workspace_id, key } => {
+        Command::BarnRm { workspace_id, key } => {
             let ws_id = resolve_ws(*workspace_id)?;
             client
-                .send(&IpcCommand::WhiteboardDelete {
+                .send(&IpcCommand::BarnDelete {
                     workspace_id: ws_id,
                     key: key.clone(),
                 })
                 .await?;
-            Ok(format!("removed board '{key}' in workspace {ws_id}"))
+            Ok(format!("removed barn '{key}' in workspace {ws_id}"))
         }
-        Command::BoardClear { workspace_id } => {
+        Command::BarnClear { workspace_id } => {
             let ws_id = resolve_ws(*workspace_id)?;
             match client
-                .send(&IpcCommand::WhiteboardClear {
+                .send(&IpcCommand::BarnClear {
                     workspace_id: ws_id,
                 })
                 .await?
             {
-                IpcResponse::WhiteboardCleared { removed } => Ok(format!(
-                    "cleared {removed} board entries in workspace {ws_id}"
+                IpcResponse::BarnCleared { removed } => Ok(format!(
+                    "cleared {removed} barn entries in workspace {ws_id}"
                 )),
                 other => Err(format!("unexpected response: {other:?}")),
             }

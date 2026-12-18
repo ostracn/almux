@@ -1,4 +1,4 @@
-//! Tool-use feed: parse agent hook JSON into bounded, redacted whiteboard entries.
+//! Tool-use feed: parse agent hook JSON into bounded, redacted barn entries.
 
 use serde::Serialize;
 use serde_json::Value;
@@ -19,7 +19,7 @@ pub enum Outcome {
 }
 
 /// Built only through [`FeedEvent::new`], which redacts and bounds every text field, so a
-/// field added later cannot reach the board unfiltered.
+/// field added later cannot reach the barn unfiltered.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[non_exhaustive]
 pub struct FeedEvent {
@@ -727,7 +727,7 @@ pub fn parse_hook(json: &str) -> Option<FeedEvent> {
     ))
 }
 
-/// Compact JSON for the whiteboard value; fields are pre-bounded so it stays under 4 KiB.
+/// Compact JSON for the barn value; fields are pre-bounded so it stays under 4 KiB.
 pub fn to_value(event: &FeedEvent) -> String {
     serde_json::to_string(event).unwrap_or_default()
 }

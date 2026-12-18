@@ -55,27 +55,27 @@ fn dropdown_is_opaque_and_neutral_in_both_modes() {
 }
 
 #[test]
-fn escape_closes_menu_then_diff_then_board_then_reaches_the_terminal() {
+fn escape_closes_menu_then_diff_then_barn_then_reaches_the_terminal() {
     assert_eq!(escape_layer(true, true, true), Some(Layer::Menu));
     assert_eq!(escape_layer(false, true, true), Some(Layer::Diff));
-    assert_eq!(escape_layer(false, false, true), Some(Layer::Board));
+    assert_eq!(escape_layer(false, false, true), Some(Layer::Barn));
     assert_eq!(escape_layer(false, false, false), None);
     assert_eq!(escape_layer(true, false, false), Some(Layer::Menu));
 }
 
 #[test]
 fn repeated_escape_peels_every_layer_exactly_once() {
-    let (mut menu, mut diff, mut board) = (true, true, true);
+    let (mut menu, mut diff, mut barn) = (true, true, true);
     let mut seen = Vec::new();
-    while let Some(l) = escape_layer(menu, diff, board) {
+    while let Some(l) = escape_layer(menu, diff, barn) {
         seen.push(l);
         match l {
             Layer::Menu => menu = false,
             Layer::Diff => diff = false,
-            Layer::Board => board = false,
+            Layer::Barn => barn = false,
         }
     }
-    assert_eq!(seen, [Layer::Menu, Layer::Diff, Layer::Board]);
+    assert_eq!(seen, [Layer::Menu, Layer::Diff, Layer::Barn]);
 }
 
 #[test]

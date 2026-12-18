@@ -2,8 +2,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use tempfile::tempdir;
+use zmux_mux::barn::{MAX_BARN_ENTRIES, MAX_BARN_VALUE_BYTES};
 use zmux_mux::ipc::{IpcClient, IpcCommand, IpcResponse, IpcServer};
-use zmux_mux::whiteboard::{MAX_WHITEBOARD_ENTRIES, MAX_WHITEBOARD_VALUE_BYTES};
 use zmux_mux::workspace::{SplitAxis, WorkspaceManager};
 
 fn setup() -> (WorkspaceManager, u64, u64, u64) {
@@ -14,7 +14,7 @@ fn setup() -> (WorkspaceManager, u64, u64, u64) {
 }
 
 fn feed_keys(mgr: &WorkspaceManager, ws: u64) -> Vec<String> {
-    mgr.whiteboard_list(ws)
+    mgr.barn_list(ws)
         .unwrap()
         .into_iter()
         .filter(|e| e.key.starts_with("feed/"))
@@ -32,7 +32,6 @@ fn posts_visible_entry_attributed_to_pane_and_bumps_revision() {
         .expect("posted");
     assert_eq!(e.key, format!("feed/{p1}/0000000001"));
     assert_eq!(e.author_pane, Some(p1));
-    assert!(!e.pinned);
     assert!(mgr.revision() > before);
     assert_eq!(feed_keys(&mgr, ws), vec![e.key]);
 }
@@ -51,21 +50,18 @@ fn sequences_are_per_pane_and_ordered() {
 }
 
 #[test]
-fn full_feed_board_evicts_only_its_oldest_feed_entry() {
+fn full_feed_barn_evicts_only_its_oldest_feed_entry() {
     let (mut mgr, ws, p1, p2) = setup();
-    for i in 0..MAX_WHITEBOARD_ENTRIES {
+    for i in 0..MAX_BARN_ENTRIES {
         let pane = if i % 2 == 0 { p1 } else { p2 };
         mgr.feed_post(ws, pane, format!("v{i}")).unwrap();
     }
-    assert_eq!(
-        mgr.whiteboard_list(ws).unwrap().len(),
-        MAX_WHITEBOARD_ENTRIES
-    );
+    assert_eq!(mgr.barn_list(ws).unwrap().len(), MAX_BARN_ENTRIES);
     mgr.feed_post(ws, p1, "new".into())
         .unwrap()
         .expect("posted");
-    let list = mgr.whiteboard_list(ws).unwrap();
-    assert_eq!(list.len(), MAX_WHITEBOARD_ENTRIES);
+    let list = mgr.barn_list(ws).unwrap();
+    assert_eq!(list.len(), MAX_BARN_ENTRIES);
     // first post (p1 seq 1) was the oldest and is gone; the second (p2 seq 1) survives
     assert!(!list
         .iter()
@@ -77,34 +73,26 @@ fn full_feed_board_evicts_only_its_oldest_feed_entry() {
 }
 
 #[test]
-fn mixed_board_never_evicts_hand_written_or_pinned_entries() {
-    let (mut mgr, ws, p1, _) = setup();
-    mgr.whiteboard_set(ws, "plan".into(), "keep".into(), None, true)
-        .unwrap();
-    mgr.whiteboard_set(ws, "note".into(), "keep too".into(), Some(p1), false)
-        .unwrap();
-    for i in 0..(MAX_WHITEBOARD_ENTRIES * 2) {
-        mgr.feed_post(ws, p1, format!("v{i}")).unwrap();
+fn feed_flood_evicts_only_the_oldest_entries() {
+    let (mut mgr, ws, p1, p2) = setup();
+    let mut posted = Vec::new();
+    for i in 0..(MAX_BARN_ENTRIES + 5) {
+        let pane = if i % 2 == 0 { p1 } else { p2 };
+        let e = mgr.feed_post(ws, pane, format!("v{i}")).unwrap().unwrap();
+        posted.push((e.order_seq, e.key));
     }
-    let list = mgr.whiteboard_list(ws).unwrap();
-    assert_eq!(list.len(), MAX_WHITEBOARD_ENTRIES);
-    assert!(list.iter().any(|e| e.key == "plan"));
-    assert!(list.iter().any(|e| e.key == "note"));
-    assert_eq!(feed_keys(&mgr, ws).len(), MAX_WHITEBOARD_ENTRIES - 2);
-}
-
-#[test]
-fn board_full_of_hand_written_entries_drops_the_feed_entry_and_changes_nothing() {
-    let (mut mgr, ws, p1, _) = setup();
-    for i in 0..MAX_WHITEBOARD_ENTRIES {
-        mgr.whiteboard_set(ws, format!("n{i:03}"), "x".into(), None, i % 2 == 0)
-            .unwrap();
-    }
-    let before = mgr.whiteboard_list(ws).unwrap();
-    let rev = mgr.revision();
-    assert_eq!(mgr.feed_post(ws, p1, "late".into()).unwrap(), None);
-    assert_eq!(mgr.whiteboard_list(ws).unwrap(), before);
-    assert_eq!(mgr.revision(), rev);
+    posted.sort();
+    let mut expected: Vec<String> = posted[5..].iter().map(|(_, k)| k.clone()).collect();
+    expected.sort();
+    let mut got: Vec<String> = mgr
+        .barn_list(ws)
+        .unwrap()
+        .into_iter()
+        .map(|e| e.key)
+        .collect();
+    got.sort();
+    assert_eq!(got.len(), MAX_BARN_ENTRIES);
+    assert_eq!(got, expected);
 }
 
 #[test]
@@ -119,13 +107,13 @@ fn unknown_workspace_pane_and_empty_value_are_errors() {
 }
 
 #[test]
-fn oversized_value_is_capped_like_other_board_writes() {
+fn oversized_value_is_capped_like_other_barn_writes() {
     let (mut mgr, ws, p1, _) = setup();
     let e = mgr
-        .feed_post(ws, p1, "a".repeat(MAX_WHITEBOARD_VALUE_BYTES * 2))
+        .feed_post(ws, p1, "a".repeat(MAX_BARN_VALUE_BYTES * 2))
         .unwrap()
         .unwrap();
-    assert!(e.value.len() <= MAX_WHITEBOARD_VALUE_BYTES);
+    assert!(e.value.len() <= MAX_BARN_VALUE_BYTES);
 }
 
 #[test]
@@ -134,7 +122,7 @@ fn feed_posts_never_touch_the_filesystem() {
     let before = std::env::current_dir().unwrap();
     std::env::set_current_dir(dir.path()).unwrap();
     let (mut mgr, ws, p1, _) = setup();
-    for i in 0..(MAX_WHITEBOARD_ENTRIES + 5) {
+    for i in 0..(MAX_BARN_ENTRIES + 5) {
         mgr.feed_post(ws, p1, format!("v{i}")).unwrap();
     }
     let n = std::fs::read_dir(dir.path()).unwrap().count();
@@ -167,16 +155,13 @@ async fn ipc_feed_post_is_listed_and_errors_on_bad_pane() {
         })
         .await
         .unwrap();
-    assert!(
-        matches!(resp, IpcResponse::WhiteboardEntry { .. }),
-        "{resp:?}"
-    );
+    assert!(matches!(resp, IpcResponse::BarnEntry { .. }), "{resp:?}");
     let listed = client
-        .send(&IpcCommand::WhiteboardList { workspace_id: ws })
+        .send(&IpcCommand::BarnList { workspace_id: ws })
         .await
         .unwrap();
     match listed {
-        IpcResponse::WhiteboardEntries { entries } => {
+        IpcResponse::BarnEntries { entries } => {
             assert_eq!(entries.len(), 1);
             assert_eq!(entries[0].author_pane, Some(p1));
         }
@@ -202,7 +187,7 @@ fn ev(id: Option<&str>, outcome: &str) -> String {
 }
 
 fn outcomes(mgr: &WorkspaceManager, ws: u64) -> Vec<String> {
-    mgr.whiteboard_list(ws)
+    mgr.barn_list(ws)
         .unwrap()
         .into_iter()
         .filter(|e| e.key.starts_with("feed/"))
@@ -267,16 +252,16 @@ fn events_without_an_id_never_collapse() {
 fn id_reuse_after_eviction_adds_a_new_row() {
     let (mut mgr, ws, p1, _) = setup();
     mgr.feed_post(ws, p1, ev(Some("old"), "requested")).unwrap();
-    for i in 0..MAX_WHITEBOARD_ENTRIES {
+    for i in 0..MAX_BARN_ENTRIES {
         mgr.feed_post(ws, p1, ev(Some(&format!("n{i}")), "ok"))
             .unwrap();
     }
     assert!(!outcomes(&mgr, ws).is_empty());
     let n = feed_keys(&mgr, ws).len();
     mgr.feed_post(ws, p1, ev(Some("old"), "ok")).unwrap();
-    assert_eq!(feed_keys(&mgr, ws).len(), n.min(MAX_WHITEBOARD_ENTRIES));
+    assert_eq!(feed_keys(&mgr, ws).len(), n.min(MAX_BARN_ENTRIES));
     assert!(outcomes(&mgr, ws).iter().all(|o| o == "ok"));
-    assert_eq!(outcomes(&mgr, ws).len(), MAX_WHITEBOARD_ENTRIES);
+    assert_eq!(outcomes(&mgr, ws).len(), MAX_BARN_ENTRIES);
 }
 
 #[tokio::test]
@@ -299,11 +284,11 @@ async fn ipc_pre_then_post_yields_one_row() {
             .unwrap();
     }
     match client
-        .send(&IpcCommand::WhiteboardList { workspace_id: ws })
+        .send(&IpcCommand::BarnList { workspace_id: ws })
         .await
         .unwrap()
     {
-        IpcResponse::WhiteboardEntries { entries } => {
+        IpcResponse::BarnEntries { entries } => {
             assert_eq!(entries.len(), 1);
             assert!(entries[0].value.contains(r#""outcome":"ok""#));
             assert_eq!(entries[0].revision, 2);

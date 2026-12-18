@@ -10,7 +10,7 @@ pub enum PaletteAction {
     SplitRight,
     SplitDown,
     ClosePane,
-    ToggleBoard,
+    ToggleBarn,
     ToggleDiff,
     ToggleGlass,
     ToggleSync,
@@ -60,10 +60,10 @@ pub fn build_palette_entries(workspaces: &[Workspace]) -> Vec<PaletteEntry> {
             action: PaletteAction::SplitDown,
         },
         PaletteEntry {
-            title: "Toggle Workspace Whiteboard".into(),
+            title: "Toggle Workspace Barn".into(),
             subtitle: "Open in-memory shared scratchpad drawer".into(),
             shortcut: Some("Ctrl+Shift+B"),
-            action: PaletteAction::ToggleBoard,
+            action: PaletteAction::ToggleBarn,
         },
         PaletteEntry {
             title: "Toggle Git Diff Drawer".into(),

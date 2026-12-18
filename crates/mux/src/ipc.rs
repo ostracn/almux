@@ -8,10 +8,10 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinHandle;
 
+use crate::barn::BarnEntry;
 use crate::git::allocate_worktree;
 use crate::mailbox::{MailMessage, MailRecipient, MessageId};
 use crate::pane_io::PaneIo;
-use crate::whiteboard::WhiteboardEntry;
 use crate::workspace::{
     LaunchSpec, MoveTarget, PaneId, SplitAxis, Workspace, WorkspaceId, WorkspaceManager,
 };
@@ -88,21 +88,14 @@ pub enum IpcCommand {
         pane_id: PaneId,
         message_id: MessageId,
     },
-    WhiteboardSet {
-        workspace_id: WorkspaceId,
-        key: String,
-        value: String,
-        author_pane: Option<PaneId>,
-        pinned: bool,
-    },
-    WhiteboardList {
+    BarnList {
         workspace_id: WorkspaceId,
     },
-    WhiteboardDelete {
+    BarnDelete {
         workspace_id: WorkspaceId,
         key: String,
     },
-    WhiteboardClear {
+    BarnClear {
         workspace_id: WorkspaceId,
     },
     FeedPost {
@@ -139,13 +132,13 @@ pub enum IpcResponse {
     MailInbox {
         messages: Vec<MailMessage>,
     },
-    WhiteboardEntry {
-        entry: WhiteboardEntry,
+    BarnEntry {
+        entry: BarnEntry,
     },
-    WhiteboardEntries {
-        entries: Vec<WhiteboardEntry>,
+    BarnEntries {
+        entries: Vec<BarnEntry>,
     },
-    WhiteboardCleared {
+    BarnCleared {
         removed: usize,
     },
     PaneTail {
@@ -406,11 +399,6 @@ fn fix_workspace(manager: &Arc<Mutex<WorkspaceManager>>, mut cmd: IpcCommand) ->
             pane_id: p,
             ..
         }
-        | IpcCommand::WhiteboardSet {
-            workspace_id: w,
-            author_pane: Some(p),
-            ..
-        }
         | IpcCommand::FeedPost {
             workspace_id: w,
             pane_id: p,
@@ -631,34 +619,16 @@ fn dispatch_locked(manager: &Arc<Mutex<WorkspaceManager>>, cmd: IpcCommand) -> I
             Ok(()) => IpcResponse::Ok,
             Err(message) => IpcResponse::Error { message },
         },
-        IpcCommand::WhiteboardSet { ref key, .. } if crate::workspace::is_reserved_key(key) => {
-            IpcResponse::Error {
-                message: "keys starting with `feed/` are reserved for the tool-use feed"
-                    .to_string(),
-            }
-        }
-        IpcCommand::WhiteboardSet {
-            workspace_id,
-            key,
-            value,
-            author_pane,
-            pinned,
-        } => match mgr.whiteboard_set(workspace_id, key, value, author_pane, pinned) {
-            Ok(entry) => IpcResponse::WhiteboardEntry { entry },
+        IpcCommand::BarnList { workspace_id } => match mgr.barn_list(workspace_id) {
+            Ok(entries) => IpcResponse::BarnEntries { entries },
             Err(message) => IpcResponse::Error { message },
         },
-        IpcCommand::WhiteboardList { workspace_id } => match mgr.whiteboard_list(workspace_id) {
-            Ok(entries) => IpcResponse::WhiteboardEntries { entries },
+        IpcCommand::BarnDelete { workspace_id, key } => match mgr.barn_delete(workspace_id, &key) {
+            Ok(_) => IpcResponse::Ok,
             Err(message) => IpcResponse::Error { message },
         },
-        IpcCommand::WhiteboardDelete { workspace_id, key } => {
-            match mgr.whiteboard_delete(workspace_id, &key) {
-                Ok(_) => IpcResponse::Ok,
-                Err(message) => IpcResponse::Error { message },
-            }
-        }
-        IpcCommand::WhiteboardClear { workspace_id } => match mgr.whiteboard_clear(workspace_id) {
-            Ok(removed) => IpcResponse::WhiteboardCleared { removed },
+        IpcCommand::BarnClear { workspace_id } => match mgr.barn_clear(workspace_id) {
+            Ok(removed) => IpcResponse::BarnCleared { removed },
             Err(message) => IpcResponse::Error { message },
         },
         IpcCommand::FeedPost {
@@ -666,7 +636,7 @@ fn dispatch_locked(manager: &Arc<Mutex<WorkspaceManager>>, cmd: IpcCommand) -> I
             pane_id,
             value,
         } => match mgr.feed_post(workspace_id, pane_id, value) {
-            Ok(Some(entry)) => IpcResponse::WhiteboardEntry { entry },
+            Ok(Some(entry)) => IpcResponse::BarnEntry { entry },
             Ok(None) => IpcResponse::Ok,
             Err(message) => IpcResponse::Error { message },
         },
