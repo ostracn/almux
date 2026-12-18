@@ -1,9 +1,13 @@
-//! Fails if the retired whiteboard names come back into crates or the README.
+//! Fails if the retired store names come back into crates or the README.
 
 use std::path::{Path, PathBuf};
 
-/// Path suffixes exempt from the scan (the later whiteboard change adds entries).
-const ALLOWED: [&str; 0] = [];
+/// Path suffixes exempt from the scan (add entries here when a retired name is legitimately reused).
+const ALLOWED: [&str; 3] = [
+    "mux/tests/barn_hook_only.rs",
+    "zmux/tests/barn_hook_only_cli.rs",
+    "zmux/tests/board_cli.rs",
+];
 
 fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
     let Ok(rd) = std::fs::read_dir(dir) else {
@@ -22,12 +26,20 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
+/// The old whiteboard store identifiers and the Barn write path are retired; the new
+/// Whiteboard uses different names.
 #[test]
-fn retired_whiteboard_names_are_gone() {
+fn retired_barn_and_whiteboard_store_names_are_gone() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let words = [
-        ["white", "board"].concat(),
-        ["zmux", " ", "board", " "].concat(),
+        ["Whiteboard", "Entry"].concat(),
+        ["MAX_", "WHITEBOARD_"].concat(),
+        ["feed", "_owned"].concat(),
+        ["is_", "reserved_key"].concat(),
+        ["barn", "_set"].concat(),
+        ["Barn", "Set"].concat(),
+        ["zmux", " barn", " set"].concat(),
+        ["FEED_", "KEY_PREFIX"].concat(),
     ];
     let mut files = Vec::new();
     walk(&root.join("crates"), &mut files);
@@ -46,8 +58,7 @@ fn retired_whiteboard_names_are_gone() {
             continue;
         };
         for (i, line) in text.lines().enumerate() {
-            let low = line.to_lowercase();
-            if words.iter().any(|w| low.contains(w.as_str())) {
+            if words.iter().any(|w| line.contains(w.as_str())) {
                 bad.push(format!("{name}:{}", i + 1));
             }
         }

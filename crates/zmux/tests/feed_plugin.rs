@@ -137,3 +137,32 @@ fn agy_template_has_no_mail_events() {
         assert!(h["zmux-feed"].get(event).is_none(), "{event}");
     }
 }
+
+fn assert_digest_hook(groups: &Value) {
+    let gs = groups["SessionStart"]
+        .as_array()
+        .unwrap_or_else(|| panic!("SessionStart missing"));
+    assert_eq!(gs.len(), 1);
+    let cmds = gs[0]["hooks"]
+        .as_array()
+        .unwrap_or_else(|| panic!("SessionStart hooks"));
+    assert_eq!(cmds.len(), 1);
+    assert_eq!(cmds[0]["type"], "command");
+    assert_eq!(cmds[0]["command"], "zmux hook --digest");
+}
+
+#[test]
+fn claude_template_injects_digest_on_session_start() {
+    assert_digest_hook(&json("hooks/hooks.json")["hooks"]);
+}
+
+#[test]
+fn codex_template_injects_digest_on_session_start() {
+    assert_digest_hook(&json("codex/hooks.json")["hooks"]);
+}
+
+#[test]
+fn agy_template_has_no_session_start() {
+    let h = json("agy/hooks.json");
+    assert!(h["zmux-feed"].get("SessionStart").is_none());
+}

@@ -1,5 +1,8 @@
 {
   "hooks": {
+    "SessionStart": [
+      { "hooks": [{ "type": "command", "command": "zmux hook --digest" }] }
+    ],
     "PreToolUse": [
       { "matcher": "*", "hooks": [{ "type": "command", "command": "zmux hook" }] }
     ],

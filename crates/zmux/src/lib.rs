@@ -1,3 +1,4 @@
+pub mod board_cli;
 pub mod cli;
 pub mod context_menu;
 pub mod gui;

@@ -40,6 +40,22 @@ fn main() {
             }
             std::process::exit(0)
         }
+        Command::HookDigest => {
+            let env = |k: &str| std::env::var(k).ok();
+            let out = zmux::hook::run_digest(
+                &home(),
+                env("ZMUX_WORKSPACE"),
+                env("ZMUX_PANE"),
+                std::io::stdin(),
+            );
+            if let Some(line) = out.stderr {
+                eprintln!("{line}");
+            }
+            if let Some(line) = out.stdout {
+                println!("{line}");
+            }
+            std::process::exit(0)
+        }
         Command::HookGate {
             json,
             wait_ms,

@@ -389,13 +389,13 @@ fn digest_shows_latest_reply_and_flattens_newlines() {
 #[test]
 fn digest_cuts_note_and_reply_text_to_160_chars() {
     let (mut mgr, ws, _, _) = setup();
-    set(&mut mgr, ws, "k", &"a".repeat(500));
-    mgr.whiteboard_reply(ws, "k", "b".repeat(500), None)
+    set(&mut mgr, ws, "k", &"x".repeat(500));
+    mgr.whiteboard_reply(ws, "k", "z".repeat(500), None)
         .unwrap();
     let d = mgr.whiteboard_digest(ws, 0).unwrap();
     let lines: Vec<&str> = d.lines().collect();
-    let note_run = lines[1].chars().filter(|c| *c == 'a').count();
-    let reply_run = lines[2].chars().filter(|c| *c == 'b').count();
+    let note_run = lines[1].chars().filter(|c| *c == 'x').count();
+    let reply_run = lines[2].chars().filter(|c| *c == 'z').count();
     assert!(note_run <= 160 && note_run >= 150, "{note_run}");
     assert!(reply_run <= 160 && reply_run >= 150, "{reply_run}");
 }
