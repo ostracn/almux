@@ -5,6 +5,12 @@
     ],
     "PostToolUse": [
       { "matcher": "*", "hooks": [{ "type": "command", "command": "zmux hook" }] }
+    ],
+    "UserPromptSubmit": [
+      { "hooks": [{ "type": "command", "command": "zmux hook --mail" }] }
+    ],
+    "Stop": [
+      { "hooks": [{ "type": "command", "command": "zmux hook --mail" }] }
     ]
   }
 }

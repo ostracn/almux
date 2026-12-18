@@ -24,6 +24,22 @@ fn main() {
             // The agent must never be blocked: leave now, even if the reader thread is stuck.
             std::process::exit(0)
         }
+        Command::HookMail => {
+            let env = |k: &str| std::env::var(k).ok();
+            let out = zmux::hook::run_mail(
+                &home(),
+                env("ZMUX_WORKSPACE"),
+                env("ZMUX_PANE"),
+                std::io::stdin(),
+            );
+            if let Some(line) = out.stderr {
+                eprintln!("{line}");
+            }
+            if let Some(line) = out.stdout {
+                println!("{line}");
+            }
+            std::process::exit(0)
+        }
         Command::HookGate {
             json,
             wait_ms,
