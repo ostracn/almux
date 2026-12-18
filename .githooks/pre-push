@@ -1,6 +1,3 @@
 #!/bin/sh
 set -e
-node scripts/lint-commits.mjs --range "origin/main..HEAD"
-node scripts/lint-commit-tests.mjs --range "origin/main..HEAD"
-node scripts/lint-quality.mjs
-node --test scripts/test/lints.test.mjs
+node scripts/check-all.mjs

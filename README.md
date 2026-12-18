@@ -155,7 +155,7 @@ Non-goals: an embedded browser, multiplayer or remote collaboration, and saving 
 ## Development
 
 ```bash
-node scripts/check-all.mjs     # Quality lint, lint unit tests and cargo fmt --check; clippy and the workspace tests run in CI (add --full to run them here)
+node scripts/check-all.mjs     # Push gate: scans the commits being pushed for leaked secrets and lints each changed file (rustfmt --check, node --check, JSON parse); everything else runs in CI
 ```
 
 ## License

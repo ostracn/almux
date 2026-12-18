@@ -1,12 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { validateCommitMessage } from '../lint-commits.mjs';
 import { checkCommitDiffHasTests } from '../lint-commit-tests.mjs';
 import { scanSourceText, scanDirectory } from '../lint-quality.mjs';
-import { plan } from '../check-all.mjs';
+import { parseAddedLines, findSecrets, lintFile, lintFiles, rustEdition, changedFiles, secretsInRange, diffBase } from '../check-all.mjs';
 
 test('commit linter accepts valid conventional commits', () => {
   for (const msg of [
@@ -171,35 +173,174 @@ test('quality linter catches leaked Anthropic OAuth access and refresh tokens ac
   );
 });
 
-const NODE_STEPS = [
-  ['node', ['scripts/lint-quality.mjs']],
-  ['node', ['--test', 'scripts/test/lints.test.mjs']],
-  ['node', ['--test', 'scripts/test/ui-kit.test.mjs']],
-];
-const FMT = ['cargo', ['fmt', '--all', '--check']];
+// ---- push gate (scripts/check-all.mjs) ----
+const GATE = fileURLToPath(new URL('../check-all.mjs', import.meta.url));
+const ANT = 'sk-ant-' + 'api03-abcdef0123456789abcdef0123456789';
+const GOOG = 'AIza' + 'SyA0123456789abcdefghijkl';
+const GH = 'ghp_' + 'abcdefghijklmnopqrstuvwxyz0123';
+const PEM = '-----BEGIN ' + 'RSA PRIVATE KEY-----';
+const mk = (p) => mkdtempSync(join(tmpdir(), p));
 
-test('check-all plan without cargo is only the three node steps', () => {
-  assert.deepEqual(plan({ full: false, hasCargo: false }), NODE_STEPS);
-  assert.deepEqual(plan({ full: true, hasCargo: false }), NODE_STEPS);
-});
+const TWO_FILES = [
+  'diff --git a/src/a.rs b/src/a.rs',
+  '--- a/src/a.rs',
+  '+++ b/src/a.rs',
+  '@@ -1,2 +10,3 @@',
+  '+one',
+  '+two',
+  '-gone',
+  '@@ -20 +30 @@',
+  '+three',
+  'diff --git a/docs/b c.md b/docs/b c.md',
+  '--- a/docs/b c.md',
+  '+++ b/docs/b c.md',
+  '@@ -0,0 +1 @@',
+  '+four',
+  '',
+].join('\n');
 
-test('check-all default plan runs fmt only, no clippy or cargo test', () => {
-  const steps = plan({ full: false, hasCargo: true });
-  assert.deepEqual(steps, [...NODE_STEPS, FMT]);
-  assert.ok(!steps.some(([cmd, args]) => cmd === 'cargo' && (args.includes('clippy') || args.includes('test'))));
-});
-
-test('check-all full plan ends with clippy then cargo test after fmt', () => {
-  assert.deepEqual(plan({ full: true, hasCargo: true }), [
-    ...NODE_STEPS,
-    FMT,
-    ['cargo', ['clippy', '--workspace', '--all-targets', '--', '-D', 'warnings']],
-    ['cargo', ['test', '--workspace']],
+test('parseAddedLines gives path and new-file line numbers across hunks and files', () => {
+  assert.deepEqual(parseAddedLines(TWO_FILES), [
+    { path: 'src/a.rs', line: 10, text: 'one' },
+    { path: 'src/a.rs', line: 11, text: 'two' },
+    { path: 'src/a.rs', line: 30, text: 'three' },
+    { path: 'docs/b c.md', line: 1, text: 'four' },
   ]);
 });
 
-test('check-all default plan never contains --workspace', () => {
-  for (const hasCargo of [false, true]) {
-    assert.ok(!plan({ full: false, hasCargo }).some(([, args]) => args.includes('--workspace')));
+test('parseAddedLines ignores deletions of files and strips CRLF', () => {
+  const del = 'diff --git a/x b/x\n--- a/x\n+++ /dev/null\n@@ -1 +0,0 @@\n-old\n';
+  assert.deepEqual(parseAddedLines(del), []);
+  const crlf = 'diff --git a/x b/x\r\n--- a/x\r\n+++ b/x\r\n@@ -0,0 +5 @@\r\n+hi\r\n';
+  assert.deepEqual(parseAddedLines(crlf), [{ path: 'x', line: 5, text: 'hi' }]);
+});
+
+test('parseAddedLines: header-looking content inside a hunk does not change the path', () => {
+  const patch = [
+    'diff --git a/real.txt b/real.txt',
+    '--- a/real.txt',
+    '+++ b/real.txt',
+    '@@ -0,0 +1,2 @@',
+    '+++ something',
+    '+' + ANT,
+    '',
+  ].join('\n');
+  assert.deepEqual(parseAddedLines(patch), [
+    { path: 'real.txt', line: 1, text: '++ something' },
+    { path: 'real.txt', line: 2, text: ANT },
+  ]);
+  assert.deepEqual(findSecrets(patch), ['real.txt:2: possible leaked secret (Anthropic API key)']);
+});
+
+test('findSecrets reports every pattern with path:line, never the secret text', () => {
+  const cases = [
+    [ANT, 'Anthropic API key'],
+    [GOOG, 'Google API key'],
+    [GH, 'GitHub token'],
+    [PEM, 'Private key header'],
+  ];
+  for (const [secret, name] of cases) {
+    const patch = 'diff --git a/k.txt b/k.txt\n+++ b/k.txt\n@@ -0,0 +7 @@\n+x = ' + secret + '\n';
+    const res = findSecrets(patch);
+    assert.deepEqual(res, ['k.txt:7: possible leaked secret (' + name + ')']);
+    assert.ok(!res[0].includes(secret));
   }
+});
+
+test('findSecrets skips test and linter files, removed lines; reports two files', () => {
+  const hdr = (f) => 'diff --git a/' + f + ' b/' + f + '\n+++ b/' + f + '\n@@ -0,0 +1 @@\n+' + ANT + '\n';
+  assert.deepEqual(findSecrets(hdr('scripts/test/x.mjs')), []);
+  assert.deepEqual(findSecrets(hdr('scripts/lint-quality.mjs')), []);
+  assert.deepEqual(findSecrets('diff --git a/r b/r\n+++ b/r\n@@ -1 +0,0 @@\n-' + ANT + '\n'), []);
+  assert.equal(findSecrets(hdr('a.txt') + hdr('b.txt')).length, 2);
+});
+
+test('lintFile calls the right tool per extension and maps results', () => {
+  const calls = [];
+  const ok = (cmd, args, cwd) => { calls.push([cmd, args]); return { status: 0, output: '' }; };
+  const dir = mk('zmux-lint-rs-');
+  assert.equal(lintFile('a.rs', dir, ok), null);
+  assert.deepEqual(calls[0], ['rustfmt', ['--check', '--color', 'never', '--edition', '2021', 'a.rs']]);
+  for (const f of ['a.mjs', 'a.js', 'a.cjs']) assert.equal(lintFile(f, dir, ok), null);
+  assert.deepEqual(calls.slice(1), ['a.mjs', 'a.js', 'a.cjs'].map((f) => ['node', ['--check', f]]));
+  const bad = () => ({ status: 1, output: Array.from({ length: 50 }, (_, i) => 'l' + i).join('\n') });
+  const msg = lintFile('a.mjs', dir, bad);
+  assert.equal(typeof msg, 'string');
+  assert.ok(msg.split('\n').length <= 20);
+  assert.equal(lintFile('a.rs', dir, () => ({ status: null, error: { code: 'ENOENT' }, output: '' })), null);
+  assert.equal(lintFiles(['a.mjs', 'b.mjs'], dir, bad).length, 2);
+  assert.ok(lintFiles(['a.mjs'], dir, bad)[0].startsWith('a.mjs: '));
+});
+
+test('lintFile validates json and skips other files without running tools', () => {
+  const dir = mk('zmux-lint-json-');
+  writeFileSync(join(dir, 'bad.json'), '{ nope');
+  writeFileSync(join(dir, 'good.json'), '{"a":1}');
+  const boom = () => { throw new Error('run must not be called'); };
+  assert.equal(typeof lintFile('bad.json', dir, boom), 'string');
+  assert.equal(lintFile('good.json', dir, boom), null);
+  assert.equal(lintFile('README.md', dir, boom), null);
+  assert.equal(lintFile('Makefile', dir, boom), null);
+});
+
+test('rustEdition reads the crate, then the parent, then defaults to 2021', () => {
+  const dir = mk('zmux-edition-');
+  mkdirSync(join(dir, 'crates', 'a', 'src'), { recursive: true });
+  mkdirSync(join(dir, 'crates', 'b', 'src'), { recursive: true });
+  writeFileSync(join(dir, 'crates', 'a', 'Cargo.toml'), '[package]\nedition = "2024"\n');
+  writeFileSync(join(dir, 'crates', 'b', 'Cargo.toml'), '[package]\nedition.workspace = true\n');
+  writeFileSync(join(dir, 'Cargo.toml'), '[workspace.package]\nedition = "2018"\n');
+  assert.equal(rustEdition('crates/a/src/lib.rs', dir), '2024');
+  assert.equal(rustEdition('crates/b/src/lib.rs', dir), '2018');
+  assert.equal(rustEdition('x.rs', mk('zmux-edition-none-')), '2021');
+});
+
+function gitRepo(files1, files2) {
+  const dir = mk('zmux-gate-');
+  const g = (...a) => execFileSync('git', a, { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  g('init', '-q');
+  g('config', 'user.name', 't');
+  g('config', 'user.email', 't@example.com');
+  g('config', 'commit.gpgsign', 'false');
+  g('config', 'core.autocrlf', 'false');
+  const commit = (files, msg) => {
+    for (const [f, c] of Object.entries(files)) writeFileSync(join(dir, f), c);
+    g('add', '-A');
+    g('commit', '-q', '-m', msg);
+  };
+  commit(files1, 'one');
+  const sha1 = g('rev-parse', 'HEAD');
+  commit(files2, 'two');
+  return { dir, sha1 };
+}
+const runGate = (dir) => spawnSync('node', [GATE], { cwd: dir, encoding: 'utf8' });
+
+test('git range: secrets and changed files are found; clean range is empty', () => {
+  const bad = gitRepo({ 'a.txt': 'hi\n' }, { 'leak.txt': 'key = ' + ANT + '\n' });
+  assert.deepEqual(secretsInRange(bad.sha1, bad.dir), ['leak.txt:1: possible leaked secret (Anthropic API key)']);
+  assert.deepEqual(changedFiles(bad.sha1, bad.dir), ['leak.txt']);
+  assert.equal(diffBase(bad.dir), 'HEAD~1');
+  const clean = gitRepo({ 'a.txt': 'hi\n' }, { 'b.txt': 'ok\n' });
+  assert.deepEqual(secretsInRange(clean.sha1, clean.dir), []);
+});
+
+test('gate exits 1 on a secret without echoing it, 0 on a clean push', () => {
+  const bad = gitRepo({ 'a.txt': 'hi\n' }, { 'leak.txt': 'key = ' + ANT + '\n' });
+  const r = runGate(bad.dir);
+  assert.equal(r.status, 1);
+  assert.ok(r.stderr.includes('possible leaked secret'));
+  assert.ok(!r.stderr.includes(ANT) && !r.stdout.includes(ANT));
+  const clean = gitRepo({ 'a.txt': 'hi\n' }, { 'b.txt': 'ok\n' });
+  assert.equal(runGate(clean.dir).status, 0);
+});
+
+test('gate exits 1 on bad json and on a broken mjs, naming the file', () => {
+  const j = gitRepo({ 'a.txt': 'hi\n' }, { 'broken.json': '{ nope' });
+  const rj = runGate(j.dir);
+  assert.equal(rj.status, 1);
+  assert.ok(rj.stderr.includes('broken.json'));
+  const m = gitRepo({ 'a.txt': 'hi\n' }, { 'broken.mjs': 'const = ;\n' });
+  const rm = runGate(m.dir);
+  assert.equal(rm.status, 1);
+  assert.ok(rm.stderr.includes('broken.mjs'));
 });
