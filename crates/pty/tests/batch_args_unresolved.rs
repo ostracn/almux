@@ -49,7 +49,11 @@ fn bare_name_on_pane_env_path_is_guarded() {
     let mut env = BTreeMap::new();
     env.insert(
         "PATH".to_string(),
-        format!("{};{}", d.path().display(), std::env::var("PATH").unwrap_or_default()),
+        format!(
+            "{};{}",
+            d.path().display(),
+            std::env::var("PATH").unwrap_or_default()
+        ),
     );
     assert_not_executed("zshim3".to_string(), env, d.path());
 }

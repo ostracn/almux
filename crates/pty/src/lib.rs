@@ -112,8 +112,13 @@ impl PtySession {
 
         let program = match config.program {
             Some(p) => {
-                let resolved = resolve_program(&p);
-                check_batch_args(&resolved, &config.args)?;
+                let env_path = config
+                    .env
+                    .iter()
+                    .find(|(k, _)| k.eq_ignore_ascii_case("PATH"))
+                    .map(|(_, v)| v.as_str());
+                let resolved = resolve_with_path(&p, env_path);
+                check_batch_args(&guard_program(&resolved), &config.args)?;
                 resolved
             }
             None => default_shell(),
@@ -565,12 +570,40 @@ pub fn check_batch_args(program: &str, args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// The name `check_batch_args` must judge: anything not provably .exe/.com is treated as a batch file.
+pub fn guard_name(resolved: &str, windows: bool) -> String {
+    if !windows {
+        return resolved.to_string();
+    }
+    let lower = resolved.to_ascii_lowercase();
+    if [".exe", ".com", ".cmd", ".bat"]
+        .iter()
+        .any(|e| lower.ends_with(e))
+    {
+        resolved.to_string()
+    } else {
+        format!("{resolved}.cmd")
+    }
+}
+
+pub fn guard_program(resolved: &str) -> String {
+    guard_name(resolved, cfg!(windows))
+}
+
 /// Resolve a bare program name to a full path via PATH and PATHEXT (Windows only).
 pub fn resolve_program(program: &str) -> String {
+    resolve_with_path(program, None)
+}
+
+/// Like `resolve_program`, searching `path_override` (the pane env PATH) when given.
+pub fn resolve_with_path(program: &str, path_override: Option<&str>) -> String {
     if !cfg!(windows) {
         return program.to_string();
     }
-    let path = std::env::var("PATH").unwrap_or_default();
+    let path = match path_override {
+        Some(p) => p.to_string(),
+        None => std::env::var("PATH").unwrap_or_default(),
+    };
     let pathext = std::env::var("PATHEXT").unwrap_or_default();
     let resolved = resolve_in(program, &path, &pathext, &|p| p.exists());
     unwrap_npm_shim(&resolved, &|p| p.exists())
@@ -621,14 +654,27 @@ pub fn resolve_in(
     pathext: &str,
     exists: &dyn Fn(&std::path::Path) -> bool,
 ) -> String {
-    if program.contains(['/', '\\', ':']) {
-        return program.to_string();
-    }
     let lower = program.to_ascii_lowercase();
     let has_ext = [".exe", ".com", ".bat", ".cmd"]
         .iter()
         .any(|e| lower.ends_with(e));
     let default_exts = ".COM;.EXE;.BAT;.CMD";
+    if program.contains(['/', '\\', ':']) {
+        if !has_ext {
+            let src = if pathext.is_empty() {
+                default_exts
+            } else {
+                pathext
+            };
+            for ext in src.split(';').filter(|e| !e.is_empty()) {
+                let cand = format!("{program}{ext}");
+                if exists(std::path::Path::new(&cand)) {
+                    return cand;
+                }
+            }
+        }
+        return program.to_string();
+    }
     let exts: Vec<&str> = if has_ext {
         vec![""]
     } else {
@@ -736,6 +782,36 @@ mod resolve_tests {
         assert_eq!(
             run("codex", "d1", "", &["d1/codex.bat"]),
             Path::new("d1").join("codex.BAT").to_string_lossy()
+        );
+    }
+}
+
+#[cfg(test)]
+mod guard_tests {
+    use super::{guard_name, resolve_in};
+    use std::path::Path;
+
+    #[test]
+    fn guard_table() {
+        for p in ["a.exe", "A.EXE", "a.com", "a.cmd", "a.BAT"] {
+            assert_eq!(guard_name(p, true), p);
+        }
+        assert_eq!(guard_name("C:\\d\\shim", true), "C:\\d\\shim.cmd");
+        assert_eq!(guard_name("a.ps1", true), "a.ps1.cmd");
+        for p in ["a", "a.ps1", "a.exe"] {
+            assert_eq!(guard_name(p, false), p);
+        }
+    }
+
+    #[test]
+    fn separator_path_tries_pathext() {
+        let have = |p: &Path| p.to_string_lossy().eq_ignore_ascii_case("C:\\d\\shim.cmd");
+        assert!(resolve_in("C:\\d\\shim", "", ".EXE;.CMD", &have)
+            .eq_ignore_ascii_case("C:\\d\\shim.cmd"));
+        assert_eq!(resolve_in("C:\\d\\shim", "", ".EXE", &have), "C:\\d\\shim");
+        assert_eq!(
+            resolve_in("C:\\d\\shim.exe", "", ".CMD", &have),
+            "C:\\d\\shim.exe"
         );
     }
 }
