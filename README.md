@@ -141,7 +141,7 @@ Tiers (`--tools`, fixed by the registration):
 
 `pane_run`, `pane_send` and `pane_close` let an agent start other agents in new panes and talk to them.
 
-- `pane_run {program, prompt?}`: splits a new pane and runs an allowlisted program in it. `program` must equal the name (first word) of an `--allow` entry. The arguments are the entry's fixed prefix, plus `prompt` as exactly one argument if the entry contains the `{prompt}` token. No shell is involved, so a prompt can never add flags or commands.
+- `pane_run {program, prompt?}`: splits a new pane and runs an allowlisted program in it. `program` must equal the name (first word) of an `--allow` entry. The arguments are the entry's fixed prefix, plus `prompt` as exactly one argument if the entry contains the `{prompt}` token. No shell is involved, so a prompt can never add flags or commands. A prompt that starts with `-` is refused, because the program would read it as an option.
 - `pane_send {pane_id, text, enter?}`: types text into a pane. Only descendants of the calling pane are accepted. Text is at most 8192 bytes, is redacted, has ESC and other control bytes (except newline and tab) stripped, and is sent as a bracketed paste. Enter is pressed only if `enter` is true.
 - `pane_close {pane_id}`: closes a pane the caller spawned.
 

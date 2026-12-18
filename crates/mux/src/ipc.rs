@@ -561,6 +561,7 @@ async fn agent_run(
         args,
         env,
         keep_open,
+        pane_id,
         agent: Some(agent),
         ..
     } = cmd
@@ -570,7 +571,7 @@ async fn agent_run(
     if let Some(message) = validate_run(&program, &args, &env) {
         return err(message);
     }
-    let ws = {
+    let (ws, target) = {
         let mgr = manager.lock().unwrap_or_else(|e| e.into_inner());
         let Some(ws) = workspace_id.or_else(|| mgr.active_workspace_id()) else {
             return err("no active workspace");
@@ -584,7 +585,14 @@ async fn agent_run(
                 agent.as_pane
             ));
         }
-        ws
+        let target = pane_id.unwrap_or(agent.as_pane);
+        let exists = mgr
+            .workspace(ws)
+            .is_some_and(|w| w.panes.contains_key(&target));
+        if !exists || (target != agent.as_pane && !mgr.is_descendant(ws, agent.as_pane, target)) {
+            return err(format!("pane {target} was not launched by you"));
+        }
+        (ws, target)
     };
     let Some(approvals) = approvals else {
         return err("launch needs a GUI confirmation, none is available");
@@ -603,7 +611,7 @@ async fn agent_run(
     }
     let new_pane = {
         let mut mgr = manager.lock().unwrap_or_else(|e| e.into_inner());
-        let new_pane = match mgr.split_pane_for_agent(ws, agent.as_pane, axis, agent.limits) {
+        let new_pane = match mgr.split_pane_for_agent(ws, target, axis, agent.limits) {
             Ok(p) => p,
             Err(message) => return err(message),
         };
@@ -779,7 +787,7 @@ fn dispatch_locked(manager: &Arc<Mutex<WorkspaceManager>>, cmd: IpcCommand) -> I
                     None => {
                         return IpcResponse::Error {
                             message: format!("workspace {ws_id} not found"),
-                        }
+                        };
                     }
                 },
             };

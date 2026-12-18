@@ -194,6 +194,9 @@ pub fn plan_run(
     if prompt.is_some_and(|p| p.len() > PROMPT_MAX) {
         return Err(format!("prompt too large (max {PROMPT_MAX} bytes)"));
     }
+    if prompt.is_some_and(|p| p.starts_with('-')) {
+        return Err("prompt must not start with '-', it would be read as an option".into());
+    }
     let prompt = prompt.map(zmux_feed::redact);
     let fill = |shown: Option<String>| -> Vec<String> {
         e.words[1..]

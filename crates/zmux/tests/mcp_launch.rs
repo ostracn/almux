@@ -488,3 +488,13 @@ fn prompt_that_looks_like_an_option_is_rejected() {
         );
     }
 }
+
+#[test]
+fn prompt_with_inner_dash_is_still_one_argument() {
+    let allow = vec![e("codex exec {prompt}")];
+    let p = plan_run(&allow, "codex", Some("fix the - flag in a-b")).unwrap();
+    assert_eq!(
+        p.args.last().map(String::as_str),
+        Some("fix the - flag in a-b")
+    );
+}
