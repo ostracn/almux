@@ -9,3 +9,8 @@ publish.workspace = true
 serde.workspace = true
 serde_norway = "0.9"
 regex = "1"
+serde_json.workspace = true
+sha2 = "0.10"
+
+[dev-dependencies]
+tempfile.workspace = true

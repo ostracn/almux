@@ -55,6 +55,9 @@ pub struct HookTrigger {
     pub text: Option<String>,
     pub agent: Option<String>,
     pub pane: Option<String>,
+    /// When true, `zmux hook --gate` holds the tool call until the run ends.
+    #[serde(default)]
+    pub gate: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -191,6 +194,15 @@ pub fn parse_duration(s: &str) -> Result<Duration, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hook_gate_parses_and_defaults_false() {
+        let on = |h: &str| format!("{{name: a, on: {{hook: {h}}}, steps: []}}");
+        let f: Flow = serde_norway::from_str(&on("{tool: Bash, gate: true}")).unwrap();
+        assert!(f.on.hook.unwrap().gate);
+        let f: Flow = serde_norway::from_str(&on("{tool: Bash}")).unwrap();
+        assert!(!f.on.hook.unwrap().gate);
+    }
 
     #[test]
     fn duration_good() {
