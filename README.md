@@ -88,6 +88,9 @@ zmux                                                              # Launch nativ
 zmux new [name] [--worktree <slug>] [--cwd <dir>]                 # Create a workspace (optionally in a git worktree)
 zmux split [--right|--down]                                       # Split the active pane
 zmux ls [--json]                                                  # List workspaces & panes
+zmux pane run [--workspace <ws>] [--pane <pane>] [--right|--down] [--keep-open] [--env K=V] -- <program> [args]   # Split a pane and run a program in it
+zmux pane send [--workspace <ws>] [--enter] <pane> <text>        # Type text into a pane
+zmux pane tail [--workspace <ws>] [--lines N] [--json] <pane>      # Last lines of a pane's output (redacted)
 zmux focus <ws> <pane>                                            # Focus a workspace and pane
 zmux close <ws> <pane>                                            # Close a pane
 zmux rename <ws> <name>                                           # Rename a workspace (trimmed, at most 48 characters)

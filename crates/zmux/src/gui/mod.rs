@@ -5,6 +5,7 @@ mod menu;
 mod mouse;
 use mouse::wire_pane_mouse;
 mod pane_header;
+mod pane_io;
 mod panels;
 mod rename;
 mod resize;
@@ -123,7 +124,13 @@ impl ZmuxView {
         let ptys = Arc::new(Mutex::new(ptys));
 
         let ipc = runtime
-            .block_on(IpcServer::start(&home, Arc::clone(&manager)))
+            .block_on(IpcServer::start_with_io(
+                &home,
+                Arc::clone(&manager),
+                Arc::new(pane_io::GuiPaneIo {
+                    ptys: Arc::clone(&ptys),
+                }),
+            ))
             .ok();
 
         let focus_handle = cx.focus_handle();
@@ -227,7 +234,12 @@ impl ZmuxView {
             for (&pid, pane) in &ws.panes {
                 live_ids.insert(pid);
                 if !ptys.contains_key(&pid) {
-                    missing.push((ws.id, pid, cwd::spawn_dir(&pane.cwd, &pane.start_cwd)));
+                    missing.push((
+                        ws.id,
+                        pid,
+                        cwd::spawn_dir(&pane.cwd, &pane.start_cwd),
+                        mgr.pane_launch(ws.id, pid).cloned(),
+                    ));
                 }
             }
         }
@@ -249,16 +261,18 @@ impl ZmuxView {
             dirty = true;
         }
 
-        for (ws_id, pid, cwd) in missing {
+        for (ws_id, pid, cwd, launch) in missing {
             let env = pane_env(&self.home, Some(&ws_id.to_string()), Some(&pid.to_string()));
-            if let Ok(session) = PtySession::spawn(PtyConfig {
+            let mut cfg = PtyConfig {
                 cwd,
                 cols: 100,
                 rows: 30,
                 env,
                 wake: Some(self.wake.clone()),
                 ..Default::default()
-            }) {
+            };
+            pane_io::apply_launch(&mut cfg, launch.as_ref());
+            if let Ok(session) = PtySession::spawn(cfg) {
                 self.last_pty_gens.insert(pid, session.generation());
                 ptys.insert(pid, session);
                 dirty = true;
