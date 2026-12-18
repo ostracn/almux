@@ -24,6 +24,26 @@ fn main() {
             // The agent must never be blocked: leave now, even if the reader thread is stuck.
             std::process::exit(0)
         }
+        Command::HookGate {
+            json,
+            wait_ms,
+            check,
+        } => {
+            let wait = wait_ms
+                .map(std::time::Duration::from_millis)
+                .unwrap_or(zmux::hook::DEFAULT_GATE_WAIT);
+            let out = zmux::hook::run_gate(&check, wait, std::io::stdin());
+            if let Some(line) = out.stderr {
+                eprintln!("{line}");
+            }
+            match out.stdout {
+                Some(s) => println!("{s}"),
+                None if json => println!("{{}}"),
+                None => {}
+            }
+            // A hook must never fail the agent.
+            std::process::exit(0)
+        }
         other => {
             let rt = tokio::runtime::Runtime::new().map_err(|e| e.to_string())?;
             let out = rt.block_on(run_ipc_command(&home(), &other))?;

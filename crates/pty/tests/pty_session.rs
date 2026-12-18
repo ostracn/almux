@@ -269,3 +269,87 @@ fn pty_session_tracks_bracketed_paste_mode_toggles() {
     assert!(wait_for(true), "expected bracketed paste to turn on");
     assert!(wait_for(false), "expected bracketed paste to turn off");
 }
+
+#[cfg(windows)]
+fn sh(script: &str) -> (String, Vec<String>) {
+    (
+        "cmd.exe".to_string(),
+        vec!["/C".to_string(), script.to_string()],
+    )
+}
+#[cfg(not(windows))]
+fn sh(script: &str) -> (String, Vec<String>) {
+    ("sh".to_string(), vec!["-c".to_string(), script.to_string()])
+}
+
+fn spawn_sh(script: &str, rows: u16) -> PtySession {
+    let (program, args) = sh(script);
+    PtySession::spawn(PtyConfig {
+        program: Some(program),
+        args,
+        cwd: tempdir().unwrap().keep(),
+        cols: 80,
+        rows,
+        scrollback_lines: 1000,
+        ..Default::default()
+    })
+    .unwrap()
+}
+
+fn wait_for(session: &PtySession, needle: &str) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline {
+        if session.tail(2000).iter().any(|l| l.contains(needle)) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    panic!("never saw {needle}");
+}
+
+#[test]
+fn pty_exit_code_reports_status_after_exit_only() {
+    #[cfg(windows)]
+    let running = spawn_sh("ping -n 6 127.0.0.1 >nul", 10);
+    #[cfg(not(windows))]
+    let running = spawn_sh("sleep 5", 10);
+    assert_eq!(running.exit_code(), None);
+    drop(running);
+
+    let done = spawn_sh("exit 2", 10);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while done.exit_code().is_none() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(done.exit_code(), Some(2));
+    assert_eq!(done.exit_code(), Some(2));
+}
+
+#[cfg(windows)]
+const COUNT_100: &str = "for /L %i in (1,1,100) do @echo line%i";
+#[cfg(not(windows))]
+const COUNT_100: &str = "i=1; while [ $i -le 100 ]; do echo line$i; i=$((i+1)); done";
+
+#[test]
+fn pty_tail_returns_last_lines_in_order() {
+    let s = spawn_sh(COUNT_100, 10);
+    wait_for(&s, "line100");
+    let last: Vec<String> = (96..=100).map(|n| format!("line{n}")).collect();
+    assert_eq!(s.tail(5), last);
+    assert!(s.tail(0).is_empty());
+    let all = s.tail(500);
+    assert!(all.len() <= 102, "got {}", all.len());
+    assert!(all.iter().any(|l| l == "line1"));
+}
+
+#[test]
+fn pty_tail_keeps_scroll_offset_and_generation() {
+    let s = spawn_sh(COUNT_100, 10);
+    wait_for(&s, "line100");
+    assert_eq!(s.scroll_up(3), 3);
+    let generation = s.generation();
+    let t = s.tail(5);
+    assert_eq!(t.last().map(String::as_str), Some("line100"));
+    assert_eq!(s.scrollback_offset(), 3);
+    assert_eq!(s.generation(), generation);
+}

@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -9,8 +10,11 @@ use tokio::task::JoinHandle;
 
 use crate::git::allocate_worktree;
 use crate::mailbox::{MailMessage, MailRecipient, MessageId};
+use crate::pane_io::PaneIo;
 use crate::whiteboard::WhiteboardEntry;
-use crate::workspace::{PaneId, SplitAxis, Workspace, WorkspaceId, WorkspaceManager};
+use crate::workspace::{
+    LaunchSpec, MoveTarget, PaneId, SplitAxis, Workspace, WorkspaceId, WorkspaceManager,
+};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
@@ -24,6 +28,29 @@ pub enum IpcCommand {
         workspace_id: Option<WorkspaceId>,
         pane_id: Option<PaneId>,
         axis: SplitAxis,
+    },
+    PaneRun {
+        workspace_id: Option<WorkspaceId>,
+        pane_id: Option<PaneId>,
+        axis: SplitAxis,
+        program: String,
+        #[serde(default)]
+        args: Vec<String>,
+        #[serde(default)]
+        env: BTreeMap<String, String>,
+        #[serde(default)]
+        keep_open: bool,
+    },
+    PaneSend {
+        workspace_id: Option<WorkspaceId>,
+        pane_id: PaneId,
+        text: String,
+        enter: bool,
+    },
+    PaneTail {
+        workspace_id: Option<WorkspaceId>,
+        pane_id: PaneId,
+        lines: usize,
     },
     ListWorkspaces,
     FocusPane {
@@ -83,6 +110,13 @@ pub enum IpcCommand {
         pane_id: PaneId,
         value: String,
     },
+    /// `to_workspace` None detaches the pane into a new workspace named `name`.
+    MovePane {
+        workspace_id: WorkspaceId,
+        pane_id: PaneId,
+        to_workspace: Option<WorkspaceId>,
+        name: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -114,6 +148,11 @@ pub enum IpcResponse {
     WhiteboardCleared {
         removed: usize,
     },
+    PaneTail {
+        lines: Vec<String>,
+        alive: bool,
+        exit_code: Option<i32>,
+    },
     Ok,
     Error {
         message: String,
@@ -140,6 +179,30 @@ pub struct IpcServer {
 
 impl IpcServer {
     pub async fn start(home: &Path, manager: Arc<Mutex<WorkspaceManager>>) -> Result<Self, String> {
+        Self::start_inner(home, manager, None).await
+    }
+
+    pub async fn start_with_io(
+        home: &Path,
+        manager: Arc<Mutex<WorkspaceManager>>,
+        io: Arc<dyn PaneIo>,
+    ) -> Result<Self, String> {
+        Self::start_inner(home, manager, Some(io)).await
+    }
+
+    pub async fn start_with_services(
+        home: &Path,
+        manager: Arc<Mutex<WorkspaceManager>>,
+        io: Option<Arc<dyn PaneIo>>,
+    ) -> Result<Self, String> {
+        Self::start_inner(home, manager, io).await
+    }
+
+    async fn start_inner(
+        home: &Path,
+        manager: Arc<Mutex<WorkspaceManager>>,
+        io: Option<Arc<dyn PaneIo>>,
+    ) -> Result<Self, String> {
         let listener = TcpListener::bind("127.0.0.1:0")
             .await
             .map_err(|e| format!("bind ipc listener: {e}"))?;
@@ -167,8 +230,9 @@ impl IpcServer {
                 };
                 let mgr = manager.clone();
                 let k = expected_key.clone();
+                let io = io.clone();
                 tokio::spawn(async move {
-                    let _ = handle_connection(stream, &k, &mgr).await;
+                    let _ = handle_connection(stream, &k, &mgr, io.as_ref()).await;
                 });
             }
         });
@@ -199,6 +263,7 @@ async fn handle_connection(
     stream: TcpStream,
     expected_key: &str,
     manager: &Arc<Mutex<WorkspaceManager>>,
+    io: Option<&Arc<dyn PaneIo>>,
 ) -> Result<(), String> {
     let (read_half, mut write_half) = stream.into_split();
     let mut reader = BufReader::new(read_half);
@@ -211,7 +276,7 @@ async fn handle_connection(
         return Ok(());
     }
     let resp = match serde_json::from_str::<WireRequest>(line.trim()) {
-        Ok(req) if req.key == expected_key => dispatch(manager, req.command),
+        Ok(req) if req.key == expected_key => dispatch(manager, io, req.command).await,
         Ok(_) => IpcResponse::Error {
             message: "unauthorized ipc key".to_string(),
         },
@@ -236,7 +301,182 @@ async fn handle_connection(
     Ok(())
 }
 
-fn dispatch(manager: &Arc<Mutex<WorkspaceManager>>, cmd: IpcCommand) -> IpcResponse {
+fn err(message: impl Into<String>) -> IpcResponse {
+    IpcResponse::Error {
+        message: message.into(),
+    }
+}
+
+/// Resolves the workspace (default: active) and checks the pane exists, then drops the lock.
+fn resolve_pane(
+    manager: &Arc<Mutex<WorkspaceManager>>,
+    workspace_id: Option<WorkspaceId>,
+    pane_id: PaneId,
+) -> Result<(), String> {
+    let mgr = manager.lock().unwrap_or_else(|e| e.into_inner());
+    let ws_id = workspace_id
+        .or_else(|| mgr.active_workspace_id())
+        .ok_or("no active workspace")?;
+    let ws = mgr
+        .workspace(ws_id)
+        .ok_or_else(|| format!("workspace {ws_id} not found"))?;
+    if ws.panes.contains_key(&pane_id) {
+        Ok(())
+    } else {
+        Err(format!("pane {pane_id} not found in workspace {ws_id}"))
+    }
+}
+
+fn validate_run(program: &str, args: &[String], env: &BTreeMap<String, String>) -> Option<String> {
+    if program.is_empty() {
+        return Some("program must not be empty".into());
+    }
+    if program.len() > 4096 {
+        return Some("program is too long (max 4096)".into());
+    }
+    if args.len() > 256 {
+        return Some("too many args (max 256)".into());
+    }
+    if args.iter().any(|a| a.len() > 16384) {
+        return Some("an arg is too long (max 16384 bytes)".into());
+    }
+    if env
+        .keys()
+        .any(|k| k.is_empty() || k.contains('=') || k.contains('\0'))
+    {
+        return Some("env keys must be non-empty and contain no '=' or NUL".into());
+    }
+    None
+}
+
+/// A moved pane's shell still carries its old ZMUX_WORKSPACE; follow the pane to where it lives.
+fn resolve_ws(mgr: &WorkspaceManager, ws: u64, pane: u64) -> u64 {
+    mgr.redirect_moved(ws, pane).unwrap_or(ws)
+}
+
+/// Rewrites the workspace id of commands whose pane field is the acting (calling) pane.
+fn fix_workspace(manager: &Arc<Mutex<WorkspaceManager>>, mut cmd: IpcCommand) -> IpcCommand {
+    let mgr = manager.lock().unwrap_or_else(|e| e.into_inner());
+    match &mut cmd {
+        IpcCommand::SplitPane {
+            workspace_id: Some(w),
+            pane_id: Some(p),
+            ..
+        }
+        | IpcCommand::PaneRun {
+            workspace_id: Some(w),
+            pane_id: Some(p),
+            ..
+        }
+        | IpcCommand::PaneSend {
+            workspace_id: Some(w),
+            pane_id: p,
+            ..
+        }
+        | IpcCommand::PaneTail {
+            workspace_id: Some(w),
+            pane_id: p,
+            ..
+        }
+        | IpcCommand::FocusPane {
+            workspace_id: w,
+            pane_id: p,
+        }
+        | IpcCommand::ClosePane {
+            workspace_id: w,
+            pane_id: p,
+        }
+        | IpcCommand::Notify {
+            workspace_id: w,
+            pane_id: p,
+            ..
+        }
+        | IpcCommand::SendMail {
+            workspace_id: w,
+            from_pane: p,
+            ..
+        }
+        | IpcCommand::ReadInbox {
+            workspace_id: w,
+            pane_id: p,
+            ..
+        }
+        | IpcCommand::AckMail {
+            workspace_id: w,
+            pane_id: p,
+            ..
+        }
+        | IpcCommand::WhiteboardSet {
+            workspace_id: w,
+            author_pane: Some(p),
+            ..
+        }
+        | IpcCommand::FeedPost {
+            workspace_id: w,
+            pane_id: p,
+            ..
+        }
+        | IpcCommand::MovePane {
+            workspace_id: w,
+            pane_id: p,
+            ..
+        } => *w = resolve_ws(&mgr, *w, *p),
+        _ => {}
+    }
+    cmd
+}
+
+async fn dispatch(
+    manager: &Arc<Mutex<WorkspaceManager>>,
+    io: Option<&Arc<dyn PaneIo>>,
+    cmd: IpcCommand,
+) -> IpcResponse {
+    match fix_workspace(manager, cmd) {
+        IpcCommand::PaneSend {
+            workspace_id,
+            pane_id,
+            text,
+            enter,
+        } => {
+            let Some(io) = io else {
+                return err("pane input is not available");
+            };
+            if text.len() > 16384 {
+                return err("text too large");
+            }
+            if let Err(e) = resolve_pane(manager, workspace_id, pane_id) {
+                return err(e);
+            }
+            match io.send(pane_id, &text, enter) {
+                Ok(()) => IpcResponse::Ok,
+                Err(message) => IpcResponse::Error { message },
+            }
+        }
+        IpcCommand::PaneTail {
+            workspace_id,
+            pane_id,
+            lines,
+        } => {
+            let Some(io) = io else {
+                return err("pane input is not available");
+            };
+            if let Err(e) = resolve_pane(manager, workspace_id, pane_id) {
+                return err(e);
+            }
+            match io.tail(pane_id, lines.clamp(1, 500)) {
+                Ok(t) => IpcResponse::PaneTail {
+                    lines: t.lines,
+                    alive: t.alive,
+                    exit_code: t.exit_code,
+                },
+                Err(message) => IpcResponse::Error { message },
+            }
+        }
+        other => dispatch_locked(manager, other),
+    }
+}
+
+fn dispatch_locked(manager: &Arc<Mutex<WorkspaceManager>>, cmd: IpcCommand) -> IpcResponse {
     let mut mgr = manager.lock().unwrap_or_else(|e| e.into_inner());
     match cmd {
         IpcCommand::NewWorkspace {
@@ -283,6 +523,49 @@ fn dispatch(manager: &Arc<Mutex<WorkspaceManager>>, cmd: IpcCommand) -> IpcRespo
             };
             match mgr.split_pane(ws_id, target, axis) {
                 Ok(new_pane) => IpcResponse::PaneCreated {
+                    workspace_id: ws_id,
+                    pane_id: new_pane,
+                },
+                Err(message) => IpcResponse::Error { message },
+            }
+        }
+        IpcCommand::PaneSend { .. } | IpcCommand::PaneTail { .. } => {
+            err("pane input is not available")
+        }
+        IpcCommand::PaneRun {
+            workspace_id,
+            pane_id,
+            axis,
+            program,
+            args,
+            env,
+            keep_open,
+        } => {
+            if let Some(message) = validate_run(&program, &args, &env) {
+                return IpcResponse::Error { message };
+            }
+            let Some(ws_id) = workspace_id.or_else(|| mgr.active_workspace_id()) else {
+                return err("no active workspace");
+            };
+            let target = match pane_id {
+                Some(p) => p,
+                None => match mgr.workspace(ws_id) {
+                    Some(ws) => ws.active_pane,
+                    None => return err(format!("workspace {ws_id} not found")),
+                },
+            };
+            let new_pane = match mgr.split_pane(ws_id, target, axis) {
+                Ok(p) => p,
+                Err(message) => return IpcResponse::Error { message },
+            };
+            let spec = LaunchSpec {
+                program,
+                args,
+                env,
+                keep_open,
+            };
+            match mgr.set_pane_launch(ws_id, new_pane, spec) {
+                Ok(()) => IpcResponse::PaneCreated {
                     workspace_id: ws_id,
                     pane_id: new_pane,
                 },
@@ -387,6 +670,25 @@ fn dispatch(manager: &Arc<Mutex<WorkspaceManager>>, cmd: IpcCommand) -> IpcRespo
             Ok(None) => IpcResponse::Ok,
             Err(message) => IpcResponse::Error { message },
         },
+        IpcCommand::MovePane {
+            workspace_id,
+            pane_id,
+            to_workspace,
+            name,
+        } => {
+            let target = match to_workspace {
+                Some(w) => MoveTarget::Workspace(w),
+                None => MoveTarget::New { name },
+            };
+            // No text variant exists; PaneCreated carries the destination workspace and pane.
+            match mgr.move_pane(workspace_id, pane_id, target) {
+                Ok(dest) => IpcResponse::PaneCreated {
+                    workspace_id: dest,
+                    pane_id,
+                },
+                Err(message) => IpcResponse::Error { message },
+            }
+        }
     }
 }
 
