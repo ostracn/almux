@@ -729,6 +729,11 @@ fn split_target(ws: Option<&str>, pane: Option<&str>) -> (Option<u64>, Option<u6
     }
 }
 
+/// The GUI resolves paths against its own directory, so make them absolute first.
+fn abs_path(p: &Path) -> Result<PathBuf, String> {
+    std::path::absolute(p).map_err(|e| format!("path {}: {e}", p.display()))
+}
+
 pub async fn run_ipc_command(home: &Path, cmd: &Command) -> Result<String, String> {
     if let Command::ShellInit { shell } = cmd {
         return crate::shell_init::snippet(shell).map(str::to_string);
@@ -760,7 +765,7 @@ pub async fn run_ipc_command(home: &Path, cmd: &Command) -> Result<String, Strin
             cwd,
         } => {
             let dir = match cwd {
-                Some(p) => p.clone(),
+                Some(p) => abs_path(p)?,
                 None => std::env::current_dir().map_err(|e| format!("current dir: {e}"))?,
             };
             match client
@@ -1103,6 +1108,15 @@ pub async fn run_ipc_command(home: &Path, cmd: &Command) -> Result<String, Strin
 #[cfg(test)]
 mod consistency_tests {
     use super::*;
+
+    #[test]
+    fn abs_path_makes_relative_absolute() {
+        let rel = abs_path(Path::new("sub/dir")).unwrap();
+        assert!(rel.is_absolute());
+        assert_eq!(rel, std::env::current_dir().unwrap().join("sub/dir"));
+        let abs = std::env::current_dir().unwrap();
+        assert_eq!(abs_path(&abs).unwrap(), abs);
+    }
 
     #[test]
     fn split_target_needs_both_valid_ids() {

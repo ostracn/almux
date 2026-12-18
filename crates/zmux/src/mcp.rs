@@ -259,6 +259,16 @@ fn req_u64(a: &Map<String, Value>, k: &str) -> Result<u64, String> {
 }
 
 /// Err is an invalid-params message (-32602).
+/// Absolute form of `c` against the server's cwd; must be an existing directory.
+fn abs_dir(c: &str) -> Result<std::path::PathBuf, String> {
+    let p = std::path::absolute(c).map_err(|e| format!("cwd is not usable: {e}"))?;
+    if p.is_dir() {
+        Ok(p)
+    } else {
+        Err(format!("cwd is not an existing directory: {}", p.display()))
+    }
+}
+
 fn build(name: &str, a: &Map<String, Value>) -> Result<Command, String> {
     Ok(match name {
         "mail_send" => {
@@ -329,10 +339,7 @@ fn build(name: &str, a: &Map<String, Value>) -> Result<Command, String> {
         },
         "ws_list" => Command::Ls { json: true },
         "ws_new" => {
-            let cwd = opt_str(a, "cwd")?.map(std::path::PathBuf::from);
-            if cwd.as_ref().is_some_and(|p| !p.is_dir()) {
-                return Err("cwd must be an existing directory".to_string());
-            }
+            let cwd = opt_str(a, "cwd")?.map(|c| abs_dir(&c)).transpose()?;
             Command::New {
                 name: req_str(a, "name")?,
                 worktree: opt_str(a, "worktree")?,
@@ -646,6 +653,14 @@ mod tests {
         .await
         .unwrap();
         assert!(r.contains("-32602") && r.contains("unknown tool"));
+    }
+
+    #[test]
+    fn abs_dir_resolves_relative_and_rejects_missing() {
+        let p = abs_dir(".").unwrap();
+        assert!(p.is_absolute() && p.is_dir());
+        let e = abs_dir("zz_no_such_dir").unwrap_err();
+        assert!(e.starts_with("cwd is not an existing directory: ") && !e.contains('\n'));
     }
 
     #[test]
