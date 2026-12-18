@@ -470,3 +470,21 @@ async fn send_retries_while_the_terminal_starts() {
 fn fake_key() -> String {
     format!("sk-ant-{}-abcdefghijklmnopqrstuvwxyz0123456789", "api03")
 }
+
+/// A prompt fills one argv slot, but one starting with '-' is read as an option by the program,
+/// which adds arguments the allowlist entry never fixed.
+#[test]
+fn prompt_that_looks_like_an_option_is_rejected() {
+    let allow = vec![e("codex exec {prompt}"), e("claude -p {prompt}")];
+    for (prog, p) in [
+        ("codex", "--dangerously-bypass-approvals-and-sandbox"),
+        ("codex", "-c"),
+        ("claude", "--dangerously-skip-permissions"),
+        ("claude", "-"),
+    ] {
+        assert!(
+            plan_run(&allow, prog, Some(p)).is_err(),
+            "{prog} accepted option-like prompt {p:?}"
+        );
+    }
+}

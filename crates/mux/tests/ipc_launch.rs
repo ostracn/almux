@@ -317,3 +317,26 @@ fn old_json_without_agent_still_parses() {
     .unwrap();
     assert!(matches!(send, IpcCommand::PaneSend { agent: None, .. }));
 }
+
+/// from_pane (PaneRun.pane_id) must be honoured and must be the caller or its descendant.
+#[tokio::test]
+async fn agent_run_from_pane_must_be_caller_or_descendant() {
+    let r = rig(Some(Decision::AllowOnce)).await;
+    let other = r
+        .mgr
+        .lock()
+        .unwrap()
+        .split_pane(r.ws, r.p1, SplitAxis::Horizontal)
+        .unwrap();
+    let mut cmd = run(&r, r.p1, AgentLimits::DEFAULT);
+    if let IpcCommand::PaneRun { pane_id, .. } = &mut cmd {
+        *pane_id = Some(other);
+    }
+    let before = panes(&r);
+    let resp = r.client.call(&cmd).await.unwrap();
+    assert!(
+        matches!(resp, IpcResponse::Error { .. }),
+        "split of a pane the caller did not launch was accepted: {resp:?}"
+    );
+    assert_eq!(panes(&r), before);
+}
