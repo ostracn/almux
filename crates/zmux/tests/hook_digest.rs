@@ -134,7 +134,7 @@ async fn unusable_input_prints_nothing() {
     let ok = json!({"hook_event_name": "SessionStart"})
         .to_string()
         .into_bytes();
-    let outs = vec![
+    let outs = [
         hook_raw(h, w.clone(), p.clone(), b"not json".to_vec()).await,
         hook_raw(h, w.clone(), p.clone(), Vec::new()).await,
         hook_raw(h, w.clone(), p.clone(), b"{}".to_vec()).await,
