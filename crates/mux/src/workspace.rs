@@ -853,6 +853,7 @@ impl WorkspaceManager {
         &mut self,
         ws_id: WorkspaceId,
         pane_id: PaneId,
+        max_bytes: Option<usize>,
     ) -> Result<Vec<MailMessage>, String> {
         let Some(ws) = self.workspaces.get_mut(&ws_id) else {
             return Err(format!("workspace {ws_id} not found"));
@@ -861,7 +862,14 @@ impl WorkspaceManager {
             return Err(format!("pane {pane_id} not found in workspace {ws_id}"));
         }
         let mut taken = Vec::new();
+        let mut total = 0usize;
         for m in ws.mailbox.iter_mut().filter(|m| m.is_unread_for(pane_id)) {
+            total =
+                total.saturating_add(m.subject.as_deref().map_or(0, str::len) + m.body.len() + 160);
+            // the first message is always taken so one mail is always delivered
+            if max_bytes.is_some_and(|max| total > max) && !taken.is_empty() {
+                break;
+            }
             taken.push(m.clone());
             m.read_by.insert(pane_id);
         }
