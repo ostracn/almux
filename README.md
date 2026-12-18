@@ -151,7 +151,7 @@ Non-goals: an embedded browser, multiplayer or remote collaboration, and saving 
 ## Development
 
 ```bash
-node scripts/check-all.mjs     # Runs quality lint, lint unit tests, rustfmt, clippy -D warnings, and cargo test --workspace
+node scripts/check-all.mjs     # Quality lint, lint unit tests and cargo fmt --check; clippy and the workspace tests run in CI (add --full to run them here)
 ```
 
 ## License

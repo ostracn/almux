@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { validateCommitMessage } from '../lint-commits.mjs';
 import { checkCommitDiffHasTests } from '../lint-commit-tests.mjs';
 import { scanSourceText, scanDirectory } from '../lint-quality.mjs';
+import { plan } from '../check-all.mjs';
 
 test('commit linter accepts valid conventional commits', () => {
   for (const msg of [
@@ -168,4 +169,36 @@ test('quality linter catches leaked Anthropic OAuth access and refresh tokens ac
     dirFindings.length >= 2 && dirFindings.every((f) => /secret/i.test(f)),
     `expected scanDirectory to catch both OAuth tokens, got: ${JSON.stringify(dirFindings)}`,
   );
+});
+
+const NODE_STEPS = [
+  ['node', ['scripts/lint-quality.mjs']],
+  ['node', ['--test', 'scripts/test/lints.test.mjs']],
+];
+const FMT = ['cargo', ['fmt', '--all', '--check']];
+
+test('check-all plan without cargo is only the two node steps', () => {
+  assert.deepEqual(plan({ full: false, hasCargo: false }), NODE_STEPS);
+  assert.deepEqual(plan({ full: true, hasCargo: false }), NODE_STEPS);
+});
+
+test('check-all default plan runs fmt only, no clippy or cargo test', () => {
+  const steps = plan({ full: false, hasCargo: true });
+  assert.deepEqual(steps, [...NODE_STEPS, FMT]);
+  assert.ok(!steps.some(([cmd, args]) => cmd === 'cargo' && (args.includes('clippy') || args.includes('test'))));
+});
+
+test('check-all full plan ends with clippy then cargo test after fmt', () => {
+  assert.deepEqual(plan({ full: true, hasCargo: true }), [
+    ...NODE_STEPS,
+    FMT,
+    ['cargo', ['clippy', '--workspace', '--all-targets', '--', '-D', 'warnings']],
+    ['cargo', ['test', '--workspace']],
+  ]);
+});
+
+test('check-all default plan never contains --workspace', () => {
+  for (const hasCargo of [false, true]) {
+    assert.ok(!plan({ full: false, hasCargo }).some(([, args]) => args.includes('--workspace')));
+  }
 });
