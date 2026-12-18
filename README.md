@@ -90,6 +90,7 @@ zmux split [--right|--down]                                       # Split the ac
 zmux ls [--json]                                                  # List workspaces & panes
 zmux pane run [--workspace <ws>] [--pane <pane>] [--right|--down] [--keep-open] [--env K=V] -- <program> [args]   # Split a pane and run a program in it
 zmux pane send [--workspace <ws>] [--enter] <pane> <text>        # Type text into a pane
+zmux pane wake [--workspace <ws>] 2 on                            # Opt pane 2 in to mail wake (also: off)
 zmux pane tail [--workspace <ws>] [--lines N] [--json] <pane>      # Last lines of a pane's output (redacted)
 zmux focus <ws> <pane>                                            # Focus a workspace and pane
 zmux close <ws> <pane>                                            # Close a pane
@@ -178,6 +179,8 @@ The same hook works for other agents through template files in `plugins/zmux-fee
 - Codex: copy `codex/hooks.json` to `$CODEX_HOME/hooks.json` (or `~/.codex/hooks.json`), merging it if one exists, then trust the hooks with `/hooks` inside Codex. The Codex PostToolUse payload is documented but has not been captured from a real session yet; only PreToolUse is verified.
 
 The zmux-feed plugin templates for Claude Code and Codex also register `zmux hook --mail` on UserPromptSubmit and Stop, so unread pane mail reaches the agent on its next prompt or when it tries to stop. agy is not wired, because its hook format is not verified.
+
+Mail wake is opt-in per pane (`zmux pane wake <pane> on`): once per unread batch it types a fixed one-line nudge plus Enter into that pane when the pane is idle. The nudge carries no mail content.
 - agy: put `agy/hooks.json` at `.agents/hooks.json`. It runs `zmux hook --json`, which prints `{}` on stdout because agy requires a JSON object from hook commands.
 
 `zmux setup` will automate these steps later.

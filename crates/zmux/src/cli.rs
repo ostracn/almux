@@ -6,7 +6,7 @@ use zmux_mux::ipc::{IpcClient, IpcCommand, IpcResponse};
 use zmux_mux::mailbox::{MailRecipient, MessageId};
 use zmux_mux::workspace::{PaneId, SplitAxis, WorkspaceId};
 
-const USAGE: &str = "usage: zmux | zmux new [name] [--worktree <slug>] [--cwd <dir>] | zmux split [--right|--down] | zmux ls [--json] | zmux focus <ws> <pane> | zmux close <ws> <pane> | zmux move <ws> <pane> --to <ws> | zmux detach <ws> <pane> [--name <n>] | zmux rename <ws> <name> | zmux notify [--workspace <ws>] [--pane <pane>] [--title <t>] <body> | zmux mail send [--workspace <ws>] [--from|--pane <pane>] --to <pane|all> [--subject <t>] <body> | zmux mail inbox [--workspace <ws>] [--pane <pane>] [--unread] [--json] | zmux mail ack [--workspace <ws>] [--pane <pane>] <id> | zmux barn ls [--workspace <ws>] [--json] | zmux barn rm [--workspace <ws>] <key> | zmux barn clear [--workspace <ws>] | zmux board set [--workspace <ws>] [--pane <pane>] [--pin] <key> <text> | zmux board reply [--workspace <ws>] [--pane <pane>] <key> <text> | zmux board show [--workspace <ws>] [--json] <key> | zmux board ls [--workspace <ws>] [--json] | zmux board rm [--workspace <ws>] <key> | zmux board clear [--workspace <ws>] | zmux board digest [--workspace <ws>] | zmux pane run [--workspace <ws>] [--pane <pane>] [--right|--down] [--keep-open] [--env K=V]... -- <program> [args...] | zmux pane send [--workspace <ws>] [--enter] <pane> <text>... | zmux pane tail [--workspace <ws>] [--lines <n>] [--json] <pane> | zmux diff [path] | zmux hook [--json] | zmux hook --gate --check <command> [--wait <t>] [--json] | zmux hook --mail | zmux hook --digest | zmux mcp [--tools base|read|layout] [--max-panes N] [--max-depth N] | zmux skill | zmux shell-init <bash|zsh|fish|powershell>";
+const USAGE: &str = "usage: zmux | zmux new [name] [--worktree <slug>] [--cwd <dir>] | zmux split [--right|--down] | zmux ls [--json] | zmux focus <ws> <pane> | zmux close <ws> <pane> | zmux move <ws> <pane> --to <ws> | zmux detach <ws> <pane> [--name <n>] | zmux rename <ws> <name> | zmux notify [--workspace <ws>] [--pane <pane>] [--title <t>] <body> | zmux mail send [--workspace <ws>] [--from|--pane <pane>] --to <pane|all> [--subject <t>] <body> | zmux mail inbox [--workspace <ws>] [--pane <pane>] [--unread] [--json] | zmux mail ack [--workspace <ws>] [--pane <pane>] <id> | zmux barn ls [--workspace <ws>] [--json] | zmux barn rm [--workspace <ws>] <key> | zmux barn clear [--workspace <ws>] | zmux board set [--workspace <ws>] [--pane <pane>] [--pin] <key> <text> | zmux board reply [--workspace <ws>] [--pane <pane>] <key> <text> | zmux board show [--workspace <ws>] [--json] <key> | zmux board ls [--workspace <ws>] [--json] | zmux board rm [--workspace <ws>] <key> | zmux board clear [--workspace <ws>] | zmux board digest [--workspace <ws>] | zmux pane run [--workspace <ws>] [--pane <pane>] [--right|--down] [--keep-open] [--env K=V]... -- <program> [args...] | zmux pane send [--workspace <ws>] [--enter] <pane> <text>... | zmux pane wake [--workspace <ws>] <pane> <on|off> | zmux pane tail [--workspace <ws>] [--lines <n>] [--json] <pane> | zmux diff [path] | zmux hook [--json] | zmux hook --gate --check <command> [--wait <t>] [--json] | zmux hook --mail | zmux hook --digest | zmux mcp [--tools base|read|layout] [--max-panes N] [--max-depth N] | zmux skill | zmux shell-init <bash|zsh|fish|powershell>";
 
 pub const AGENT_SKILL_MARKDOWN: &str = r#"---
 name: zmux-tools
@@ -128,6 +128,11 @@ pub enum Command {
         enter: bool,
         text: String,
     },
+    PaneWake {
+        workspace_id: Option<WorkspaceId>,
+        pane_id: PaneId,
+        on: bool,
+    },
     PaneTail {
         workspace_id: Option<WorkspaceId>,
         pane_id: PaneId,
@@ -246,6 +251,7 @@ pub fn parse_args(args: &[String]) -> Result<Command, String> {
         ["board", rest @ ..] => crate::board_cli::parse(rest).map(Command::Board),
         ["pane", "run", rest @ ..] => parse_pane_run(rest),
         ["pane", "send", rest @ ..] => parse_pane_send(rest),
+        ["pane", "wake", rest @ ..] => parse_pane_wake(rest),
         ["pane", "tail", rest @ ..] => parse_pane_tail(rest),
         ["diff"] => Ok(Command::Diff { path: None }),
         ["diff", p] if !p.starts_with("--") => Ok(Command::Diff {
@@ -628,6 +634,36 @@ fn parse_pane_run(rest: &[&str]) -> Result<Command, String> {
         env,
         program: (*program).to_string(),
         args: args.iter().map(|a| a.to_string()).collect(),
+    })
+}
+
+fn parse_pane_wake(rest: &[&str]) -> Result<Command, String> {
+    let (mut workspace_id, mut words, mut i) = (None, Vec::new(), 0);
+    while i < rest.len() {
+        match rest[i] {
+            "--workspace" => {
+                workspace_id = Some(
+                    flag_value(rest, &mut i)?
+                        .parse()
+                        .map_err(|_| USAGE.to_string())?,
+                )
+            }
+            word => words.push(word),
+        }
+        i += 1;
+    }
+    let [pane, state] = words[..] else {
+        return Err(USAGE.to_string());
+    };
+    let on = match state {
+        "on" => true,
+        "off" => false,
+        _ => return Err(USAGE.to_string()),
+    };
+    Ok(Command::PaneWake {
+        workspace_id,
+        pane_id: pane.parse().map_err(|_| USAGE.to_string())?,
+        on,
     })
 }
 
@@ -1074,6 +1110,24 @@ pub async fn run_ipc_command(home: &Path, cmd: &Command) -> Result<String, Strin
             IpcResponse::Ok => Ok(format!("sent to pane {pane_id}")),
             other => Err(format!("unexpected response: {other:?}")),
         },
+        Command::PaneWake {
+            workspace_id,
+            pane_id,
+            on,
+        } => match client
+            .send(&IpcCommand::PaneWake {
+                workspace_id: *workspace_id,
+                pane_id: *pane_id,
+                on: *on,
+            })
+            .await?
+        {
+            IpcResponse::Ok => Ok(format!(
+                "wake {} for pane {pane_id}",
+                if *on { "on" } else { "off" }
+            )),
+            other => Err(format!("unexpected response: {other:?}")),
+        },
         Command::PaneTail {
             workspace_id,
             pane_id,
@@ -1354,6 +1408,30 @@ mod consistency_tests {
         assert_eq!(text, "ls");
         assert!(p(&["pane", "send"]).is_err());
         assert!(p(&["pane", "send", "x", "hi"]).is_err());
+    }
+
+    #[test]
+    fn pane_wake_parses() {
+        let Ok(Command::PaneWake {
+            workspace_id,
+            pane_id: pid,
+            on,
+        }) = p(&["pane", "wake", "--workspace", "2", "3", "on"])
+        else {
+            panic!("parse failed");
+        };
+        assert_eq!(
+            (workspace_id.is_some(), pid, on),
+            (true, pane_id("3"), true)
+        );
+        let Ok(Command::PaneWake { on, .. }) = p(&["pane", "wake", "3", "off"]) else {
+            panic!("parse failed");
+        };
+        assert!(!on);
+        assert!(p(&["pane", "wake", "3"]).is_err());
+        assert!(p(&["pane", "wake", "3", "maybe"]).is_err());
+        assert!(p(&["pane", "wake", "x", "on"]).is_err());
+        assert!(p(&["pane", "wake", "3", "on", "extra"]).is_err());
     }
 
     #[test]
