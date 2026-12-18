@@ -6,7 +6,7 @@ use zmux_mux::ipc::{IpcClient, IpcCommand, IpcResponse};
 use zmux_mux::mailbox::{MailRecipient, MessageId};
 use zmux_mux::workspace::{PaneId, SplitAxis, WorkspaceId};
 
-const USAGE: &str = "usage: zmux | zmux new [name] [--worktree <slug>] [--cwd <dir>] | zmux split [--right|--down] | zmux ls [--json] | zmux focus <ws> <pane> | zmux close <ws> <pane> | zmux move <ws> <pane> --to <ws> | zmux detach <ws> <pane> [--name <n>] | zmux rename <ws> <name> | zmux notify [--workspace <ws>] [--pane <pane>] [--title <t>] <body> | zmux mail send [--workspace <ws>] [--from|--pane <pane>] --to <pane|all> [--subject <t>] <body> | zmux mail inbox [--workspace <ws>] [--pane <pane>] [--unread] [--json] | zmux mail ack [--workspace <ws>] [--pane <pane>] <id> | zmux barn ls [--workspace <ws>] [--json] | zmux barn rm [--workspace <ws>] <key> | zmux barn clear [--workspace <ws>] | zmux board set [--workspace <ws>] [--pane <pane>] [--pin] <key> <text> | zmux board reply [--workspace <ws>] [--pane <pane>] <key> <text> | zmux board show [--workspace <ws>] [--json] <key> | zmux board ls [--workspace <ws>] [--json] | zmux board rm [--workspace <ws>] <key> | zmux board clear [--workspace <ws>] | zmux board digest [--workspace <ws>] | zmux pane run [--workspace <ws>] [--pane <pane>] [--right|--down] [--keep-open] [--env K=V]... -- <program> [args...] | zmux pane send [--workspace <ws>] [--enter] <pane> <text>... | zmux pane tail [--workspace <ws>] [--lines <n>] [--json] <pane> | zmux diff [path] | zmux hook [--json] | zmux hook --gate --check <command> [--wait <t>] [--json] | zmux hook --mail | zmux hook --digest | zmux mcp | zmux skill | zmux shell-init <bash|zsh|fish|powershell>";
+const USAGE: &str = "usage: zmux | zmux new [name] [--worktree <slug>] [--cwd <dir>] | zmux split [--right|--down] | zmux ls [--json] | zmux focus <ws> <pane> | zmux close <ws> <pane> | zmux move <ws> <pane> --to <ws> | zmux detach <ws> <pane> [--name <n>] | zmux rename <ws> <name> | zmux notify [--workspace <ws>] [--pane <pane>] [--title <t>] <body> | zmux mail send [--workspace <ws>] [--from|--pane <pane>] --to <pane|all> [--subject <t>] <body> | zmux mail inbox [--workspace <ws>] [--pane <pane>] [--unread] [--json] | zmux mail ack [--workspace <ws>] [--pane <pane>] <id> | zmux barn ls [--workspace <ws>] [--json] | zmux barn rm [--workspace <ws>] <key> | zmux barn clear [--workspace <ws>] | zmux board set [--workspace <ws>] [--pane <pane>] [--pin] <key> <text> | zmux board reply [--workspace <ws>] [--pane <pane>] <key> <text> | zmux board show [--workspace <ws>] [--json] <key> | zmux board ls [--workspace <ws>] [--json] | zmux board rm [--workspace <ws>] <key> | zmux board clear [--workspace <ws>] | zmux board digest [--workspace <ws>] | zmux pane run [--workspace <ws>] [--pane <pane>] [--right|--down] [--keep-open] [--env K=V]... -- <program> [args...] | zmux pane send [--workspace <ws>] [--enter] <pane> <text>... | zmux pane tail [--workspace <ws>] [--lines <n>] [--json] <pane> | zmux diff [path] | zmux hook [--json] | zmux hook --gate --check <command> [--wait <t>] [--json] | zmux hook --mail | zmux hook --digest | zmux mcp [--tools base|read|layout] | zmux skill | zmux shell-init <bash|zsh|fish|powershell>";
 
 pub const AGENT_SKILL_MARKDOWN: &str = r#"---
 name: zmux-tools
@@ -39,7 +39,7 @@ Every pane spawned by `zmux` receives `ZMUX_HOME`, `ZMUX_WORKSPACE`, and `ZMUX_P
 - Split active pane: `zmux split --right` or `zmux split --down`
 - Notify user with unread ring: `zmux notify --title Done "Tests passed"`
 - Inspect staged + unstaged git diff: `zmux diff`
-- Or use the zmux MCP tools (`zmux mcp`) if your agent has them registered
+- Or use the zmux MCP tools (`zmux mcp`, optional `--tools base|read|layout` tiers) if your agent has them registered
 "#;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -142,7 +142,7 @@ pub enum Command {
     },
     HookMail,
     HookDigest,
-    Mcp,
+    Mcp(crate::mcp::McpOptions),
     Board(crate::board_cli::BoardCommand),
     HookGate {
         json: bool,
@@ -258,7 +258,7 @@ pub fn parse_args(args: &[String]) -> Result<Command, String> {
         ["hook", rest @ ..] => Ok(Command::Hook {
             json: rest.contains(&"--json"),
         }),
-        ["mcp"] => Ok(Command::Mcp),
+        ["mcp", rest @ ..] => Ok(Command::Mcp(crate::mcp::parse_flags(rest)?)),
         ["skill"] => Ok(Command::Skill),
         ["shell-init", shell] => {
             crate::shell_init::snippet(shell)?;
@@ -718,6 +718,22 @@ fn resolve_ws_pane(
     Ok((ws_id, p_id))
 }
 
+/// Both ids or neither: a half-set or unparsable env keeps the active-pane behaviour.
+fn split_target(ws: Option<&str>, pane: Option<&str>) -> (Option<u64>, Option<u64>) {
+    match (
+        ws.and_then(|s| s.parse().ok()),
+        pane.and_then(|s| s.parse().ok()),
+    ) {
+        (Some(w), Some(p)) => (Some(w), Some(p)),
+        _ => (None, None),
+    }
+}
+
+/// The GUI resolves paths against its own directory, so make them absolute first.
+fn abs_path(p: &Path) -> Result<PathBuf, String> {
+    std::path::absolute(p).map_err(|e| format!("path {}: {e}", p.display()))
+}
+
 pub async fn run_ipc_command(home: &Path, cmd: &Command) -> Result<String, String> {
     if let Command::ShellInit { shell } = cmd {
         return crate::shell_init::snippet(shell).map(str::to_string);
@@ -749,7 +765,7 @@ pub async fn run_ipc_command(home: &Path, cmd: &Command) -> Result<String, Strin
             cwd,
         } => {
             let dir = match cwd {
-                Some(p) => p.clone(),
+                Some(p) => abs_path(p)?,
                 None => std::env::current_dir().map_err(|e| format!("current dir: {e}"))?,
             };
             match client
@@ -768,10 +784,14 @@ pub async fn run_ipc_command(home: &Path, cmd: &Command) -> Result<String, Strin
             }
         }
         Command::Split { axis } => {
+            let (workspace_id, pane_id) = split_target(
+                std::env::var("ZMUX_WORKSPACE").ok().as_deref(),
+                std::env::var("ZMUX_PANE").ok().as_deref(),
+            );
             match client
                 .send(&IpcCommand::SplitPane {
-                    workspace_id: None,
-                    pane_id: None,
+                    workspace_id,
+                    pane_id,
                     axis: *axis,
                 })
                 .await?
@@ -1089,6 +1109,23 @@ pub async fn run_ipc_command(home: &Path, cmd: &Command) -> Result<String, Strin
 mod consistency_tests {
     use super::*;
 
+    #[test]
+    fn abs_path_makes_relative_absolute() {
+        let rel = abs_path(Path::new("sub/dir")).unwrap();
+        assert!(rel.is_absolute());
+        assert_eq!(rel, std::env::current_dir().unwrap().join("sub/dir"));
+        let abs = std::env::current_dir().unwrap();
+        assert_eq!(abs_path(&abs).unwrap(), abs);
+    }
+
+    #[test]
+    fn split_target_needs_both_valid_ids() {
+        assert_eq!(split_target(Some("2"), Some("5")), (Some(2), Some(5)));
+        assert_eq!(split_target(Some("2"), None), (None, None));
+        assert_eq!(split_target(None, Some("5")), (None, None));
+        assert_eq!(split_target(Some("x"), Some("5")), (None, None));
+    }
+
     fn p(s: &[&str]) -> Result<Command, String> {
         parse_args(&s.iter().map(|x| x.to_string()).collect::<Vec<_>>())
     }
@@ -1165,7 +1202,15 @@ mod consistency_tests {
 
     #[test]
     fn mcp_routing() {
-        assert_eq!(p(&["mcp"]), Ok(Command::Mcp));
+        use crate::mcp::{McpOptions, Tier};
+        assert_eq!(p(&["mcp"]), Ok(Command::Mcp(McpOptions::default())));
+        assert_eq!(
+            p(&["mcp", "--tools", "layout"]),
+            Ok(Command::Mcp(McpOptions {
+                tools: Tier::Layout
+            }))
+        );
+        assert!(p(&["mcp", "--tools", "launch"]).is_err());
         assert!(p(&["mcp", "x"]).is_err());
     }
 
