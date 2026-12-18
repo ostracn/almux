@@ -1,5 +1,5 @@
 //! Whiteboard: shared notes and reply threads for one workspace (in memory only).
-use crate::mailbox::cap_utf8;
+use crate::mailbox::{cap_utf8, flatten_line};
 use crate::workspace::PaneId;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -41,7 +41,7 @@ pub struct Whiteboard {
 }
 
 fn clean_key(key: &str) -> String {
-    cap_utf8(key.trim().to_string(), MAX_NOTE_KEY_BYTES)
+    cap_utf8(flatten_line(key).trim().to_string(), MAX_NOTE_KEY_BYTES)
 }
 
 fn age(now_ms: u64, then_ms: u64) -> String {
@@ -55,11 +55,7 @@ fn age(now_ms: u64, then_ms: u64) -> String {
 }
 
 fn one_line(text: &str) -> String {
-    let flat: String = text
-        .chars()
-        .map(|c| if c == '\n' || c == '\r' { ' ' } else { c })
-        .collect();
-    flat.chars().take(DIGEST_CUT_CHARS).collect()
+    flatten_line(text).chars().take(DIGEST_CUT_CHARS).collect()
 }
 
 fn pane_label(p: Option<PaneId>) -> String {

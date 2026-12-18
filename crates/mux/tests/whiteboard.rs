@@ -663,3 +663,25 @@ fn digest_keys_cannot_inject_lines() {
         }
     }
 }
+
+#[test]
+fn key_of_only_control_chars_is_rejected() {
+    let (mut mgr, ws, _, _) = setup();
+    assert!(mgr
+        .whiteboard_set(ws, "\n\u{2028}\t".into(), "t".into(), None, false)
+        .is_err());
+    assert!(mgr.whiteboard_list(ws).unwrap().is_empty());
+}
+
+#[test]
+fn note_and_reply_text_with_unicode_line_separators_stay_on_one_digest_line() {
+    let (mut mgr, ws, _, _) = setup();
+    set(&mut mgr, ws, "k", "a\u{2028}b\u{85}c\rd");
+    mgr.whiteboard_reply(ws, "k", "x\u{2029}y".into(), None)
+        .unwrap();
+    let d = mgr.whiteboard_digest(ws, 0).unwrap();
+    assert_eq!(d.split('\n').count(), 3, "{d:?}");
+    for bad in ['\u{2028}', '\u{2029}', '\u{85}', '\r'] {
+        assert!(!d.contains(bad), "{bad:?} in {d:?}");
+    }
+}
