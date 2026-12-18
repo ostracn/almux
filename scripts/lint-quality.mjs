@@ -4,7 +4,7 @@ import { join, relative } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const MAX_LINES = 1500;
-const SECRET_PATTERNS = [
+export const SECRET_PATTERNS = [
   { name: 'Anthropic API key', re: /\bsk-ant-[a-zA-Z0-9_-]{10,}/ },
   { name: 'Google API key', re: /\bAIza[0-9A-Za-z_-]{20,}/ },
   { name: 'GitHub token', re: /\bgh[po]_[0-9A-Za-z]{20,}/ },
