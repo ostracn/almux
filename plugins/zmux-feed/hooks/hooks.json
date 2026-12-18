@@ -9,6 +9,9 @@
     "UserPromptSubmit": [
       { "hooks": [{ "type": "command", "command": "zmux hook --mail" }] }
     ],
+    "SessionStart": [
+      { "hooks": [{ "type": "command", "command": "zmux hook --digest" }] }
+    ],
     "Stop": [
       { "hooks": [{ "type": "command", "command": "zmux hook --mail" }] }
     ]

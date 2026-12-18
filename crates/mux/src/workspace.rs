@@ -10,6 +10,9 @@ use crate::mailbox::{
     MAX_MESSAGES_PER_WORKSPACE,
 };
 use crate::wake::Wake;
+use crate::whiteboard::Whiteboard;
+
+mod whiteboard_ops;
 
 pub type WorkspaceId = u64;
 pub type PaneId = u64;
@@ -256,6 +259,8 @@ pub struct Workspace {
     pub mailbox: VecDeque<MailMessage>,
     #[serde(default)]
     pub barn: BTreeMap<String, BarnEntry>,
+    #[serde(default)]
+    pub whiteboard: Whiteboard,
 }
 
 impl Workspace {
@@ -401,6 +406,7 @@ impl WorkspaceManager {
             git: None,
             mailbox: VecDeque::new(),
             barn: BTreeMap::new(),
+            whiteboard: Whiteboard::default(),
         };
         self.order.push(ws_id);
         self.workspaces.insert(ws_id, ws);
@@ -637,6 +643,7 @@ impl WorkspaceManager {
                     git: None,
                     mailbox: VecDeque::new(),
                     barn: BTreeMap::new(),
+                    whiteboard: Whiteboard::default(),
                 };
                 self.order.push(id);
                 self.workspaces.insert(id, new_ws);

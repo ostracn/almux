@@ -103,13 +103,23 @@ zmux mail ack [--workspace <ws>] [--pane <pane>] ID
 zmux barn ls [--workspace <ws>] [--json]
 zmux barn rm [--workspace <ws>] <key>
 zmux barn clear [--workspace <ws>]
+zmux board set [--workspace <ws>] [--pane <pane>] [--pin] <key> <text> # Whiteboard: shared notes and discussion that agents write and read; not the tool-use log
+zmux board reply [--workspace <ws>] [--pane <pane>] <key> <text>   # Reply on a whiteboard note
+zmux board show [--workspace <ws>] [--json] <key>                  # Show a note and its replies
+zmux board ls [--workspace <ws>] [--json]                          # List notes
+zmux board rm [--workspace <ws>] <key>                             # Remove a note
+zmux board clear [--workspace <ws>]                                # Remove all notes
+zmux board digest [--workspace <ws>]                               # Print the whiteboard digest
 zmux hook --gate --check <command> [--wait N] [--json]          # Let a command allow or deny a tool call: it gets the hook JSON on stdin, exit 0 allows, any other exit denies with its output as the reason; a timeout or error allows
 zmux hook --mail                                                   # Agent hook: hand this pane's unread mail to the agent (prompt-submit, session-start and stop hooks)
+zmux hook --digest                                                 # Agent session-start hook: inject the whiteboard digest
 zmux diff [path]                                                  # Inspect git diff without requiring GUI
 zmux hook [--json]                                                # Agent hook: post a tool use from stdin to the barn (always exits 0; --json prints {})
 zmux skill                                                        # Print agent-ready SKILL.md for mail & barn tools
 zmux shell-init zsh                                               # Print a prompt snippet that reports the directory (also: bash, fish, powershell)
 ```
+
+Two stores, both in memory only: the barn is the hook-fed log of tool use; the whiteboard (`zmux board`) holds notes and discussion that agents write on purpose, and its digest is injected at session start by the Claude Code and Codex templates.
 
 Moving a pane keeps its running program and appends it as a column in the target workspace. A workspace's last pane cannot be moved. The moved pane's shell still has the old `ZMUX_WORKSPACE`, and zmux commands run from it still work.
 

@@ -6,11 +6,11 @@ use zmux_mux::ipc::{IpcClient, IpcCommand, IpcResponse};
 use zmux_mux::mailbox::{MailRecipient, MessageId};
 use zmux_mux::workspace::{PaneId, SplitAxis, WorkspaceId};
 
-const USAGE: &str = "usage: zmux | zmux new [name] [--worktree <slug>] [--cwd <dir>] | zmux split [--right|--down] | zmux ls [--json] | zmux focus <ws> <pane> | zmux close <ws> <pane> | zmux move <ws> <pane> --to <ws> | zmux detach <ws> <pane> [--name <n>] | zmux rename <ws> <name> | zmux notify [--workspace <ws>] [--pane <pane>] [--title <t>] <body> | zmux mail send [--workspace <ws>] [--from|--pane <pane>] --to <pane|all> [--subject <t>] <body> | zmux mail inbox [--workspace <ws>] [--pane <pane>] [--unread] [--json] | zmux mail ack [--workspace <ws>] [--pane <pane>] <id> | zmux barn ls [--workspace <ws>] [--json] | zmux barn rm [--workspace <ws>] <key> | zmux barn clear [--workspace <ws>] | zmux pane run [--workspace <ws>] [--pane <pane>] [--right|--down] [--keep-open] [--env K=V]... -- <program> [args...] | zmux pane send [--workspace <ws>] [--enter] <pane> <text>... | zmux pane tail [--workspace <ws>] [--lines <n>] [--json] <pane> | zmux diff [path] | zmux hook [--json] | zmux hook --gate --check <command> [--wait <t>] [--json] | zmux hook --mail | zmux skill | zmux shell-init <bash|zsh|fish|powershell>";
+const USAGE: &str = "usage: zmux | zmux new [name] [--worktree <slug>] [--cwd <dir>] | zmux split [--right|--down] | zmux ls [--json] | zmux focus <ws> <pane> | zmux close <ws> <pane> | zmux move <ws> <pane> --to <ws> | zmux detach <ws> <pane> [--name <n>] | zmux rename <ws> <name> | zmux notify [--workspace <ws>] [--pane <pane>] [--title <t>] <body> | zmux mail send [--workspace <ws>] [--from|--pane <pane>] --to <pane|all> [--subject <t>] <body> | zmux mail inbox [--workspace <ws>] [--pane <pane>] [--unread] [--json] | zmux mail ack [--workspace <ws>] [--pane <pane>] <id> | zmux barn ls [--workspace <ws>] [--json] | zmux barn rm [--workspace <ws>] <key> | zmux barn clear [--workspace <ws>] | zmux board set [--workspace <ws>] [--pane <pane>] [--pin] <key> <text> | zmux board reply [--workspace <ws>] [--pane <pane>] <key> <text> | zmux board show [--workspace <ws>] [--json] <key> | zmux board ls [--workspace <ws>] [--json] | zmux board rm [--workspace <ws>] <key> | zmux board clear [--workspace <ws>] | zmux board digest [--workspace <ws>] | zmux pane run [--workspace <ws>] [--pane <pane>] [--right|--down] [--keep-open] [--env K=V]... -- <program> [args...] | zmux pane send [--workspace <ws>] [--enter] <pane> <text>... | zmux pane tail [--workspace <ws>] [--lines <n>] [--json] <pane> | zmux diff [path] | zmux hook [--json] | zmux hook --gate --check <command> [--wait <t>] [--json] | zmux hook --mail | zmux hook --digest | zmux skill | zmux shell-init <bash|zsh|fish|powershell>";
 
 pub const AGENT_SKILL_MARKDOWN: &str = r#"---
 name: zmux-tools
-description: Coordinate multi-pane agent work inside zmux using the workspace barn, pane mailbox, split controls, and git diff tools.
+description: Coordinate multi-pane agent work inside zmux using the workspace barn, whiteboard, pane mailbox, split controls, and git diff tools.
 ---
 
 # zmux Agent Tools
@@ -21,6 +21,12 @@ Every pane spawned by `zmux` receives `ZMUX_HOME`, `ZMUX_WORKSPACE`, and `ZMUX_P
 - Read what the agents in this workspace have done: `zmux barn ls --json`
 - Remove a stale entry: `zmux barn rm <key>`
 - Clear the barn: `zmux barn clear`
+
+## Workspace Whiteboard (shared notes and discussion)
+- Read the shared notes: `zmux board ls` (add `--json` for scripts), one note with its thread: `zmux board show <key>`
+- Write a decision, path or handoff note (use `--pin` for decisions that must stay): `zmux board set --pin plan "1. parser 2. tests"`
+- Discuss: reply to an existing topic instead of starting a duplicate: `zmux board reply plan "use the queue"`
+- Remove or clear: `zmux board rm <key>`, `zmux board clear`
 
 ## Pane Mailbox (directed handoffs & broadcasts)
 - Send to a specific sibling pane: `zmux mail send --to <pane_id> --subject review "ready for checks"`
@@ -134,6 +140,8 @@ pub enum Command {
         json: bool,
     },
     HookMail,
+    HookDigest,
+    Board(crate::board_cli::BoardCommand),
     HookGate {
         json: bool,
         wait_ms: Option<u64>,
@@ -233,6 +241,7 @@ pub fn parse_args(args: &[String]) -> Result<Command, String> {
         ["barn", "ls", rest @ ..] => parse_barn_ls(rest),
         ["barn", "rm", rest @ ..] => parse_barn_rm(rest),
         ["barn", "clear", rest @ ..] => parse_barn_clear(rest),
+        ["board", rest @ ..] => crate::board_cli::parse(rest).map(Command::Board),
         ["pane", "run", rest @ ..] => parse_pane_run(rest),
         ["pane", "send", rest @ ..] => parse_pane_send(rest),
         ["pane", "tail", rest @ ..] => parse_pane_tail(rest),
@@ -242,6 +251,7 @@ pub fn parse_args(args: &[String]) -> Result<Command, String> {
         }),
         ["hook", rest @ ..] if rest.contains(&"--gate") => parse_hook_gate(rest),
         ["hook", rest @ ..] if rest.contains(&"--mail") => Ok(Command::HookMail),
+        ["hook", rest @ ..] if rest.contains(&"--digest") => Ok(Command::HookDigest),
         // Lenient on purpose: a hook must never fail an agent over extra arguments.
         ["hook", rest @ ..] => Ok(Command::Hook {
             json: rest.contains(&"--json"),
@@ -479,7 +489,7 @@ fn parse_mail_ack(rest: &[&str]) -> Result<Command, String> {
     })
 }
 
-fn resolve_ws(workspace_id: Option<WorkspaceId>) -> Result<WorkspaceId, String> {
+pub(crate) fn resolve_ws(workspace_id: Option<WorkspaceId>) -> Result<WorkspaceId, String> {
     workspace_id
         .or_else(|| {
             std::env::var("ZMUX_WORKSPACE")
@@ -995,6 +1005,7 @@ pub async fn run_ipc_command(home: &Path, cmd: &Command) -> Result<String, Strin
                 other => Err(format!("unexpected response: {other:?}")),
             }
         }
+        Command::Board(b) => crate::board_cli::run(&client, b).await,
         Command::PaneRun {
             workspace_id,
             pane_id,
@@ -1147,6 +1158,13 @@ mod consistency_tests {
             p(&["hook", "--wait", "2m", "--gate", "--json", "--check", c]),
             g(true, Some(120000))
         );
+    }
+
+    #[test]
+    fn board_and_digest_routing() {
+        assert!(matches!(p(&["board", "ls"]), Ok(Command::Board(_))));
+        assert_eq!(p(&["hook", "--digest"]), Ok(Command::HookDigest));
+        assert!(p(&["barn", "set", "k", "v"]).is_err());
     }
 
     #[test]

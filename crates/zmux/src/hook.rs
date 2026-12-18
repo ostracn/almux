@@ -191,6 +191,63 @@ pub fn run_mail<R: Read + Send + 'static>(
     }
 }
 
+/// SessionStart hook: inject the workspace whiteboard digest as context. Silent on every failure.
+pub fn run_digest<R: Read + Send + 'static>(
+    home: &Path,
+    workspace: Option<String>,
+    pane: Option<String>,
+    input: R,
+) -> GateOut {
+    let none = GateOut::default();
+    let (Some(Ok(ws_id)), Some(Ok(_pane))) = (
+        workspace.map(|w| w.parse::<u64>()),
+        pane.map(|p| p.parse::<u64>()),
+    ) else {
+        return none;
+    };
+    let Ok(raw) = read_stdin_bounded(input, TOTAL_DEADLINE) else {
+        return none;
+    };
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return none;
+    };
+    if v.get("hook_event_name").and_then(|e| e.as_str()) != Some("SessionStart") {
+        return none;
+    }
+    let deadline = Instant::now() + TOTAL_DEADLINE;
+    let Ok(client) = IpcClient::from_home(home) else {
+        return none;
+    };
+    let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    else {
+        return none;
+    };
+    let command = IpcCommand::WhiteboardDigest {
+        workspace_id: ws_id,
+    };
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    let sent = rt.block_on(async {
+        tokio::time::timeout(
+            remaining,
+            client.send_with_connect_timeout(&command, Some(CONNECT_TIMEOUT)),
+        )
+        .await
+    });
+    let Ok(Ok(IpcResponse::WhiteboardDigest { text })) = sent else {
+        return none;
+    };
+    if text.is_empty() {
+        return none;
+    }
+    let out = serde_json::json!({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": text}});
+    GateOut {
+        stdout: Some(out.to_string()),
+        stderr: None,
+    }
+}
+
 /// What a gating hook prints: stdout JSON and a stderr line. Default is allow.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct GateOut {

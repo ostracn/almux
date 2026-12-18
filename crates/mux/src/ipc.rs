@@ -12,6 +12,7 @@ use crate::barn::BarnEntry;
 use crate::git::allocate_worktree;
 use crate::mailbox::{MailMessage, MailRecipient, MessageId};
 use crate::pane_io::PaneIo;
+use crate::whiteboard::WhiteboardNote;
 use crate::workspace::{
     LaunchSpec, MoveTarget, PaneId, SplitAxis, Workspace, WorkspaceId, WorkspaceManager,
 };
@@ -109,6 +110,39 @@ pub enum IpcCommand {
         pane_id: PaneId,
         value: String,
     },
+    WhiteboardSet {
+        workspace_id: WorkspaceId,
+        key: String,
+        text: String,
+        #[serde(default)]
+        author_pane: Option<PaneId>,
+        #[serde(default)]
+        pinned: bool,
+    },
+    WhiteboardReply {
+        workspace_id: WorkspaceId,
+        key: String,
+        text: String,
+        #[serde(default)]
+        author_pane: Option<PaneId>,
+    },
+    WhiteboardGet {
+        workspace_id: WorkspaceId,
+        key: String,
+    },
+    WhiteboardList {
+        workspace_id: WorkspaceId,
+    },
+    WhiteboardDelete {
+        workspace_id: WorkspaceId,
+        key: String,
+    },
+    WhiteboardClear {
+        workspace_id: WorkspaceId,
+    },
+    WhiteboardDigest {
+        workspace_id: WorkspaceId,
+    },
     /// `to_workspace` None detaches the pane into a new workspace named `name`.
     MovePane {
         workspace_id: WorkspaceId,
@@ -146,6 +180,18 @@ pub enum IpcResponse {
     },
     BarnCleared {
         removed: usize,
+    },
+    WhiteboardNote {
+        note: WhiteboardNote,
+    },
+    WhiteboardNotes {
+        notes: Vec<WhiteboardNote>,
+    },
+    WhiteboardCleared {
+        removed: usize,
+    },
+    WhiteboardDigest {
+        text: String,
     },
     PaneTail {
         lines: Vec<String>,
@@ -415,6 +461,16 @@ fn fix_workspace(manager: &Arc<Mutex<WorkspaceManager>>, mut cmd: IpcCommand) ->
             pane_id: p,
             ..
         }
+        | IpcCommand::WhiteboardSet {
+            workspace_id: w,
+            author_pane: Some(p),
+            ..
+        }
+        | IpcCommand::WhiteboardReply {
+            workspace_id: w,
+            author_pane: Some(p),
+            ..
+        }
         | IpcCommand::MovePane {
             workspace_id: w,
             pane_id: p,
@@ -650,6 +706,61 @@ fn dispatch_locked(manager: &Arc<Mutex<WorkspaceManager>>, cmd: IpcCommand) -> I
             Ok(removed) => IpcResponse::BarnCleared { removed },
             Err(message) => IpcResponse::Error { message },
         },
+        IpcCommand::WhiteboardSet {
+            workspace_id,
+            key,
+            text,
+            author_pane,
+            pinned,
+        } => match mgr.whiteboard_set(workspace_id, key, text, author_pane, pinned) {
+            Ok(note) => IpcResponse::WhiteboardNote { note },
+            Err(message) => IpcResponse::Error { message },
+        },
+        IpcCommand::WhiteboardReply {
+            workspace_id,
+            key,
+            text,
+            author_pane,
+        } => match mgr.whiteboard_reply(workspace_id, &key, text, author_pane) {
+            Ok(note) => IpcResponse::WhiteboardNote { note },
+            Err(message) => IpcResponse::Error { message },
+        },
+        IpcCommand::WhiteboardGet { workspace_id, key } => {
+            match mgr.whiteboard_get(workspace_id, &key) {
+                Ok(Some(note)) => IpcResponse::WhiteboardNote { note },
+                Ok(None) => IpcResponse::Error {
+                    message: format!("note '{key}' not found"),
+                },
+                Err(message) => IpcResponse::Error { message },
+            }
+        }
+        IpcCommand::WhiteboardList { workspace_id } => match mgr.whiteboard_list(workspace_id) {
+            Ok(notes) => IpcResponse::WhiteboardNotes { notes },
+            Err(message) => IpcResponse::Error { message },
+        },
+        IpcCommand::WhiteboardDelete { workspace_id, key } => {
+            match mgr.whiteboard_delete(workspace_id, &key) {
+                Ok(true) => IpcResponse::Ok,
+                Ok(false) => IpcResponse::Error {
+                    message: format!("note '{key}' not found"),
+                },
+                Err(message) => IpcResponse::Error { message },
+            }
+        }
+        IpcCommand::WhiteboardClear { workspace_id } => match mgr.whiteboard_clear(workspace_id) {
+            Ok(removed) => IpcResponse::WhiteboardCleared { removed },
+            Err(message) => IpcResponse::Error { message },
+        },
+        IpcCommand::WhiteboardDigest { workspace_id } => {
+            let now_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(0);
+            match mgr.whiteboard_digest(workspace_id, now_ms) {
+                Ok(text) => IpcResponse::WhiteboardDigest { text },
+                Err(message) => IpcResponse::Error { message },
+            }
+        }
         IpcCommand::FeedPost {
             workspace_id,
             pane_id,
