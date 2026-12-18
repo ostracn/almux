@@ -83,6 +83,10 @@ pub enum IpcCommand {
         pane_id: PaneId,
         unread_only: bool,
     },
+    TakeMail {
+        workspace_id: WorkspaceId,
+        pane_id: PaneId,
+    },
     AckMail {
         workspace_id: WorkspaceId,
         pane_id: PaneId,
@@ -394,6 +398,10 @@ fn fix_workspace(manager: &Arc<Mutex<WorkspaceManager>>, mut cmd: IpcCommand) ->
             pane_id: p,
             ..
         }
+        | IpcCommand::TakeMail {
+            workspace_id: w,
+            pane_id: p,
+        }
         | IpcCommand::AckMail {
             workspace_id: w,
             pane_id: p,
@@ -608,6 +616,13 @@ fn dispatch_locked(manager: &Arc<Mutex<WorkspaceManager>>, cmd: IpcCommand) -> I
             pane_id,
             unread_only,
         } => match mgr.inbox(workspace_id, pane_id, unread_only) {
+            Ok(messages) => IpcResponse::MailInbox { messages },
+            Err(message) => IpcResponse::Error { message },
+        },
+        IpcCommand::TakeMail {
+            workspace_id,
+            pane_id,
+        } => match mgr.take_unread(workspace_id, pane_id) {
             Ok(messages) => IpcResponse::MailInbox { messages },
             Err(message) => IpcResponse::Error { message },
         },

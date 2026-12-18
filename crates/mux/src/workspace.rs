@@ -849,6 +849,28 @@ impl WorkspaceManager {
         Ok(messages)
     }
 
+    pub fn take_unread(
+        &mut self,
+        ws_id: WorkspaceId,
+        pane_id: PaneId,
+    ) -> Result<Vec<MailMessage>, String> {
+        let Some(ws) = self.workspaces.get_mut(&ws_id) else {
+            return Err(format!("workspace {ws_id} not found"));
+        };
+        if !ws.panes.contains_key(&pane_id) {
+            return Err(format!("pane {pane_id} not found in workspace {ws_id}"));
+        }
+        let mut taken = Vec::new();
+        for m in ws.mailbox.iter_mut().filter(|m| m.is_unread_for(pane_id)) {
+            taken.push(m.clone());
+            m.read_by.insert(pane_id);
+        }
+        if !taken.is_empty() {
+            self.bump();
+        }
+        Ok(taken)
+    }
+
     pub fn ack_mail(
         &mut self,
         ws_id: WorkspaceId,

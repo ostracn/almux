@@ -104,6 +104,7 @@ zmux barn ls [--workspace <ws>] [--json]
 zmux barn rm [--workspace <ws>] <key>
 zmux barn clear [--workspace <ws>]
 zmux hook --gate --check <command> [--wait N] [--json]          # Let a command allow or deny a tool call: it gets the hook JSON on stdin, exit 0 allows, any other exit denies with its output as the reason; a timeout or error allows
+zmux hook --mail                                                   # Agent hook: hand this pane's unread mail to the agent (prompt-submit, session-start and stop hooks)
 zmux diff [path]                                                  # Inspect git diff without requiring GUI
 zmux hook [--json]                                                # Agent hook: post a tool use from stdin to the barn (always exits 0; --json prints {})
 zmux skill                                                        # Print agent-ready SKILL.md for mail & barn tools
@@ -123,6 +124,8 @@ Each call is posted to the workspace barn as `feed/<pane>/<seq>` with the tool n
 The same hook works for other agents through template files in `plugins/zmux-feed`.
 
 - Codex: copy `codex/hooks.json` to `$CODEX_HOME/hooks.json` (or `~/.codex/hooks.json`), merging it if one exists, then trust the hooks with `/hooks` inside Codex. The Codex PostToolUse payload is documented but has not been captured from a real session yet; only PreToolUse is verified.
+
+The zmux-feed plugin templates for Claude Code and Codex also register `zmux hook --mail` on UserPromptSubmit and Stop, so unread pane mail reaches the agent on its next prompt or when it tries to stop. agy is not wired, because its hook format is not verified.
 - agy: put `agy/hooks.json` at `.agents/hooks.json`. It runs `zmux hook --json`, which prints `{}` on stdout because agy requires a JSON object from hook commands.
 
 `zmux setup` will automate these steps later.

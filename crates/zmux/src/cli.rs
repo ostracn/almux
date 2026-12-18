@@ -6,7 +6,7 @@ use zmux_mux::ipc::{IpcClient, IpcCommand, IpcResponse};
 use zmux_mux::mailbox::{MailRecipient, MessageId};
 use zmux_mux::workspace::{PaneId, SplitAxis, WorkspaceId};
 
-const USAGE: &str = "usage: zmux | zmux new [name] [--worktree <slug>] [--cwd <dir>] | zmux split [--right|--down] | zmux ls [--json] | zmux focus <ws> <pane> | zmux close <ws> <pane> | zmux move <ws> <pane> --to <ws> | zmux detach <ws> <pane> [--name <n>] | zmux rename <ws> <name> | zmux notify [--workspace <ws>] [--pane <pane>] [--title <t>] <body> | zmux mail send [--workspace <ws>] [--from|--pane <pane>] --to <pane|all> [--subject <t>] <body> | zmux mail inbox [--workspace <ws>] [--pane <pane>] [--unread] [--json] | zmux mail ack [--workspace <ws>] [--pane <pane>] <id> | zmux barn ls [--workspace <ws>] [--json] | zmux barn rm [--workspace <ws>] <key> | zmux barn clear [--workspace <ws>] | zmux pane run [--workspace <ws>] [--pane <pane>] [--right|--down] [--keep-open] [--env K=V]... -- <program> [args...] | zmux pane send [--workspace <ws>] [--enter] <pane> <text>... | zmux pane tail [--workspace <ws>] [--lines <n>] [--json] <pane> | zmux diff [path] | zmux hook [--json] | zmux hook --gate --check <command> [--wait <t>] [--json] | zmux skill | zmux shell-init <bash|zsh|fish|powershell>";
+const USAGE: &str = "usage: zmux | zmux new [name] [--worktree <slug>] [--cwd <dir>] | zmux split [--right|--down] | zmux ls [--json] | zmux focus <ws> <pane> | zmux close <ws> <pane> | zmux move <ws> <pane> --to <ws> | zmux detach <ws> <pane> [--name <n>] | zmux rename <ws> <name> | zmux notify [--workspace <ws>] [--pane <pane>] [--title <t>] <body> | zmux mail send [--workspace <ws>] [--from|--pane <pane>] --to <pane|all> [--subject <t>] <body> | zmux mail inbox [--workspace <ws>] [--pane <pane>] [--unread] [--json] | zmux mail ack [--workspace <ws>] [--pane <pane>] <id> | zmux barn ls [--workspace <ws>] [--json] | zmux barn rm [--workspace <ws>] <key> | zmux barn clear [--workspace <ws>] | zmux pane run [--workspace <ws>] [--pane <pane>] [--right|--down] [--keep-open] [--env K=V]... -- <program> [args...] | zmux pane send [--workspace <ws>] [--enter] <pane> <text>... | zmux pane tail [--workspace <ws>] [--lines <n>] [--json] <pane> | zmux diff [path] | zmux hook [--json] | zmux hook --gate --check <command> [--wait <t>] [--json] | zmux hook --mail | zmux skill | zmux shell-init <bash|zsh|fish|powershell>";
 
 pub const AGENT_SKILL_MARKDOWN: &str = r#"---
 name: zmux-tools
@@ -133,6 +133,7 @@ pub enum Command {
     Hook {
         json: bool,
     },
+    HookMail,
     HookGate {
         json: bool,
         wait_ms: Option<u64>,
@@ -240,6 +241,7 @@ pub fn parse_args(args: &[String]) -> Result<Command, String> {
             path: Some(PathBuf::from(p)),
         }),
         ["hook", rest @ ..] if rest.contains(&"--gate") => parse_hook_gate(rest),
+        ["hook", rest @ ..] if rest.contains(&"--mail") => Ok(Command::HookMail),
         // Lenient on purpose: a hook must never fail an agent over extra arguments.
         ["hook", rest @ ..] => Ok(Command::Hook {
             json: rest.contains(&"--json"),
@@ -1145,6 +1147,13 @@ mod consistency_tests {
             p(&["hook", "--wait", "2m", "--gate", "--json", "--check", c]),
             g(true, Some(120000))
         );
+    }
+
+    #[test]
+    fn hook_mail_routing() {
+        assert_eq!(p(&["hook", "--mail"]), Ok(Command::HookMail));
+        assert_eq!(p(&["hook", "--mail", "--json"]), Ok(Command::HookMail));
+        assert_eq!(p(&["hook"]), Ok(Command::Hook { json: false }));
     }
 
     #[test]

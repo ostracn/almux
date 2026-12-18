@@ -136,17 +136,14 @@ async fn ipc_take_mail_returns_message_once_and_errors_for_unknown_pane() {
         IpcResponse::MailInbox { messages } => assert!(messages.is_empty()),
         other => panic!("unexpected response: {other:?}"),
     }
-    match client
+    let err = client
         .send(&IpcCommand::TakeMail {
             workspace_id: ws,
             pane_id: p2 + 100,
         })
         .await
-        .unwrap()
-    {
-        IpcResponse::Error { .. } => {}
-        other => panic!("unexpected response: {other:?}"),
-    }
+        .unwrap_err();
+    assert!(err.contains("pane 102 not found"), "{err}");
 
     server.shutdown();
 }

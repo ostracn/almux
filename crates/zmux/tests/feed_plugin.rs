@@ -104,3 +104,36 @@ fn agy_template_runs_zmux_hook_json_for_both_events() {
         );
     }
 }
+
+fn assert_mail_hooks(groups: &Value) {
+    for event in ["UserPromptSubmit", "Stop"] {
+        let gs = groups[event]
+            .as_array()
+            .unwrap_or_else(|| panic!("{event} missing"));
+        assert_eq!(gs.len(), 1, "{event}");
+        let cmds = gs[0]["hooks"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{event} hooks"));
+        assert_eq!(cmds.len(), 1, "{event}");
+        assert_eq!(cmds[0]["type"], "command", "{event}");
+        assert_eq!(cmds[0]["command"], "zmux hook --mail", "{event}");
+    }
+}
+
+#[test]
+fn claude_template_delivers_mail_on_prompt_and_stop() {
+    assert_mail_hooks(&json("hooks/hooks.json")["hooks"]);
+}
+
+#[test]
+fn codex_template_delivers_mail_on_prompt_and_stop() {
+    assert_mail_hooks(&json("codex/hooks.json")["hooks"]);
+}
+
+#[test]
+fn agy_template_has_no_mail_events() {
+    let h = json("agy/hooks.json");
+    for event in ["UserPromptSubmit", "Stop"] {
+        assert!(h["zmux-feed"].get(event).is_none(), "{event}");
+    }
+}
