@@ -111,7 +111,11 @@ impl PtySession {
             .map_err(|e| format!("open pty: {e}"))?;
 
         let program = match config.program {
-            Some(p) => resolve_program(&p),
+            Some(p) => {
+                let resolved = resolve_program(&p);
+                check_batch_args(&resolved, &config.args)?;
+                resolved
+            }
             None => default_shell(),
         };
         let mut cmd = CommandBuilder::new(&program);
@@ -539,6 +543,28 @@ fn default_shell() -> String {
     }
 }
 
+/// Reject args cmd.exe would run as syntax when the program is a .bat/.cmd file.
+pub fn check_batch_args(program: &str, args: &[String]) -> Result<(), String> {
+    let p = program.to_ascii_lowercase();
+    if !(p.ends_with(".bat") || p.ends_with(".cmd")) {
+        return Ok(());
+    }
+    for (i, a) in args.iter().enumerate() {
+        if let Some(ch) = a.chars().find(|c| {
+            matches!(
+                c,
+                '"' | '&' | '|' | '<' | '>' | '^' | '%' | '\r' | '\n' | '\0'
+            )
+        }) {
+            return Err(format!(
+                "argument {} contains a character cmd.exe would run as syntax ({ch:?}); batch programs cannot take it safely",
+                i + 1
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Resolve a bare program name to a full path via PATH and PATHEXT (Windows only).
 pub fn resolve_program(program: &str) -> String {
     if !cfg!(windows) {
@@ -624,5 +650,37 @@ mod resolve_tests {
             run("codex", "d1", "", &["d1/codex.bat"]),
             Path::new("d1").join("codex.BAT").to_string_lossy()
         );
+    }
+}
+
+#[cfg(test)]
+mod batch_args_tests {
+    use super::check_batch_args;
+
+    fn a(s: &[&str]) -> Vec<String> {
+        s.iter().map(|x| x.to_string()).collect()
+    }
+
+    #[test]
+    fn forbidden_chars_rejected_on_batch() {
+        for ch in ['"', '&', '|', '<', '>', '^', '%', '\r', '\n', '\0'] {
+            let args = vec!["ok".to_string(), format!("x{ch}y")];
+            let e = check_batch_args("C:\\n\\codex.cmd", &args).unwrap_err();
+            assert!(e.contains("argument 2"), "{e}");
+            assert!(e.contains(&format!("{ch:?}")), "{e}");
+        }
+    }
+
+    #[test]
+    fn extension_case_and_bat() {
+        assert!(check_batch_args("X.CMD", &a(&["a&b"])).is_err());
+        assert!(check_batch_args("x.bat", &a(&["a|b"])).is_err());
+    }
+
+    #[test]
+    fn exe_and_plain_args_ok() {
+        assert!(check_batch_args("x.exe", &a(&["a&b", "\"q\""])).is_ok());
+        assert!(check_batch_args("x.cmd", &a(&["hello world", "--flag-x", "héllo 日本"])).is_ok());
+        assert!(check_batch_args("x.cmd", &[]).is_ok());
     }
 }

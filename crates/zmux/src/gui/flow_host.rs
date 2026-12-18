@@ -60,7 +60,10 @@ fn spawn_headless(
     cwd: Option<PathBuf>,
     wake: Wake,
 ) -> Result<Arc<HState>, String> {
-    let mut cmd = Command::new(zmux_pty::resolve_program(&req.program));
+    let program = zmux_pty::resolve_program(&req.program);
+    zmux_pty::check_batch_args(&program, &req.args)
+        .map_err(|e| format!("cannot start {}: {e}", req.program))?;
+    let mut cmd = Command::new(program);
     cmd.args(&req.args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -1143,6 +1146,19 @@ mod tests {
         let l = h.req(FlowRequest::List { runs: true }).unwrap();
         assert!(l.contains("run 1 hl ws1 ended ok"), "{l}");
         assert_eq!(lock(&h.host.inner).st.headless.len(), 0);
+    }
+
+    #[test]
+    fn batch_program_with_shell_syntax_arg_is_refused() {
+        let req = HeadlessStart {
+            run: 1,
+            step: "a".into(),
+            program: "x.cmd".into(),
+            args: vec!["a & b".into()],
+            timeout: Duration::from_secs(5),
+        };
+        let e = spawn_headless(&req, None, Wake::new()).err().unwrap();
+        assert!(e.contains("cmd.exe would run"), "{e}");
     }
 
     #[cfg(windows)]
