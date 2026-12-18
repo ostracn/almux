@@ -8,7 +8,7 @@ Exit 0 always, except exit 2 when the image is missing.
 #>
 param(
   [Parameter(Mandatory=$true)][string]$Image,
-  [Parameter(Mandatory=$true)][string]$Xs,
+  [Parameter(Mandatory=$true)][string[]]$Xs,
   [int]$YMin = 28,
   [int]$YMax = 52,
   [int]$Y = -1,
@@ -22,7 +22,7 @@ if ($Y -ge 0) { $YMin = $Y; $YMax = $Y }
 if ($YMax -ge $b.Height) { $YMax = $b.Height - 1 }
 $f = $FocusColor.ToLower(); $i = $IdleColor.ToLower()
 $o = @()
-foreach ($x in ($Xs -split ',')) {
+foreach ($x in (($Xs -join ',') -split ',')) {
   $hasF = $false; $hasI = $false
   for ($y = $YMin; $y -le $YMax; $y++) {
     $c = $b.GetPixel([int]$x, $y)
