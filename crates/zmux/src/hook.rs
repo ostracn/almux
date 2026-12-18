@@ -9,6 +9,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use zmux_mux::ipc::{IpcClient, IpcCommand, IpcResponse};
+use zmux_mux::mailbox::flatten_line;
 
 pub const MAX_STDIN_BYTES: u64 = 256 * 1024;
 const TOTAL_DEADLINE: Duration = Duration::from_millis(900);
@@ -91,7 +92,11 @@ fn mail_text(msgs: &[zmux_mux::mailbox::MailMessage], suffix: &str) -> String {
             "\n\n[mail #{}] from pane {} - {}:\n{}",
             m.id,
             m.from_pane,
-            m.subject.as_deref().unwrap_or("(no subject)"),
+            m.subject
+                .as_deref()
+                .map(flatten_line)
+                .as_deref()
+                .unwrap_or("(no subject)"),
             m.body
         ));
     }

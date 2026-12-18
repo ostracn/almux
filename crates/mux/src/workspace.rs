@@ -6,7 +6,8 @@ use serde::{Deserialize, Serialize};
 use crate::barn::{BarnEntry, MAX_BARN_ENTRIES, MAX_BARN_KEY_BYTES, MAX_BARN_VALUE_BYTES};
 use crate::git::GitSummary;
 use crate::mailbox::{
-    cap_utf8, MailMessage, MailRecipient, MessageId, MAX_BODY_BYTES, MAX_MESSAGES_PER_WORKSPACE,
+    cap_utf8, flatten_line, MailMessage, MailRecipient, MessageId, MAX_BODY_BYTES,
+    MAX_MESSAGES_PER_WORKSPACE,
 };
 use crate::wake::Wake;
 
@@ -781,7 +782,7 @@ impl WorkspaceManager {
             workspace_id: ws_id,
             from_pane,
             to,
-            subject: subject.map(|s| cap_utf8(s, 256)),
+            subject: subject.map(|s| cap_utf8(flatten_line(&s), 256)),
             body: cap_utf8(body, MAX_BODY_BYTES),
             read_by: BTreeSet::new(),
         };
