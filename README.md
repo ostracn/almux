@@ -128,6 +128,11 @@ The same hook works for other agents through template files in `plugins/zmux-fee
 
 Non-goals: an embedded browser, multiplayer or remote collaboration, and saving workspaces, mail or the whiteboard to disk.
 
+## Documentation
+
+- [Benchmarks](docs/benchmarks.md): idle CPU and memory, with the script to reproduce them.
+- [Live verification](docs/verification.md): what has been checked in the running app, and what failed.
+
 ## Development
 
 ```bash
