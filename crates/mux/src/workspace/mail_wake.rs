@@ -44,9 +44,8 @@ impl WorkspaceManager {
                     count += 1;
                     newest = Some(m.id);
                 }
-                if newest.is_none() {
-                    pane.wake_sent_for = None;
-                } else if newest != pane.wake_sent_for && is_idle(*pane_id) {
+                // High-water mark: only mail newer than the last nudge wakes the pane.
+                if newest > pane.wake_sent_for && is_idle(*pane_id) {
                     pane.wake_sent_for = newest;
                     due.push((*ws_id, *pane_id, count));
                 }

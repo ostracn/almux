@@ -13,7 +13,8 @@ pub(super) fn nudge_text(n: usize) -> String {
 }
 
 fn is_idle(last: Option<Instant>, now: Instant) -> bool {
-    last.is_none_or(|t| now.saturating_duration_since(t) >= MAIL_WAKE_SETTLE)
+    // shortcut: output silence is the only idle signal, so a silent long-running command looks idle; upgrade if a real idle signal exists.
+    last.is_some_and(|t| now.saturating_duration_since(t) >= MAIL_WAKE_SETTLE)
 }
 
 /// Caller holds the manager and pty locks, so write to the session directly.
@@ -51,7 +52,7 @@ mod tests {
     #[test]
     fn idle_rules() {
         let now = Instant::now();
-        assert!(is_idle(None, now));
+        assert!(!is_idle(None, now));
         assert!(!is_idle(Some(now), now));
         assert!(!is_idle(Some(now - Duration::from_millis(1900)), now));
         assert!(is_idle(Some(now - MAIL_WAKE_SETTLE), now));

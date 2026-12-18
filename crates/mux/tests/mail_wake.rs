@@ -128,3 +128,77 @@ fn old_json_without_new_fields_loads() {
     let p: PaneState = serde_json::from_value(v).unwrap();
     assert!(!p.wake_on_mail && p.wake_sent_for.is_none());
 }
+
+fn send3(m: &mut WorkspaceManager, ws: u64, p1: u64, p2: u64) -> Vec<u64> {
+    (0..3)
+        .map(|i| {
+            m.send_mail(ws, p1, MailRecipient::Pane(p2), None, format!("m{i}"))
+                .unwrap()
+                .id
+        })
+        .collect()
+}
+
+#[test]
+fn partial_ack_never_renudges() {
+    for i in 0..3 {
+        let (mut m, ws, p1, p2) = setup();
+        m.set_pane_wake(ws, p2, true).unwrap();
+        let ids = send3(&mut m, ws, p1, p2);
+        assert_eq!(m.mail_wake_due(&idle).len(), 1);
+        m.ack_mail(ws, p2, ids[i]).unwrap();
+        assert!(m.mail_wake_due(&idle).is_empty(), "ack {i}");
+        assert!(m.mail_wake_due(&idle).is_empty(), "ack {i} again");
+    }
+}
+
+#[test]
+fn ack_all_then_new_mail_nudges_once() {
+    let (mut m, ws, p1, p2) = setup();
+    m.set_pane_wake(ws, p2, true).unwrap();
+    let ids = send3(&mut m, ws, p1, p2);
+    assert_eq!(m.mail_wake_due(&idle).len(), 1);
+    for id in ids {
+        m.ack_mail(ws, p2, id).unwrap();
+    }
+    assert!(m.mail_wake_due(&idle).is_empty());
+    m.send_mail(ws, p1, MailRecipient::Pane(p2), None, "n".into())
+        .unwrap();
+    assert_eq!(m.mail_wake_due(&idle), vec![(ws, p2, 1)]);
+    assert!(m.mail_wake_due(&idle).is_empty());
+}
+
+#[test]
+fn ack_newest_then_new_mail_nudges_once() {
+    let (mut m, ws, p1, p2) = setup();
+    m.set_pane_wake(ws, p2, true).unwrap();
+    let a = m
+        .send_mail(ws, p1, MailRecipient::Pane(p2), None, "a".into())
+        .unwrap()
+        .id;
+    let b = m
+        .send_mail(ws, p1, MailRecipient::Pane(p2), None, "b".into())
+        .unwrap()
+        .id;
+    assert_eq!(m.mail_wake_due(&idle).len(), 1);
+    m.ack_mail(ws, p2, b).unwrap();
+    assert!(m.mail_wake_due(&idle).is_empty());
+    m.send_mail(ws, p1, MailRecipient::Pane(p2), None, "c".into())
+        .unwrap();
+    assert_eq!(m.mail_wake_due(&idle), vec![(ws, p2, 2)]);
+    assert!(m.mail_wake_due(&idle).is_empty());
+    let _ = a;
+}
+
+#[test]
+fn wake_off_then_on_renudges_unread_once() {
+    let (mut m, ws, p1, p2) = setup();
+    m.set_pane_wake(ws, p2, true).unwrap();
+    m.send_mail(ws, p1, MailRecipient::Pane(p2), None, "x".into())
+        .unwrap();
+    assert_eq!(m.mail_wake_due(&idle).len(), 1);
+    m.set_pane_wake(ws, p2, false).unwrap();
+    m.set_pane_wake(ws, p2, true).unwrap();
+    assert_eq!(m.mail_wake_due(&idle), vec![(ws, p2, 1)]);
+    assert!(m.mail_wake_due(&idle).is_empty());
+}
