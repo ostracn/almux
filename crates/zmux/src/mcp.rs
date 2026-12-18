@@ -67,10 +67,10 @@ fn tool_table() -> [(&'static str, &'static str, Value); 8] {
             "Write a note on the workspace whiteboard.",
             obj(
                 json!({
-                    "key": s("note key"), "text": s("note text"),
+                    "topic": s("topic (the note key)"), "text": s("note text"),
                     "pin": {"type": "boolean", "description": "keep the note pinned"}
                 }),
-                json!(["key", "text"]),
+                json!(["topic", "text"]),
             ),
         ),
         (
@@ -78,9 +78,9 @@ fn tool_table() -> [(&'static str, &'static str, Value); 8] {
             "Reply to a whiteboard note.",
             obj(
                 json!({
-                    "key": s("note key"), "text": s("reply text")
+                    "topic": s("topic (the note key)"), "text": s("reply text")
                 }),
-                json!(["key", "text"]),
+                json!(["topic", "text"]),
             ),
         ),
         (
@@ -88,7 +88,7 @@ fn tool_table() -> [(&'static str, &'static str, Value); 8] {
             "List whiteboard notes, or show one note with its thread.",
             obj(
                 json!({
-                    "key": s("note key to show")
+                    "topic": s("topic (the note key) to show")
                 }),
                 json!([]),
             ),
@@ -199,16 +199,16 @@ fn build(name: &str, a: &Map<String, Value>) -> Result<Command, String> {
             workspace_id: None,
             author_pane: None,
             pinned: opt_bool(a, "pin")?,
-            key: req_str(a, "key")?,
+            key: req_str(a, "topic")?,
             text: req_str(a, "text")?,
         }),
         "board_reply" => Command::Board(BoardCommand::Reply {
             workspace_id: None,
             author_pane: None,
-            key: req_str(a, "key")?,
+            key: req_str(a, "topic")?,
             text: req_str(a, "text")?,
         }),
-        "board_list" => Command::Board(match opt_str(a, "key")? {
+        "board_list" => Command::Board(match opt_str(a, "topic")? {
             Some(key) => BoardCommand::Show {
                 workspace_id: None,
                 json: false,
@@ -389,6 +389,16 @@ mod tests {
         for (_, _, s) in tool_table() {
             assert_eq!(s["type"], "object");
         }
+    }
+
+    #[test]
+    fn board_args_use_topic() {
+        let m = |v: Value| v.as_object().cloned().unwrap_or_default();
+        assert!(build("board_set", &m(json!({"topic": "t", "text": "x"}))).is_ok());
+        assert!(build("board_reply", &m(json!({"topic": "t", "text": "x"}))).is_ok());
+        assert!(build("board_list", &m(json!({"topic": "t"}))).is_ok());
+        assert!(build("board_set", &m(json!({"key": "t", "text": "x"}))).is_err());
+        assert!(build("board_reply", &m(json!({"key": "t", "text": "x"}))).is_err());
     }
 
     #[test]

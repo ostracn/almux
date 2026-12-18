@@ -165,6 +165,18 @@ async fn bad_tool_calls_are_invalid_params_and_server_survives() {
 }
 
 #[tokio::test]
+async fn board_tools_reject_the_old_key_argument() {
+    let h = empty_home();
+    let v = rpc(
+        h.path(),
+        "tools/call",
+        json!({"name":"board_set","arguments":{"key":"k","text":"t"}}),
+    )
+    .await;
+    assert_eq!(v["error"]["code"], -32602);
+}
+
+#[tokio::test]
 async fn zmux_not_running_is_a_quick_one_line_tool_error() {
     let h = empty_home();
     let t = Instant::now();
@@ -339,17 +351,17 @@ async fn mail_board_and_tail_end_to_end() {
     let (err, t) = a
         .tool(
             "board_set",
-            json!({"key":"plan","text":"use mcp","pin":true}),
+            json!({"topic":"plan","text":"use mcp","pin":true}),
         )
         .await;
     assert!(!err, "{t}");
     let (_, t) = b.tool("board_list", json!({})).await;
     assert!(t.contains("plan"), "{t}");
     let (err, t) = b
-        .tool("board_reply", json!({"key":"plan","text":"agreed"}))
+        .tool("board_reply", json!({"topic":"plan","text":"agreed"}))
         .await;
     assert!(!err, "{t}");
-    let (_, t) = b.tool("board_list", json!({"key":"plan"})).await;
+    let (_, t) = b.tool("board_list", json!({"topic":"plan"})).await;
     assert!(t.contains("agreed"), "{t}");
     let (err, t) = b.tool("board_digest", json!({})).await;
     assert!(!err && t.contains("plan"), "{t}");
@@ -358,11 +370,11 @@ async fn mail_board_and_tail_end_to_end() {
     let (err, t) = a
         .tool(
             "board_set",
-            json!({"key":"leak","text":format!("token {SECRET}")}),
+            json!({"topic":"leak","text":format!("token {SECRET}")}),
         )
         .await;
     assert!(!err, "{t}");
-    let (_, t) = a.tool("board_list", json!({"key":"leak"})).await;
+    let (_, t) = a.tool("board_list", json!({"topic":"leak"})).await;
     assert!(!t.contains(SECRET) && t.contains("[redacted]"), "{t}");
     let stored = f.mgr.lock().unwrap().inbox(f.ws, f.p1, false).is_ok();
     assert!(stored);
@@ -416,10 +428,10 @@ async fn option_looking_text_is_stored_literally() {
     assert_eq!(m[0].to, MailRecipient::Pane(f.p2));
 
     let (err, t) = a
-        .tool("board_set", json!({"key":"--pin","text":"--workspace 9"}))
+        .tool("board_set", json!({"topic":"--pin","text":"--workspace 9"}))
         .await;
     assert!(!err, "{t}");
-    let (err, t) = a.tool("board_list", json!({"key":"--pin"})).await;
+    let (err, t) = a.tool("board_list", json!({"topic":"--pin"})).await;
     assert!(
         !err && t.contains("--pin") && t.contains("--workspace 9"),
         "{t}"
