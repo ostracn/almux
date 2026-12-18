@@ -174,13 +174,10 @@ fn board_routes_and_barn_set_stays_removed() {
 
 #[test]
 fn hook_digest_parses() {
-    assert!(matches!(
-        p(&["hook", "--digest"]),
-        Ok(Command::HookDigest { .. })
-    ));
+    assert!(matches!(p(&["hook", "--digest"]), Ok(Command::HookDigest)));
     assert!(matches!(
         p(&["hook", "--digest", "--json"]),
-        Ok(Command::HookDigest { .. })
+        Ok(Command::HookDigest)
     ));
 }
 
