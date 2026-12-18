@@ -4,6 +4,7 @@ mod mail_view;
 mod menu;
 mod mouse;
 use mouse::wire_pane_mouse;
+mod flow_host;
 mod pane_header;
 mod pane_io;
 mod panels;
@@ -21,9 +22,11 @@ use gpui::{
     IntoElement, KeyDownEvent, MouseButton, Render, Rgba, TitlebarOptions, Window, WindowBounds,
     WindowOptions,
 };
+use zmux_mux::flow_api::FlowApi;
 use zmux_mux::git::{allocate_worktree, inspect_git};
 use zmux_mux::ipc::IpcServer;
 use zmux_mux::osc::OscEvent;
+use zmux_mux::pane_io::PaneIo;
 use zmux_mux::wake::Wake;
 use zmux_mux::workspace::{
     detect_agent_from_hint, pane_env, AgentKind, PaneId, SplitAxis, SplitNode, WorkspaceId,
@@ -80,6 +83,7 @@ pub(super) struct ZmuxView {
     git_cwd: Option<(WorkspaceId, PathBuf)>,
     last_pty_gens: BTreeMap<PaneId, u64>,
     last_pty_sizes: BTreeMap<PaneId, (u16, u16)>,
+    flow: Arc<flow_host::FlowHost>,
     _ipc: Option<IpcServer>,
     _runtime: Arc<tokio::runtime::Runtime>,
 }
@@ -123,13 +127,21 @@ impl ZmuxView {
         let manager = Arc::new(Mutex::new(mgr));
         let ptys = Arc::new(Mutex::new(ptys));
 
+        let io: Arc<dyn PaneIo> = Arc::new(pane_io::GuiPaneIo {
+            ptys: Arc::clone(&ptys),
+        });
+        let flow = flow_host::FlowHost::new(
+            home.clone(),
+            Arc::clone(&manager),
+            Arc::clone(&io),
+            wake.clone(),
+        );
         let ipc = runtime
-            .block_on(IpcServer::start_with_io(
+            .block_on(IpcServer::start_with_services(
                 &home,
                 Arc::clone(&manager),
-                Arc::new(pane_io::GuiPaneIo {
-                    ptys: Arc::clone(&ptys),
-                }),
+                Some(io),
+                Some(flow.clone() as Arc<dyn FlowApi>),
             ))
             .ok();
 
@@ -150,6 +162,7 @@ impl ZmuxView {
                     if this.poll_dirty_events() {
                         cx.notify();
                     }
+                    this.flow.tick();
                 })
                 .is_ok();
             if !keep_going {
@@ -212,6 +225,7 @@ impl ZmuxView {
             git_cwd: None,
             last_pty_gens: BTreeMap::new(),
             last_pty_sizes: BTreeMap::new(),
+            flow,
             _ipc: ipc,
             _runtime: runtime,
         }
@@ -438,6 +452,7 @@ impl ZmuxView {
             mgr.set_workspace_git(ws_id, git);
         }
         drop(mgr);
+        self.flow.workspace_created(ws_id);
         self.poll_dirty_events();
         window.focus(&self.focus_handle, cx);
         cx.notify();
@@ -465,6 +480,7 @@ impl ZmuxView {
             mgr.set_workspace_git(ws_id, git);
         }
         drop(mgr);
+        self.flow.workspace_created(ws_id);
         self.poll_dirty_events();
         window.focus(&self.focus_handle, cx);
         cx.notify();
@@ -497,6 +513,7 @@ impl ZmuxView {
         let mut mgr = self.manager.lock().unwrap_or_else(|e| e.into_inner());
         let _ = mgr.split_pane(ws_id, pane_id, axis);
         drop(mgr);
+        self.flow.workspace_created(ws_id);
         self.poll_dirty_events();
         window.focus(&self.focus_handle, cx);
         cx.notify();
@@ -579,6 +596,7 @@ impl ZmuxView {
         let mut mgr = self.manager.lock().unwrap_or_else(|e| e.into_inner());
         let _ = mgr.close_workspace(ws_id);
         drop(mgr);
+        self.flow.workspace_created(ws_id);
         self.poll_dirty_events();
         window.focus(&self.focus_handle, cx);
         cx.notify();
@@ -602,6 +620,7 @@ impl ZmuxView {
             let _ = mgr.close_pane(ws_id, pane_id);
         }
         drop(mgr);
+        self.flow.workspace_created(ws_id);
         self.poll_dirty_events();
         window.focus(&self.focus_handle, cx);
         cx.notify();

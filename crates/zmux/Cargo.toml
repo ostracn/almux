@@ -7,6 +7,7 @@ publish.workspace = true
 
 [dependencies]
 zmux-feed = { path = "../feed" }
+zmux-flow = { path = "../zmux-flow" }
 zmux-mux = { path = "../mux" }
 zmux-pty = { path = "../pty" }
 gpui.workspace = true

@@ -6,7 +6,7 @@ use zmux_mux::ipc::{IpcClient, IpcCommand, IpcResponse};
 use zmux_mux::mailbox::{MailRecipient, MessageId};
 use zmux_mux::workspace::{PaneId, SplitAxis, WorkspaceId};
 
-const USAGE: &str = "usage: zmux | zmux new [name] [--worktree <slug>] [--cwd <dir>] | zmux split [--right|--down] | zmux ls [--json] | zmux focus <ws> <pane> | zmux close <ws> <pane> | zmux rename <ws> <name> | zmux notify [--workspace <ws>] [--pane <pane>] [--title <t>] <body> | zmux mail send [--workspace <ws>] [--from|--pane <pane>] --to <pane|all> [--subject <t>] <body> | zmux mail inbox [--workspace <ws>] [--pane <pane>] [--unread] [--json] | zmux mail ack [--workspace <ws>] [--pane <pane>] <id> | zmux board set [--workspace <ws>] [--pane <pane>] [--pin] <key> <value> | zmux board ls [--workspace <ws>] [--json] | zmux board rm [--workspace <ws>] <key> | zmux board clear [--workspace <ws>] | zmux pane run [--workspace <ws>] [--pane <pane>] [--right|--down] [--keep-open] [--env K=V]... -- <program> [args...] | zmux pane send [--workspace <ws>] [--enter] <pane> <text>... | zmux pane tail [--workspace <ws>] [--lines <n>] [--json] <pane> | zmux diff [path] | zmux hook [--json] | zmux skill | zmux shell-init <bash|zsh|fish|powershell>";
+const USAGE: &str = "usage: zmux | zmux new [name] [--worktree <slug>] [--cwd <dir>] | zmux split [--right|--down] | zmux ls [--json] | zmux focus <ws> <pane> | zmux close <ws> <pane> | zmux rename <ws> <name> | zmux notify [--workspace <ws>] [--pane <pane>] [--title <t>] <body> | zmux mail send [--workspace <ws>] [--from|--pane <pane>] --to <pane|all> [--subject <t>] <body> | zmux mail inbox [--workspace <ws>] [--pane <pane>] [--unread] [--json] | zmux mail ack [--workspace <ws>] [--pane <pane>] <id> | zmux board set [--workspace <ws>] [--pane <pane>] [--pin] <key> <value> | zmux board ls [--workspace <ws>] [--json] | zmux board rm [--workspace <ws>] <key> | zmux board clear [--workspace <ws>] | zmux pane run [--workspace <ws>] [--pane <pane>] [--right|--down] [--keep-open] [--env K=V]... -- <program> [args...] | zmux pane send [--workspace <ws>] [--enter] <pane> <text>... | zmux pane tail [--workspace <ws>] [--lines <n>] [--json] <pane> | zmux diff [path] | zmux hook [--json] | zmux hook --gate [--wait <t>] [--json] | zmux flow run|list|validate|handoff|report|stop|trust | zmux skill | zmux shell-init <bash|zsh|fish|powershell>";
 
 pub const AGENT_SKILL_MARKDOWN: &str = r#"---
 name: zmux-tools
@@ -131,6 +131,11 @@ pub enum Command {
     Hook {
         json: bool,
     },
+    HookGate {
+        json: bool,
+        wait_ms: Option<u64>,
+    },
+    Flow(crate::flow_cli::FlowCmd),
     Skill,
     ShellInit {
         shell: String,
@@ -177,6 +182,17 @@ pub fn parse_args(args: &[String]) -> Result<Command, String> {
         ["diff", p] if !p.starts_with("--") => Ok(Command::Diff {
             path: Some(PathBuf::from(p)),
         }),
+        // A missing or bad --wait value is None: a hook must never fail over arguments.
+        ["hook", rest @ ..] if rest.contains(&"--gate") => Ok(Command::HookGate {
+            json: rest.contains(&"--json"),
+            wait_ms: rest
+                .iter()
+                .position(|a| *a == "--wait")
+                .and_then(|i| rest.get(i + 1))
+                .and_then(|v| zmux_flow::model::parse_duration(v).ok())
+                .map(|d| d.as_millis() as u64),
+        }),
+        ["flow", rest @ ..] => crate::flow_cli::parse(rest).map(Command::Flow),
         // Lenient on purpose: a hook must never fail an agent over extra arguments.
         ["hook", rest @ ..] => Ok(Command::Hook {
             json: rest.contains(&"--json"),
@@ -1067,6 +1083,7 @@ pub async fn run_ipc_command(home: &Path, cmd: &Command) -> Result<String, Strin
             }
             other => Err(format!("unexpected response: {other:?}")),
         },
+        Command::Flow(c) => crate::flow_cli::run(home, c, std::env::var("ZMUX_PANE").ok()).await,
         _ => Err("not an IPC command".to_string()),
     }
 }
@@ -1077,6 +1094,30 @@ mod consistency_tests {
 
     fn p(s: &[&str]) -> Result<Command, String> {
         parse_args(&s.iter().map(|x| x.to_string()).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn hook_gate_and_flow_routing() {
+        assert_eq!(p(&["hook"]), Ok(Command::Hook { json: false }));
+        assert_eq!(p(&["hook", "--json"]), Ok(Command::Hook { json: true }));
+        let g = |json, wait_ms| Ok(Command::HookGate { json, wait_ms });
+        assert_eq!(p(&["hook", "--gate"]), g(false, None));
+        assert_eq!(p(&["hook", "--gate", "--json"]), g(true, None));
+        assert_eq!(
+            p(&["hook", "--gate", "--wait", "45s"]),
+            g(false, Some(45000))
+        );
+        assert_eq!(
+            p(&["hook", "--wait", "2m", "--gate", "--json"]),
+            g(true, Some(120000))
+        );
+        assert_eq!(p(&["hook", "--gate", "--wait", "bogus"]), g(false, None));
+        assert_eq!(p(&["hook", "--gate", "--wait"]), g(false, None));
+        assert!(matches!(p(&["flow", "list"]), Ok(Command::Flow(_))));
+        assert_eq!(
+            p(&["flow", "bogus"]),
+            Err(crate::flow_cli::FLOW_USAGE.to_string())
+        );
     }
 
     #[test]

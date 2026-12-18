@@ -1,5 +1,6 @@
 pub mod cli;
 pub mod context_menu;
+pub mod flow_cli;
 pub mod gui;
 pub mod home;
 pub mod hook;
