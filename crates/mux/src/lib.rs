@@ -1,3 +1,4 @@
+pub mod approval;
 pub mod barn;
 pub mod git;
 pub mod ipc;

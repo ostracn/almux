@@ -1048,6 +1048,7 @@ pub async fn run_ipc_command(home: &Path, cmd: &Command) -> Result<String, Strin
                 args: args.clone(),
                 env: env.clone(),
                 keep_open: *keep_open,
+                agent: None,
             })
             .await?
         {
@@ -1068,6 +1069,7 @@ pub async fn run_ipc_command(home: &Path, cmd: &Command) -> Result<String, Strin
                 pane_id: *pane_id,
                 text: text.clone(),
                 enter: *enter,
+                agent: None,
             })
             .await?
         {
@@ -1213,7 +1215,9 @@ mod consistency_tests {
                 ..McpOptions::default()
             }))
         );
-        assert!(p(&["mcp", "--tools", "launch"]).is_err());
+        assert!(p(&["mcp", "--tools", "launch"]).is_ok());
+        assert!(p(&["mcp", "--tools", "all", "--allow", "claude {prompt}"]).is_ok());
+        assert!(p(&["mcp", "--allow", "claude"]).is_err());
         assert!(p(&["mcp", "x"]).is_err());
     }
 

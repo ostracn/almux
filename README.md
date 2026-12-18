@@ -113,7 +113,8 @@ zmux board digest [--workspace <ws>]                               # Print the w
 zmux hook --gate --check <command> [--wait N] [--json]          # Let a command allow or deny a tool call: it gets the hook JSON on stdin, exit 0 allows, any other exit denies with its output as the reason; a timeout or error allows
 zmux hook --mail                                                   # Agent hook: hand this pane's unread mail to the agent (prompt-submit, session-start and stop hooks)
 zmux hook --digest                                                 # Agent session-start hook: inject the whiteboard digest
-zmux mcp [--tools base|read|layout] [--max-panes N] [--max-depth N] # Run a stdio MCP server exposing mail, whiteboard and pane tail tools; --tools picks the tool tier; --max-panes (default 8) and --max-depth (default 3) bound the panes an agent may spawn
+zmux mcp [--tools base|read|layout] [--max-panes N] [--max-depth N] # Run a stdio MCP server exposing mail, whiteboard and pane tools; --tools picks the tool tier; --allow lists a program an agent may launch (repeatable); --max-panes (default 8) and --max-depth (default 3) bound the panes an agent may spawn
+zmux mcp --tools launch --allow <cmd> # Launch tier (also --tools all): --allow is repeatable and lists each program an agent may start; the GUI asks you before the first launch of each
 zmux diff [path]                                                  # Inspect git diff without requiring GUI
 zmux hook [--json]                                                # Agent hook: post a tool use from stdin to the barn (always exits 0; --json prints {})
 zmux skill                                                        # Print agent-ready SKILL.md for mail & barn tools
@@ -124,17 +125,37 @@ Two stores, both in memory only: the barn is the hook-fed log of tool use; the w
 
 ### MCP server
 
-`zmux mcp` runs a stdio MCP server with eight tools: `mail_send`, `mail_inbox`, `mail_ack`, `board_set`, `board_reply`, `board_list`, `board_digest` and `pane_tail`. The sender and the inbox owner come from `ZMUX_WORKSPACE` and `ZMUX_PANE`. It opens no network port. At the default `base` tier it has no tool that types into or launches a pane; the `layout` tier adds `pane_split` and `pane_close`, which act only on the caller's own workspace and (for close) only on panes the caller spawned. Tools that run programs or send text are not implemented yet.
+`zmux mcp` runs a stdio MCP server with eight tools: `mail_send`, `mail_inbox`, `mail_ack`, `board_set`, `board_reply`, `board_list`, `board_digest` and `pane_tail`. The sender and the inbox owner come from `ZMUX_WORKSPACE` and `ZMUX_PANE`. It opens no network port. At the default `base` tier it has no tool that types into or launches a pane; the `layout` tier adds `pane_split` and `pane_close`, which act only on the caller's own workspace and (for close) only on panes the caller spawned. The `launch` and `all` tiers add `pane_run` and `pane_send`, described below.
 
 Tiers (`--tools`, fixed by the registration):
 
 - `base` (default): the 8 tools above.
 - `read`: base plus `ws_list`, `pane_list`.
 - `layout`: read plus `ws_new` (with optional worktree), `pane_split`, `pane_close` (only panes the caller itself spawned), `pane_focus`, `ws_rename`.
+- `launch`: layout plus `pane_run` and `pane_send`.
+- `all`: every tool (currently the same as `launch`).
 
 `pane_split` and `pane_close` are scoped by lineage: an agent can close only panes it spawned, and spawning is limited by `--max-panes` and `--max-depth` (hard ceilings 32 and 6).
 
-Launch tools are not implemented yet. Identity still comes from `ZMUX_WORKSPACE` and `ZMUX_PANE`. The examples below use the base tier; the layout variant is an optional line after each.
+### Launch tier
+
+`pane_run`, `pane_send` and `pane_close` let an agent start other agents in new panes and talk to them.
+
+- `pane_run {program, prompt?}`: splits a new pane and runs an allowlisted program in it. `program` must equal the name (first word) of an `--allow` entry. The arguments are the entry's fixed prefix, plus `prompt` as exactly one argument if the entry contains the `{prompt}` token. No shell is involved, so a prompt can never add flags or commands. A prompt that starts with `-` is refused, because the program would read it as an option.
+- `pane_send {pane_id, text, enter?}`: types text into a pane. Only descendants of the calling pane are accepted. Text is at most 8192 bytes, is redacted, has ESC and other control bytes (except newline and tab) stripped, and is sent as a bracketed paste. Enter is pressed only if `enter` is true.
+- `pane_close {pane_id}`: closes a pane the caller spawned.
+
+Allowlist entries, one `--allow` each:
+
+```
+zmux mcp --tools launch --allow 'claude --model haiku' --allow 'codex exec {prompt}'
+```
+
+Every `pane_run` is confirmed in the GUI: a modal shows the full command line and the requesting workspace and pane. Enter or A allows once, S allows that entry for the session, Esc or D denies. No answer within 60 seconds is a deny, and so is a GUI with no approver. `--max-panes` and `--max-depth` default to 8 and 3, with ceilings of 32 and 6.
+
+Warning: an allowlisted agent runs with your user rights. Allowlist only programs you trust. Sending is limited to descendants of the caller, and every run, send and close raises a pane notice.
+
+Identity still comes from `ZMUX_WORKSPACE` and `ZMUX_PANE`. The examples below use the base tier; the layout variant is an optional line after each.
 
 Claude Code:
 

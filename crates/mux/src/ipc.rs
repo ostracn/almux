@@ -2,12 +2,14 @@ use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinHandle;
 
+use crate::approval::{Approvals, Decision};
 use crate::barn::BarnEntry;
 use crate::git::allocate_worktree;
 use crate::mailbox::{MailMessage, MailRecipient, MessageId};
@@ -17,6 +19,28 @@ use crate::workspace::{
     AgentLimits, LaunchSpec, MoveTarget, PaneId, SplitAxis, Workspace, WorkspaceId,
     WorkspaceManager,
 };
+
+/// Set when an agent (through the MCP server) asks for a launch; the GUI must confirm it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentRun {
+    pub limits: AgentLimits,
+    pub as_pane: PaneId,
+    /// Full allowlist entry text, the key of a session grant.
+    pub entry: String,
+    /// Full command line shown to the human.
+    pub command: String,
+}
+
+/// Set when an agent types into a pane it launched.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentSend {
+    pub as_pane: PaneId,
+}
+
+/// How long a launch waits for the human.
+pub const APPROVAL_TIMEOUT: Duration = Duration::from_secs(60);
+const AGENT_SEND_MAX: usize = 8192;
+const NOTICE_MAX: usize = 200;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
@@ -44,12 +68,16 @@ pub enum IpcCommand {
         env: BTreeMap<String, String>,
         #[serde(default)]
         keep_open: bool,
+        #[serde(default)]
+        agent: Option<AgentRun>,
     },
     PaneSend {
         workspace_id: Option<WorkspaceId>,
         pane_id: PaneId,
         text: String,
         enter: bool,
+        #[serde(default)]
+        agent: Option<AgentSend>,
     },
     PaneTail {
         workspace_id: Option<WorkspaceId>,
@@ -229,7 +257,7 @@ pub struct IpcServer {
 
 impl IpcServer {
     pub async fn start(home: &Path, manager: Arc<Mutex<WorkspaceManager>>) -> Result<Self, String> {
-        Self::start_inner(home, manager, None).await
+        Self::start_inner(home, manager, None, None).await
     }
 
     pub async fn start_with_io(
@@ -237,7 +265,7 @@ impl IpcServer {
         manager: Arc<Mutex<WorkspaceManager>>,
         io: Arc<dyn PaneIo>,
     ) -> Result<Self, String> {
-        Self::start_inner(home, manager, Some(io)).await
+        Self::start_inner(home, manager, Some(io), None).await
     }
 
     pub async fn start_with_services(
@@ -245,13 +273,23 @@ impl IpcServer {
         manager: Arc<Mutex<WorkspaceManager>>,
         io: Option<Arc<dyn PaneIo>>,
     ) -> Result<Self, String> {
-        Self::start_inner(home, manager, io).await
+        Self::start_inner(home, manager, io, None).await
+    }
+
+    pub async fn start_with_approvals(
+        home: &Path,
+        manager: Arc<Mutex<WorkspaceManager>>,
+        io: Option<Arc<dyn PaneIo>>,
+        approvals: Option<Arc<Approvals>>,
+    ) -> Result<Self, String> {
+        Self::start_inner(home, manager, io, approvals).await
     }
 
     async fn start_inner(
         home: &Path,
         manager: Arc<Mutex<WorkspaceManager>>,
         io: Option<Arc<dyn PaneIo>>,
+        approvals: Option<Arc<Approvals>>,
     ) -> Result<Self, String> {
         let listener = TcpListener::bind("127.0.0.1:0")
             .await
@@ -281,8 +319,10 @@ impl IpcServer {
                 let mgr = manager.clone();
                 let k = expected_key.clone();
                 let io = io.clone();
+                let approvals = approvals.clone();
                 tokio::spawn(async move {
-                    let _ = handle_connection(stream, &k, &mgr, io.as_ref()).await;
+                    let _ =
+                        handle_connection(stream, &k, &mgr, io.as_ref(), approvals.as_ref()).await;
                 });
             }
         });
@@ -314,6 +354,7 @@ async fn handle_connection(
     expected_key: &str,
     manager: &Arc<Mutex<WorkspaceManager>>,
     io: Option<&Arc<dyn PaneIo>>,
+    approvals: Option<&Arc<Approvals>>,
 ) -> Result<(), String> {
     let (read_half, mut write_half) = stream.into_split();
     let mut reader = BufReader::new(read_half);
@@ -326,7 +367,7 @@ async fn handle_connection(
         return Ok(());
     }
     let resp = match serde_json::from_str::<WireRequest>(line.trim()) {
-        Ok(req) if req.key == expected_key => dispatch(manager, io, req.command).await,
+        Ok(req) if req.key == expected_key => dispatch(manager, io, approvals, req.command).await,
         Ok(_) => IpcResponse::Error {
             message: "unauthorized ipc key".to_string(),
         },
@@ -487,17 +528,184 @@ fn fix_workspace(manager: &Arc<Mutex<WorkspaceManager>>, mut cmd: IpcCommand) ->
     cmd
 }
 
+/// Single-line notice body, cut to NOTICE_MAX chars.
+fn notice(body: &str) -> String {
+    body.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .take(NOTICE_MAX)
+        .collect()
+}
+
+fn raise_notice(manager: &Arc<Mutex<WorkspaceManager>>, ws: WorkspaceId, pane: PaneId, body: &str) {
+    let mut mgr = manager.lock().unwrap_or_else(|e| e.into_inner());
+    // The pane may be gone already; the notice is best effort.
+    let _ = mgr.notify_pane(ws, pane, Some("agent".to_string()), notice(body));
+}
+
+/// Keeps text and newlines; drops ESC and every other control byte so the paste cannot escape its wrapper.
+fn sanitize_paste(text: &str) -> String {
+    text.chars()
+        .filter(|&c| c == '\n' || c == '\t' || !c.is_control())
+        .collect()
+}
+
+async fn agent_run(
+    manager: &Arc<Mutex<WorkspaceManager>>,
+    approvals: Option<&Arc<Approvals>>,
+    cmd: IpcCommand,
+) -> IpcResponse {
+    let IpcCommand::PaneRun {
+        workspace_id,
+        axis,
+        program,
+        args,
+        env,
+        keep_open,
+        pane_id,
+        agent: Some(agent),
+        ..
+    } = cmd
+    else {
+        return err("not an agent launch");
+    };
+    if let Some(message) = validate_run(&program, &args, &env) {
+        return err(message);
+    }
+    let (ws, target) = {
+        let mgr = manager.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(ws) = workspace_id.or_else(|| mgr.active_workspace_id()) else {
+            return err("no active workspace");
+        };
+        if mgr
+            .workspace(ws)
+            .is_none_or(|w| !w.panes.contains_key(&agent.as_pane))
+        {
+            return err(format!(
+                "pane {} not found in workspace {ws}",
+                agent.as_pane
+            ));
+        }
+        let target = pane_id.unwrap_or(agent.as_pane);
+        let exists = mgr
+            .workspace(ws)
+            .is_some_and(|w| w.panes.contains_key(&target));
+        if !exists || (target != agent.as_pane && !mgr.is_descendant(ws, agent.as_pane, target)) {
+            return err(format!("pane {target} was not launched by you"));
+        }
+        (ws, target)
+    };
+    let Some(approvals) = approvals else {
+        return err("launch needs a GUI confirmation, none is available");
+    };
+    let decision = approvals
+        .request(
+            ws,
+            agent.as_pane,
+            &agent.entry,
+            &agent.command,
+            APPROVAL_TIMEOUT,
+        )
+        .await;
+    if decision == Decision::Deny {
+        return err("launch denied");
+    }
+    let new_pane = {
+        let mut mgr = manager.lock().unwrap_or_else(|e| e.into_inner());
+        let new_pane = match mgr.split_pane_for_agent(ws, target, axis, agent.limits) {
+            Ok(p) => p,
+            Err(message) => return err(message),
+        };
+        let spec = LaunchSpec {
+            program,
+            args,
+            env,
+            keep_open,
+        };
+        if let Err(message) = mgr.set_pane_launch(ws, new_pane, spec) {
+            let _ = mgr.close_pane(ws, new_pane);
+            return err(message);
+        }
+        new_pane
+    };
+    raise_notice(
+        manager,
+        ws,
+        agent.as_pane,
+        &format!("agent launched pane {new_pane}: {}", agent.command),
+    );
+    IpcResponse::PaneCreated {
+        workspace_id: ws,
+        pane_id: new_pane,
+    }
+}
+
+fn agent_send(
+    manager: &Arc<Mutex<WorkspaceManager>>,
+    io: &Arc<dyn PaneIo>,
+    cmd: IpcCommand,
+) -> IpcResponse {
+    let IpcCommand::PaneSend {
+        workspace_id,
+        pane_id,
+        text,
+        enter,
+        agent: Some(agent),
+    } = cmd
+    else {
+        return err("not an agent send");
+    };
+    if text.len() > AGENT_SEND_MAX {
+        return err(format!("text too large (max {AGENT_SEND_MAX} bytes)"));
+    }
+    let ws = {
+        let mgr = manager.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(ws) = workspace_id.or_else(|| mgr.active_workspace_id()) else {
+            return err("no active workspace");
+        };
+        if mgr
+            .workspace(ws)
+            .is_none_or(|w| !w.panes.contains_key(&pane_id))
+        {
+            return err(format!("pane {pane_id} not found in workspace {ws}"));
+        }
+        if !mgr.is_descendant(ws, agent.as_pane, pane_id) {
+            return err(format!("pane {pane_id} was not launched by you"));
+        }
+        ws
+    };
+    let wrapped = format!("\x1b[200~{}\x1b[201~", sanitize_paste(&text));
+    if let Err(message) = io.send(pane_id, &wrapped, enter) {
+        return err(message);
+    }
+    raise_notice(
+        manager,
+        ws,
+        pane_id,
+        &format!("agent sent {} bytes", text.len()),
+    );
+    IpcResponse::Ok
+}
+
 async fn dispatch(
     manager: &Arc<Mutex<WorkspaceManager>>,
     io: Option<&Arc<dyn PaneIo>>,
+    approvals: Option<&Arc<Approvals>>,
     cmd: IpcCommand,
 ) -> IpcResponse {
     match fix_workspace(manager, cmd) {
+        cmd @ IpcCommand::PaneRun { agent: Some(_), .. } => {
+            agent_run(manager, approvals, cmd).await
+        }
+        cmd @ IpcCommand::PaneSend { agent: Some(_), .. } => match io {
+            Some(io) => agent_send(manager, io, cmd),
+            None => err("pane input is not available"),
+        },
         IpcCommand::PaneSend {
             workspace_id,
             pane_id,
             text,
             enter,
+            ..
         } => {
             let Some(io) = io else {
                 return err("pane input is not available");
@@ -579,7 +787,7 @@ fn dispatch_locked(manager: &Arc<Mutex<WorkspaceManager>>, cmd: IpcCommand) -> I
                     None => {
                         return IpcResponse::Error {
                             message: format!("workspace {ws_id} not found"),
-                        }
+                        };
                     }
                 },
             };
@@ -613,6 +821,7 @@ fn dispatch_locked(manager: &Arc<Mutex<WorkspaceManager>>, cmd: IpcCommand) -> I
             args,
             env,
             keep_open,
+            agent: _,
         } => {
             if let Some(message) = validate_run(&program, &args, &env) {
                 return IpcResponse::Error { message };
@@ -664,7 +873,18 @@ fn dispatch_locked(manager: &Arc<Mutex<WorkspaceManager>>, cmd: IpcCommand) -> I
             Some(c) => mgr.close_pane_for_agent(workspace_id, c, pane_id),
             None => mgr.close_pane(workspace_id, pane_id),
         } {
-            Ok(()) => IpcResponse::Ok,
+            Ok(()) => {
+                if let Some(c) = as_pane {
+                    // The caller may be gone already; the notice is best effort.
+                    let _ = mgr.notify_pane(
+                        workspace_id,
+                        c,
+                        Some("agent".to_string()),
+                        notice(&format!("agent closed pane {pane_id}")),
+                    );
+                }
+                IpcResponse::Ok
+            }
             Err(message) => IpcResponse::Error { message },
         },
         IpcCommand::RenameWorkspace { workspace_id, name } => {
