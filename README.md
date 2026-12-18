@@ -113,6 +113,7 @@ zmux board digest [--workspace <ws>]                               # Print the w
 zmux hook --gate --check <command> [--wait N] [--json]          # Let a command allow or deny a tool call: it gets the hook JSON on stdin, exit 0 allows, any other exit denies with its output as the reason; a timeout or error allows
 zmux hook --mail                                                   # Agent hook: hand this pane's unread mail to the agent (prompt-submit, session-start and stop hooks)
 zmux hook --digest                                                 # Agent session-start hook: inject the whiteboard digest
+zmux mcp                                                           # Run a stdio MCP server exposing mail, whiteboard and pane tail tools
 zmux diff [path]                                                  # Inspect git diff without requiring GUI
 zmux hook [--json]                                                # Agent hook: post a tool use from stdin to the barn (always exits 0; --json prints {})
 zmux skill                                                        # Print agent-ready SKILL.md for mail & barn tools
@@ -120,6 +121,33 @@ zmux shell-init zsh                                               # Print a prom
 ```
 
 Two stores, both in memory only: the barn is the hook-fed log of tool use; the whiteboard (`zmux board`) holds notes and discussion that agents write on purpose, and its digest is injected at session start by the Claude Code and Codex templates.
+
+### MCP server
+
+`zmux mcp` runs a stdio MCP server with eight tools: `mail_send`, `mail_inbox`, `mail_ack`, `board_set`, `board_reply`, `board_list`, `board_digest` and `pane_tail`. The sender and the inbox owner come from `ZMUX_WORKSPACE` and `ZMUX_PANE`. It opens no network port and never types into or launches a pane.
+
+Claude Code:
+
+```
+claude mcp add --transport stdio zmux -- zmux mcp
+```
+
+or in `.mcp.json`:
+
+```json
+{"mcpServers":{"zmux":{"command":"zmux","args":["mcp"],"env":{"ZMUX_WORKSPACE":"${ZMUX_WORKSPACE}","ZMUX_PANE":"${ZMUX_PANE}","ZMUX_HOME":"${ZMUX_HOME:-}"}}}}
+```
+
+Codex, in `~/.codex/config.toml`:
+
+```toml
+[mcp_servers.zmux]
+command = "zmux"
+args = ["mcp"]
+env_vars = ["ZMUX_WORKSPACE","ZMUX_PANE","ZMUX_HOME"]
+```
+
+The agent must receive those variables; neither agent documents default inheritance, and agy is not covered.
 
 Moving a pane keeps its running program and appends it as a column in the target workspace. A workspace's last pane cannot be moved. The moved pane's shell still has the old `ZMUX_WORKSPACE`, and zmux commands run from it still work.
 

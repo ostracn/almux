@@ -40,6 +40,11 @@ fn main() {
             }
             std::process::exit(0)
         }
+        Command::Mcp => tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| e.to_string())?
+            .block_on(zmux::mcp::serve(&home())),
         Command::HookDigest => {
             let env = |k: &str| std::env::var(k).ok();
             let out = zmux::hook::run_digest(
