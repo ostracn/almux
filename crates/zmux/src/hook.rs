@@ -154,6 +154,7 @@ pub fn run_mail<R: Read + Send + 'static>(
     let command = IpcCommand::TakeMail {
         workspace_id: ws_id,
         pane_id,
+        max_bytes: Some(MAX_MAIL_BYTES - 1024),
     };
     let remaining = deadline.saturating_duration_since(Instant::now());
     let sent = rt.block_on(async {

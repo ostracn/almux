@@ -200,7 +200,12 @@ async fn stop_hook_active_never_takes_mail() {
     let out = run_for(&f, f.p1, input).await;
     assert_eq!(out.stdout.as_deref(), Some("{}"));
     assert_eq!(unread(&f, f.p1), 1);
-    let taken = f.manager.lock().unwrap().take_unread(f.ws, f.p1).unwrap();
+    let taken = f
+        .manager
+        .lock()
+        .unwrap()
+        .take_unread(f.ws, f.p1, None)
+        .unwrap();
     assert_eq!(taken.len(), 1);
 }
 
@@ -293,4 +298,52 @@ async fn broadcast_mail_reaches_each_other_pane_once() {
     }
     // the sender never gets its own broadcast
     assert_eq!(run_for(&f, f.p2, ev("UserPromptSubmit")).await.stdout, None);
+}
+
+// Mail cut by the 32 KiB cap must not be marked read: every message is shown
+// in full exactly once overall, the rest stays unread for the next hook.
+#[tokio::test(flavor = "multi_thread")]
+async fn mail_cut_by_the_cap_stays_unread() {
+    for event in ["UserPromptSubmit", "SessionStart", "Stop", "SubagentStop"] {
+        let f = fx().await;
+        for i in 0..5 {
+            let body = format!("BEGIN{i} {} END{i}", "ab ".repeat(4_000));
+            send(&f, f.p2, MailRecipient::Pane(f.p1), Some("big"), &body);
+        }
+        let mut seen = [0usize; 5];
+        for round in 0..5 {
+            let before = unread(&f, f.p1);
+            if before == 0 {
+                break;
+            }
+            let out = run_for(&f, f.p1, ev(event)).await;
+            let v: Value = serde_json::from_str(out.stdout.as_deref().expect("stdout")).unwrap();
+            let text = if event.ends_with("Stop") {
+                v["reason"].as_str().unwrap().to_string()
+            } else {
+                context(&out, event)
+            };
+            let shown: Vec<usize> = (0..5)
+                .filter(|i| text.contains(&format!("END{i}")))
+                .collect();
+            for i in &shown {
+                seen[*i] += 1;
+            }
+            let after = unread(&f, f.p1);
+            assert!(!shown.is_empty(), "{event} round {round}: nothing shown");
+            assert_eq!(
+                shown.len() + after,
+                before,
+                "{event} round {round}: lost mail"
+            );
+            if round == 0 {
+                assert!(after >= 1, "{event}: the cap should leave mail unread");
+            }
+        }
+        assert_eq!(unread(&f, f.p1), 0, "{event}: mail still unread");
+        assert_eq!(
+            seen, [1; 5],
+            "{event}: each mail shown in full exactly once"
+        );
+    }
 }
