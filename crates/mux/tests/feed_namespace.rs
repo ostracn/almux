@@ -3,8 +3,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use tempfile::tempdir;
+use zmux_mux::barn::MAX_BARN_ENTRIES;
 use zmux_mux::ipc::{IpcClient, IpcCommand, IpcResponse, IpcServer};
-use zmux_mux::whiteboard::MAX_WHITEBOARD_ENTRIES;
 use zmux_mux::workspace::WorkspaceManager;
 
 fn setup() -> (WorkspaceManager, u64, u64) {
@@ -14,7 +14,7 @@ fn setup() -> (WorkspaceManager, u64, u64) {
 }
 
 #[tokio::test]
-async fn ipc_whiteboard_set_rejects_the_reserved_prefix() {
+async fn ipc_barn_set_rejects_the_reserved_prefix() {
     let home = tempdir().unwrap();
     let (mgr, ws, p) = setup();
     let manager = Arc::new(Mutex::new(mgr));
@@ -24,7 +24,7 @@ async fn ipc_whiteboard_set_rejects_the_reserved_prefix() {
     let client = IpcClient::from_home(home.path()).unwrap();
     for key in ["feed/1/0000000001", "  feed/x", "feed/"] {
         let r = client
-            .send(&IpcCommand::WhiteboardSet {
+            .send(&IpcCommand::BarnSet {
                 workspace_id: ws,
                 key: key.into(),
                 value: "mine".into(),
@@ -35,14 +35,9 @@ async fn ipc_whiteboard_set_rejects_the_reserved_prefix() {
         let msg = format!("{r:?}");
         assert!(msg.contains("reserved"), "{key}: {msg}");
     }
-    assert!(manager
-        .lock()
-        .unwrap()
-        .whiteboard_list(ws)
-        .unwrap()
-        .is_empty());
+    assert!(manager.lock().unwrap().barn_list(ws).unwrap().is_empty());
     let ok = client
-        .send(&IpcCommand::WhiteboardSet {
+        .send(&IpcCommand::BarnSet {
             workspace_id: ws,
             key: "feedback".into(),
             value: "fine".into(),
@@ -51,14 +46,14 @@ async fn ipc_whiteboard_set_rejects_the_reserved_prefix() {
         })
         .await
         .unwrap();
-    assert!(matches!(ok, IpcResponse::WhiteboardEntry { .. }));
+    assert!(matches!(ok, IpcResponse::BarnEntry { .. }));
 }
 
 #[test]
 fn feed_post_skips_taken_keys_and_keeps_hand_written_entries_intact() {
     let (mut mgr, ws, p) = setup();
     for n in 1..=3 {
-        mgr.whiteboard_set(
+        mgr.barn_set(
             ws,
             format!("feed/{p}/{n:010}"),
             "mine".into(),
@@ -74,7 +69,7 @@ fn feed_post_skips_taken_keys_and_keeps_hand_written_entries_intact() {
     assert_eq!(e.key, format!("feed/{p}/{:010}", 4));
     for n in 1..=3 {
         let h = mgr
-            .whiteboard_get(ws, &format!("feed/{p}/{n:010}"))
+            .barn_get(ws, &format!("feed/{p}/{n:010}"))
             .unwrap()
             .unwrap();
         assert_eq!((h.value.as_str(), h.pinned), ("mine", n == 2));
@@ -84,7 +79,7 @@ fn feed_post_skips_taken_keys_and_keeps_hand_written_entries_intact() {
 #[test]
 fn flooding_never_evicts_hand_written_entries_even_under_the_prefix() {
     let (mut mgr, ws, p) = setup();
-    mgr.whiteboard_set(
+    mgr.barn_set(
         ws,
         format!("feed/{p}/0000000500"),
         "keep".into(),
@@ -92,14 +87,14 @@ fn flooding_never_evicts_hand_written_entries_even_under_the_prefix() {
         false,
     )
     .unwrap();
-    mgr.whiteboard_set(ws, "note".into(), "keep".into(), None, false)
+    mgr.barn_set(ws, "note".into(), "keep".into(), None, false)
         .unwrap();
     for i in 0..1000 {
         mgr.feed_post(ws, p, format!(r#"{{"tool":"T{i}"}}"#))
             .unwrap();
     }
-    let list = mgr.whiteboard_list(ws).unwrap();
-    assert!(list.len() <= MAX_WHITEBOARD_ENTRIES);
+    let list = mgr.barn_list(ws).unwrap();
+    assert!(list.len() <= MAX_BARN_ENTRIES);
     for k in [format!("feed/{p}/0000000500"), "note".to_string()] {
         let e = list
             .iter()
@@ -116,13 +111,13 @@ fn pinned_feed_entries_survive_flooding() {
         .feed_post(ws, p, r#"{"tool":"first"}"#.into())
         .unwrap()
         .unwrap();
-    mgr.whiteboard_set(ws, first.key.clone(), first.value.clone(), Some(p), true)
+    mgr.barn_set(ws, first.key.clone(), first.value.clone(), Some(p), true)
         .unwrap();
-    for i in 0..(MAX_WHITEBOARD_ENTRIES * 3) {
+    for i in 0..(MAX_BARN_ENTRIES * 3) {
         mgr.feed_post(ws, p, format!(r#"{{"tool":"T{i}"}}"#))
             .unwrap();
     }
-    assert!(mgr.whiteboard_get(ws, &first.key).unwrap().is_some());
+    assert!(mgr.barn_get(ws, &first.key).unwrap().is_some());
 }
 
 #[test]
@@ -138,5 +133,5 @@ fn counter_is_rederived_from_existing_keys_after_a_serde_round_trip() {
         .unwrap()
         .unwrap();
     assert_eq!(e.key, format!("feed/{p}/{:010}", 4));
-    assert_eq!(back.whiteboard_list(ws).unwrap().len(), 4);
+    assert_eq!(back.barn_list(ws).unwrap().len(), 4);
 }

@@ -1,4 +1,4 @@
-//! Mail section of the board drawer: the active pane's inbox with per-message ack.
+//! Mail section of the barn drawer: the active pane's inbox with per-message ack.
 use gpui::{div, prelude::*, px, Context, ElementId, MouseButton};
 use zmux_mux::mailbox::MessageId;
 use zmux_mux::workspace::Workspace;

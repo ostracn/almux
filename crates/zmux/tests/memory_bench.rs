@@ -18,7 +18,7 @@ fn measure_per_pane_ram_efficiency_beats_jcode_ten_mb_per_session_budget() {
     let (ws1, p1) = mgr.create_workspace("bench-ws", dir.path().to_path_buf());
     let mut sessions = Vec::new();
 
-    // Spawn 8 real PTY sessions + workspace panes + whiteboard + mailbox entries.
+    // Spawn 8 real PTY sessions + workspace panes + barn + mailbox entries.
     let mut pane_ids = vec![p1];
     for _ in 0..7 {
         let last = *pane_ids.last().unwrap();
@@ -27,7 +27,7 @@ fn measure_per_pane_ram_efficiency_beats_jcode_ten_mb_per_session_budget() {
     }
 
     for &pid in &pane_ids {
-        mgr.whiteboard_set(
+        mgr.barn_set(
             ws1,
             format!("note-{pid}"),
             "compact workspace context".into(),

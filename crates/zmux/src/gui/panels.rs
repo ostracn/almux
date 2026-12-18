@@ -192,11 +192,11 @@ impl ZmuxView {
             .into_any_element()
     }
 
-    /// Header X that closes the board or diff drawer.
-    fn drawer_close(&self, board: bool, cx: &mut Context<Self>) -> gpui::AnyElement {
+    /// Header X that closes the barn or diff drawer.
+    fn drawer_close(&self, barn: bool, cx: &mut Context<Self>) -> gpui::AnyElement {
         let t = self.theme;
         div()
-            .id(if board { "board-close" } else { "diff-close" })
+            .id(if barn { "barn-close" } else { "diff-close" })
             .px(Space::sm())
             .py(px(2.))
             .rounded(Radius::sm())
@@ -208,8 +208,8 @@ impl ZmuxView {
                 MouseButton::Left,
                 cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
-                    if board {
-                        this.show_board = false;
+                    if barn {
+                        this.show_barn = false;
                     } else {
                         this.show_diff = false;
                     }
@@ -220,15 +220,15 @@ impl ZmuxView {
             .into_any_element()
     }
 
-    pub(super) fn render_board_drawer(
+    pub(super) fn render_barn_drawer(
         &self,
         active_ws: Option<&Workspace>,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let t = self.theme;
-        let board_ws_id = active_ws.map(|w| w.id);
+        let barn_ws_id = active_ws.map(|w| w.id);
         let mut entries: Vec<_> = active_ws
-            .map(|w| w.whiteboard.values().cloned().collect())
+            .map(|w| w.barn.values().cloned().collect())
             .unwrap_or_default();
         let feed_rows = feed_view::parse_feed_entries(&entries);
         entries.retain(|e| !feed_view::is_feed_key(&e.key));
@@ -237,7 +237,7 @@ impl ZmuxView {
         let mail_section = active_ws.and_then(|w| self.render_mail_section(w, cx));
 
         div()
-            .id("board-scroll")
+            .id("barn-scroll")
             .w(px(340.))
             .flex_shrink_0()
             .h_full()
@@ -261,7 +261,7 @@ impl ZmuxView {
                         div()
                             .text_sm()
                             .text_color(t.text_primary())
-                            .child(format!("Whiteboard ({})", entries.len())),
+                            .child(format!("Barn ({})", entries.len())),
                     )
                     .child(
                         div()
@@ -269,7 +269,7 @@ impl ZmuxView {
                             .flex_row()
                             .items_center()
                             .gap(Space::xs())
-                            .when_some(board_ws_id, |el, ws_id| {
+                            .when_some(barn_ws_id, |el, ws_id| {
                                 el.child(
                                     div()
                                         .px(Space::sm())
@@ -287,7 +287,7 @@ impl ZmuxView {
                                                     .manager
                                                     .lock()
                                                     .unwrap_or_else(|e| e.into_inner());
-                                                let _ = mgr.whiteboard_clear(ws_id);
+                                                let _ = mgr.barn_clear(ws_id);
                                                 drop(mgr);
                                                 cx.notify();
                                             }),
@@ -302,7 +302,7 @@ impl ZmuxView {
                 el.child(
                     div()
                         .text_color(t.text_muted())
-                        .child("Empty — run `zmux board set <key> <value>` from any pane."),
+                        .child("Empty — run `zmux barn set <key> <value>` from any pane."),
                 )
             })
             .children(entries.into_iter().enumerate().map(|(entry_idx, entry)| {
@@ -343,10 +343,10 @@ impl ZmuxView {
                                     .gap(Space::xs())
                                     .text_color(t.text_muted())
                                     .child(meta)
-                                    .when_some(board_ws_id, |el, ws_id| {
+                                    .when_some(barn_ws_id, |el, ws_id| {
                                         el.child(
                                             div()
-                                                .id(("board-pin", entry_idx))
+                                                .id(("barn-pin", entry_idx))
                                                 .px(Space::xs())
                                                 .cursor_pointer()
                                                 .tooltip(tip(
@@ -366,7 +366,7 @@ impl ZmuxView {
                                                             .manager
                                                             .lock()
                                                             .unwrap_or_else(|e| e.into_inner());
-                                                        let _ = mgr.whiteboard_set(
+                                                        let _ = mgr.barn_set(
                                                             ws_id,
                                                             key_for_pin.clone(),
                                                             val_for_pin.clone(),
@@ -381,7 +381,7 @@ impl ZmuxView {
                                         )
                                         .child(
                                             div()
-                                                .id(("board-rm", entry_idx))
+                                                .id(("barn-rm", entry_idx))
                                                 .px(Space::xs())
                                                 .cursor_pointer()
                                                 .tooltip(tip(t, "Remove entry".to_string()))
@@ -393,8 +393,7 @@ impl ZmuxView {
                                                             .manager
                                                             .lock()
                                                             .unwrap_or_else(|e| e.into_inner());
-                                                        let _ = mgr
-                                                            .whiteboard_delete(ws_id, &key_for_rm);
+                                                        let _ = mgr.barn_delete(ws_id, &key_for_rm);
                                                         drop(mgr);
                                                         cx.notify();
                                                     }),

@@ -95,7 +95,7 @@ fn terminal_input_maps_printable_special_ctrl_and_app_shortcuts() {
     );
     assert_eq!(
         map_keystroke("b", None, true, true, false),
-        InputAction::Shortcut(AppShortcut::ToggleBoard)
+        InputAction::Shortcut(AppShortcut::ToggleBarn)
     );
     assert_eq!(
         map_keystroke("p", None, true, true, false),
@@ -273,7 +273,7 @@ fn compute_pane_grid_sizes_splits_proportionally_and_handles_edge_bounds() {
     let (c_full, r_full) = full[&1];
     assert!(c_full >= 100 && r_full >= 35, "got ({c_full}, {r_full})");
 
-    // Shrinking canvas width (e.g. opening Whiteboard/Diff drawer) reduces cols.
+    // Shrinking canvas width (e.g. opening Barn/Diff drawer) reduces cols.
     let narrowed = compute_pane_grid_sizes(&single, 640.0, 760.0);
     assert!(narrowed[&1].0 < c_full);
 

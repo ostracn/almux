@@ -12,18 +12,18 @@ fn args(items: &[&str]) -> Vec<String> {
 }
 
 #[test]
-fn parse_board_set_preserves_flag_like_tokens_in_value() {
+fn parse_barn_set_preserves_flag_like_tokens_in_value() {
     // `--workspace` in the value must not be hijacked as the CLI flag.
     assert_eq!(
         parse_args(&args(&[
-            "board",
+            "barn",
             "set",
             "cmd",
             "cargo",
             "test",
             "--workspace"
         ])),
-        Ok(Command::BoardSet {
+        Ok(Command::BarnSet {
             workspace_id: None,
             author_pane: None,
             pinned: false,
@@ -35,7 +35,7 @@ fn parse_board_set_preserves_flag_like_tokens_in_value() {
     // Leading `--workspace 1` is parsed as a flag, while `--workspace` in the value stays verbatim.
     assert_eq!(
         parse_args(&args(&[
-            "board",
+            "barn",
             "set",
             "--workspace",
             "1",
@@ -45,7 +45,7 @@ fn parse_board_set_preserves_flag_like_tokens_in_value() {
             "--workspace",
             "--all-targets"
         ])),
-        Ok(Command::BoardSet {
+        Ok(Command::BarnSet {
             workspace_id: Some(1),
             author_pane: None,
             pinned: false,
@@ -57,9 +57,9 @@ fn parse_board_set_preserves_flag_like_tokens_in_value() {
     // `--pin` inside the value must not silently flip `pinned` or vanish from the value.
     assert_eq!(
         parse_args(&args(&[
-            "board", "set", "tip", "use", "--pin", "for", "sticky", "notes"
+            "barn", "set", "tip", "use", "--pin", "for", "sticky", "notes"
         ])),
-        Ok(Command::BoardSet {
+        Ok(Command::BarnSet {
             workspace_id: None,
             author_pane: None,
             pinned: false,
@@ -71,7 +71,7 @@ fn parse_board_set_preserves_flag_like_tokens_in_value() {
     // `--pane <n>` inside the value must not be stripped or overwrite `author_pane`.
     assert_eq!(
         parse_args(&args(&[
-            "board",
+            "barn",
             "set",
             "--workspace",
             "1",
@@ -82,7 +82,7 @@ fn parse_board_set_preserves_flag_like_tokens_in_value() {
             "--pane",
             "2"
         ])),
-        Ok(Command::BoardSet {
+        Ok(Command::BarnSet {
             workspace_id: Some(1),
             author_pane: None,
             pinned: false,
@@ -94,7 +94,7 @@ fn parse_board_set_preserves_flag_like_tokens_in_value() {
     // Leading flags are honored while identical flag tokens in the value remain untouched.
     assert_eq!(
         parse_args(&args(&[
-            "board",
+            "barn",
             "set",
             "--workspace",
             "1",
@@ -109,7 +109,7 @@ fn parse_board_set_preserves_flag_like_tokens_in_value() {
             "88",
             "--pin"
         ])),
-        Ok(Command::BoardSet {
+        Ok(Command::BarnSet {
             workspace_id: Some(1),
             author_pane: Some(2),
             pinned: true,
@@ -119,11 +119,11 @@ fn parse_board_set_preserves_flag_like_tokens_in_value() {
     );
 
     // Unknown flags before `<key>` are still rejected.
-    assert!(parse_args(&args(&["board", "set", "--unknown", "k", "v"])).is_err());
+    assert!(parse_args(&args(&["barn", "set", "--unknown", "k", "v"])).is_err());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn board_set_cross_workspace_ignores_caller_pane_env_and_preserves_same_workspace_author() {
+async fn barn_set_cross_workspace_ignores_caller_pane_env_and_preserves_same_workspace_author() {
     let home = tempdir().unwrap();
     let mgr = Arc::new(Mutex::new(WorkspaceManager::new()));
     let (ws1, p1, ws2, p2) = {
@@ -137,7 +137,7 @@ async fn board_set_cross_workspace_ignores_caller_pane_env_and_preserves_same_wo
 
     // 1. Same-workspace via ZMUX_WORKSPACE + ZMUX_PANE attributes author_pane to caller pane.
     let out = ProcessCommand::new(bin)
-        .args(["board", "set", "local", "hello"])
+        .args(["barn", "set", "local", "hello"])
         .env("ZMUX_HOME", home.path())
         .env("ZMUX_WORKSPACE", ws1.to_string())
         .env("ZMUX_PANE", p1.to_string())
@@ -146,13 +146,13 @@ async fn board_set_cross_workspace_ignores_caller_pane_env_and_preserves_same_wo
         .unwrap();
     assert!(
         out.status.success(),
-        "same-workspace env board set failed: {}",
+        "same-workspace env barn set failed: {}",
         String::from_utf8_lossy(&out.stderr)
     );
     assert_eq!(
         mgr.lock()
             .unwrap()
-            .whiteboard_get(ws1, "local")
+            .barn_get(ws1, "local")
             .unwrap()
             .unwrap()
             .author_pane,
@@ -162,7 +162,7 @@ async fn board_set_cross_workspace_ignores_caller_pane_env_and_preserves_same_wo
     // 2. Explicit --workspace matching ZMUX_WORKSPACE still preserves ZMUX_PANE.
     let out = ProcessCommand::new(bin)
         .args([
-            "board",
+            "barn",
             "set",
             "--workspace",
             &ws1.to_string(),
@@ -177,13 +177,13 @@ async fn board_set_cross_workspace_ignores_caller_pane_env_and_preserves_same_wo
         .unwrap();
     assert!(
         out.status.success(),
-        "explicit same-workspace board set failed: {}",
+        "explicit same-workspace barn set failed: {}",
         String::from_utf8_lossy(&out.stderr)
     );
     assert_eq!(
         mgr.lock()
             .unwrap()
-            .whiteboard_get(ws1, "explicit-same")
+            .barn_get(ws1, "explicit-same")
             .unwrap()
             .unwrap()
             .author_pane,
@@ -194,7 +194,7 @@ async fn board_set_cross_workspace_ignores_caller_pane_env_and_preserves_same_wo
     //    not fail by sending ws1's ZMUX_PANE to ws2.
     let out = ProcessCommand::new(bin)
         .args([
-            "board",
+            "barn",
             "set",
             "--workspace",
             &ws2.to_string(),
@@ -209,13 +209,13 @@ async fn board_set_cross_workspace_ignores_caller_pane_env_and_preserves_same_wo
         .unwrap();
     assert!(
         out.status.success(),
-        "cross-workspace board set failed: {}",
+        "cross-workspace barn set failed: {}",
         String::from_utf8_lossy(&out.stderr)
     );
     let entry = mgr
         .lock()
         .unwrap()
-        .whiteboard_get(ws2, "handoff")
+        .barn_get(ws2, "handoff")
         .unwrap()
         .unwrap();
     assert_eq!(entry.value, "ready for review");
@@ -225,7 +225,7 @@ async fn board_set_cross_workspace_ignores_caller_pane_env_and_preserves_same_wo
     //    blindly attach p1 to ws2.
     let out = ProcessCommand::new(bin)
         .args([
-            "board",
+            "barn",
             "set",
             "--workspace",
             &ws2.to_string(),
@@ -240,13 +240,13 @@ async fn board_set_cross_workspace_ignores_caller_pane_env_and_preserves_same_wo
         .unwrap();
     assert!(
         out.status.success(),
-        "board set with explicit --workspace and orphan ZMUX_PANE failed: {}",
+        "barn set with explicit --workspace and orphan ZMUX_PANE failed: {}",
         String::from_utf8_lossy(&out.stderr)
     );
     assert_eq!(
         mgr.lock()
             .unwrap()
-            .whiteboard_get(ws2, "orphan-env")
+            .barn_get(ws2, "orphan-env")
             .unwrap()
             .unwrap()
             .author_pane,
@@ -256,7 +256,7 @@ async fn board_set_cross_workspace_ignores_caller_pane_env_and_preserves_same_wo
     // 5. Explicit --pane pointing to a pane from another workspace must still be rejected.
     let out = ProcessCommand::new(bin)
         .args([
-            "board",
+            "barn",
             "set",
             "--workspace",
             &ws2.to_string(),
@@ -279,7 +279,7 @@ async fn board_set_cross_workspace_ignores_caller_pane_env_and_preserves_same_wo
     // 6. Explicit valid --workspace 2 --pane 2 succeeds and records author_pane = Some(p2).
     let out = ProcessCommand::new(bin)
         .args([
-            "board",
+            "barn",
             "set",
             "--workspace",
             &ws2.to_string(),
@@ -302,7 +302,7 @@ async fn board_set_cross_workspace_ignores_caller_pane_env_and_preserves_same_wo
     assert_eq!(
         mgr.lock()
             .unwrap()
-            .whiteboard_get(ws2, "explicit-valid")
+            .barn_get(ws2, "explicit-valid")
             .unwrap()
             .unwrap()
             .author_pane,
@@ -313,7 +313,7 @@ async fn board_set_cross_workspace_ignores_caller_pane_env_and_preserves_same_wo
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn board_set_cli_end_to_end_roundtrips_flag_like_values() {
+async fn barn_set_cli_end_to_end_roundtrips_flag_like_values() {
     let home = tempdir().unwrap();
     let mgr = Arc::new(Mutex::new(WorkspaceManager::new()));
     let (ws1, _) = {
@@ -325,7 +325,7 @@ async fn board_set_cli_end_to_end_roundtrips_flag_like_values() {
 
     let out = ProcessCommand::new(bin)
         .args([
-            "board",
+            "barn",
             "set",
             "--workspace",
             &ws1.to_string(),
@@ -342,19 +342,19 @@ async fn board_set_cli_end_to_end_roundtrips_flag_like_values() {
         .unwrap();
     assert!(
         out.status.success(),
-        "board set with --workspace in value failed: {}",
+        "barn set with --workspace in value failed: {}",
         String::from_utf8_lossy(&out.stderr)
     );
 
     let ls = ProcessCommand::new(bin)
-        .args(["board", "ls", "--workspace", &ws1.to_string(), "--json"])
+        .args(["barn", "ls", "--workspace", &ws1.to_string(), "--json"])
         .env("ZMUX_HOME", home.path())
         .output()
         .await
         .unwrap();
     assert!(
         ls.status.success(),
-        "board ls failed: {}",
+        "barn ls failed: {}",
         String::from_utf8_lossy(&ls.stderr)
     );
     let entries: serde_json::Value = serde_json::from_slice(&ls.stdout).unwrap();

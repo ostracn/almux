@@ -20,7 +20,7 @@ enum MenuItem {
     Zoom,
     Frosted,
     Zen,
-    Board,
+    Barn,
     Diff,
     Quit,
 }
@@ -82,9 +82,9 @@ const SECTIONS: [(&str, &[Row]); 4] = [
                 Some(AppShortcut::ToggleZen),
             ),
             (
-                MenuItem::Board,
-                "Workspace Whiteboard",
-                Some(AppShortcut::ToggleBoard),
+                MenuItem::Barn,
+                "Workspace Barn",
+                Some(AppShortcut::ToggleBarn),
             ),
             (
                 MenuItem::Diff,
@@ -107,7 +107,7 @@ impl ZmuxView {
             MenuItem::Zoom => self.toggle_zoom(cx),
             MenuItem::Frosted => self.toggle_frosted(window, cx),
             MenuItem::Zen => self.zen_mode = !self.zen_mode,
-            MenuItem::Board => self.show_board = !self.show_board,
+            MenuItem::Barn => self.show_barn = !self.show_barn,
             MenuItem::Diff => self.show_diff = !self.show_diff,
             MenuItem::Quit => cx.quit(),
         }
@@ -372,14 +372,14 @@ impl ZmuxView {
                     .child(
                         icon(
                             "▦",
-                            self.show_board,
-                            "tb-board",
-                            chord_tip("Whiteboard", Some(AppShortcut::ToggleBoard)),
+                            self.show_barn,
+                            "tb-barn",
+                            chord_tip("Barn", Some(AppShortcut::ToggleBarn)),
                         )
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(|this, _, _, cx| {
-                                this.show_board = !this.show_board;
+                                this.show_barn = !this.show_barn;
                                 cx.notify();
                             }),
                         ),

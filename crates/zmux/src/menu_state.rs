@@ -28,21 +28,21 @@ pub fn crumb_parts(name: &str, branch: &str) -> (String, String) {
 }
 
 /// What Escape closes first, topmost first: the dropdown menu, then the diff drawer (rightmost),
-/// then the board drawer. None means Escape goes to the terminal.
+/// then the barn drawer. None means Escape goes to the terminal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Layer {
     Menu,
     Diff,
-    Board,
+    Barn,
 }
 
-pub fn escape_layer(menu: bool, diff: bool, board: bool) -> Option<Layer> {
+pub fn escape_layer(menu: bool, diff: bool, barn: bool) -> Option<Layer> {
     if menu {
         Some(Layer::Menu)
     } else if diff {
         Some(Layer::Diff)
-    } else if board {
-        Some(Layer::Board)
+    } else if barn {
+        Some(Layer::Barn)
     } else {
         None
     }

@@ -8,7 +8,7 @@ fn feed_post_never_clobbers_a_hand_written_entry_under_feed_prefix() {
     let (ws, p) = mgr.create_workspace("w", PathBuf::from("."));
     for pinned in [true, false] {
         let key = format!("feed/{p}/{:010}", if pinned { 1 } else { 2 });
-        mgr.whiteboard_set(ws, key.clone(), "my note".into(), Some(p), pinned)
+        mgr.barn_set(ws, key.clone(), "my note".into(), Some(p), pinned)
             .unwrap();
     }
     for _ in 0..2 {
@@ -17,7 +17,7 @@ fn feed_post_never_clobbers_a_hand_written_entry_under_feed_prefix() {
     }
     for (n, pinned) in [(1, true), (2, false)] {
         let e = mgr
-            .whiteboard_get(ws, &format!("feed/{p}/{n:010}"))
+            .barn_get(ws, &format!("feed/{p}/{n:010}"))
             .unwrap()
             .unwrap();
         assert_eq!(e.value, "my note", "entry {n} overwritten");

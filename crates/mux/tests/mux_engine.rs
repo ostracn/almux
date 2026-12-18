@@ -259,7 +259,7 @@ fn workspace_manager_revision_tracks_mutations_and_ignores_reads() {
     let r2 = mgr.revision();
     assert!(r2 > r1);
 
-    mgr.whiteboard_set(ws, "k".into(), "v".into(), Some(p1), false)
+    mgr.barn_set(ws, "k".into(), "v".into(), Some(p1), false)
         .unwrap();
     assert!(mgr.revision() > r2);
 

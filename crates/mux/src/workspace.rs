@@ -3,14 +3,12 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+use crate::barn::{BarnEntry, MAX_BARN_ENTRIES, MAX_BARN_KEY_BYTES, MAX_BARN_VALUE_BYTES};
 use crate::git::GitSummary;
 use crate::mailbox::{
     cap_utf8, MailMessage, MailRecipient, MessageId, MAX_BODY_BYTES, MAX_MESSAGES_PER_WORKSPACE,
 };
 use crate::wake::Wake;
-use crate::whiteboard::{
-    WhiteboardEntry, MAX_WHITEBOARD_ENTRIES, MAX_WHITEBOARD_KEY_BYTES, MAX_WHITEBOARD_VALUE_BYTES,
-};
 
 pub type WorkspaceId = u64;
 pub type PaneId = u64;
@@ -256,7 +254,7 @@ pub struct Workspace {
     #[serde(default)]
     pub mailbox: VecDeque<MailMessage>,
     #[serde(default)]
-    pub whiteboard: BTreeMap<String, WhiteboardEntry>,
+    pub barn: BTreeMap<String, BarnEntry>,
 }
 
 impl Workspace {
@@ -282,7 +280,7 @@ pub struct WorkspaceManager {
     next_workspace_id: WorkspaceId,
     next_pane_id: PaneId,
     next_message_id: MessageId,
-    next_board_seq: u64,
+    next_barn_seq: u64,
     #[serde(skip)]
     feed_seq: BTreeMap<(WorkspaceId, PaneId), u64>,
     /// Keys created by `feed_post`; only these are ever replaced or evicted by the feed.
@@ -404,7 +402,7 @@ impl WorkspaceManager {
             panes,
             git: None,
             mailbox: VecDeque::new(),
-            whiteboard: BTreeMap::new(),
+            barn: BTreeMap::new(),
         };
         self.order.push(ws_id);
         self.workspaces.insert(ws_id, ws);
@@ -569,7 +567,7 @@ impl WorkspaceManager {
     }
 
     /// Move a pane (and its pty, which is keyed by the global pane id) to another workspace,
-    /// or into a new one. Whiteboard entries stay in the source workspace.
+    /// or into a new one. Barn entries stay in the source workspace.
     pub fn move_pane(
         &mut self,
         ws: WorkspaceId,
@@ -640,7 +638,7 @@ impl WorkspaceManager {
                     panes: BTreeMap::from([(pane, state)]),
                     git: None,
                     mailbox: VecDeque::new(),
-                    whiteboard: BTreeMap::new(),
+                    barn: BTreeMap::new(),
                 };
                 self.order.push(id);
                 self.workspaces.insert(id, new_ws);
@@ -893,34 +891,34 @@ impl WorkspaceManager {
             .unwrap_or(0)
     }
 
-    /// Write a board entry. The entry is hand-written from now on, even under a `feed/` key.
-    pub fn whiteboard_set(
+    /// Write a barn entry. The entry is hand-written from now on, even under a `feed/` key.
+    pub fn barn_set(
         &mut self,
         ws_id: WorkspaceId,
         key: String,
         value: String,
         author_pane: Option<PaneId>,
         pinned: bool,
-    ) -> Result<WhiteboardEntry, String> {
-        let entry = self.whiteboard_put(ws_id, key, value, author_pane, pinned)?;
+    ) -> Result<BarnEntry, String> {
+        let entry = self.barn_put(ws_id, key, value, author_pane, pinned)?;
         self.feed_owned.remove(&(ws_id, entry.key.clone()));
         Ok(entry)
     }
 
-    fn whiteboard_put(
+    fn barn_put(
         &mut self,
         ws_id: WorkspaceId,
         key: String,
         value: String,
         author_pane: Option<PaneId>,
         pinned: bool,
-    ) -> Result<WhiteboardEntry, String> {
+    ) -> Result<BarnEntry, String> {
         let trimmed_key = key.trim();
         if trimmed_key.is_empty() {
-            return Err("whiteboard key must not be empty".to_string());
+            return Err("barn key must not be empty".to_string());
         }
         if value.trim().is_empty() {
-            return Err("whiteboard value must not be empty".to_string());
+            return Err("barn value must not be empty".to_string());
         }
         let Some(ws) = self.workspaces.get_mut(&ws_id) else {
             return Err(format!("workspace {ws_id} not found"));
@@ -931,43 +929,40 @@ impl WorkspaceManager {
             }
         }
 
-        let norm_key = cap_utf8(trimmed_key.to_string(), MAX_WHITEBOARD_KEY_BYTES);
-        let norm_val = cap_utf8(value, MAX_WHITEBOARD_VALUE_BYTES);
+        let norm_key = cap_utf8(trimmed_key.to_string(), MAX_BARN_KEY_BYTES);
+        let norm_val = cap_utf8(value, MAX_BARN_VALUE_BYTES);
 
-        if !ws.whiteboard.contains_key(&norm_key) && ws.whiteboard.len() >= MAX_WHITEBOARD_ENTRIES {
+        if !ws.barn.contains_key(&norm_key) && ws.barn.len() >= MAX_BARN_ENTRIES {
             let victim = ws
-                .whiteboard
+                .barn
                 .values()
                 .filter(|e| !e.pinned)
                 .min_by_key(|e| (e.order_seq, e.key.clone()))
                 .map(|e| e.key.clone());
             match victim {
                 Some(old_key) => {
-                    ws.whiteboard.remove(&old_key);
+                    ws.barn.remove(&old_key);
                     self.feed_owned.remove(&(ws_id, old_key));
                 }
                 None => {
                     return Err(format!(
-                        "whiteboard in workspace {ws_id} is full ({MAX_WHITEBOARD_ENTRIES} pinned entries)"
+                        "barn in workspace {ws_id} is full ({MAX_BARN_ENTRIES} pinned entries)"
                     ));
                 }
             }
         }
 
-        self.next_board_seq += 1;
-        let revision = ws
-            .whiteboard
-            .get(&norm_key)
-            .map_or(1, |prev| prev.revision + 1);
-        let entry = WhiteboardEntry {
+        self.next_barn_seq += 1;
+        let revision = ws.barn.get(&norm_key).map_or(1, |prev| prev.revision + 1);
+        let entry = BarnEntry {
             key: norm_key.clone(),
             value: norm_val,
             author_pane,
             pinned,
             revision,
-            order_seq: self.next_board_seq,
+            order_seq: self.next_barn_seq,
         };
-        ws.whiteboard.insert(norm_key, entry.clone());
+        ws.barn.insert(norm_key, entry.clone());
         self.bump();
         Ok(entry)
     }
@@ -975,7 +970,7 @@ impl WorkspaceManager {
     /// Post a tool-use feed entry for `pane`. Returns `None` when the entry was dropped.
     ///
     /// Feed entries are tracked as owned: only they are replaced (same call id) or evicted
-    /// (oldest unpinned first when the board is full). A hand-written entry under a `feed/`
+    /// (oldest unpinned first when the barn is full). A hand-written entry under a `feed/`
     /// key is never overwritten, unpinned or evicted; a taken key is skipped. Counters live
     /// in memory only and are re-derived from existing keys.
     pub fn feed_post(
@@ -983,7 +978,7 @@ impl WorkspaceManager {
         ws_id: WorkspaceId,
         pane: PaneId,
         value: String,
-    ) -> Result<Option<WhiteboardEntry>, String> {
+    ) -> Result<Option<BarnEntry>, String> {
         let Some(ws) = self.workspaces.get_mut(&ws_id) else {
             return Err(format!("workspace {ws_id} not found"));
         };
@@ -996,9 +991,9 @@ impl WorkspaceManager {
         let prefix = format!("feed/{pane}/");
         let owned = &self.feed_owned;
         if let Some(call) = FeedCall::parse(&value) {
-            // Only this pane's feed keys are scanned (the board caps them anyway).
+            // Only this pane's feed keys are scanned (the barn caps them anyway).
             let found = ws
-                .whiteboard
+                .barn
                 .range(prefix.clone()..)
                 .take_while(|(k, _)| k.starts_with(&prefix))
                 .filter(|(k, _)| owned.contains(&(ws_id, (*k).clone())))
@@ -1007,16 +1002,16 @@ impl WorkspaceManager {
             if let Some((key, pinned, old)) = found {
                 // A late "requested" must not undo a finished outcome.
                 if old.is_some_and(|o| o.done) && !call.done {
-                    return Ok(ws.whiteboard.get(&key).cloned());
+                    return Ok(ws.barn.get(&key).cloned());
                 }
                 return self
-                    .whiteboard_put(ws_id, key, value, Some(pane), pinned)
+                    .barn_put(ws_id, key, value, Some(pane), pinned)
                     .map(Some);
             }
         }
-        if ws.whiteboard.len() >= MAX_WHITEBOARD_ENTRIES {
+        if ws.barn.len() >= MAX_BARN_ENTRIES {
             let victim = ws
-                .whiteboard
+                .barn
                 .values()
                 .filter(|e| !e.pinned && owned.contains(&(ws_id, e.key.clone())))
                 .min_by_key(|e| (e.order_seq, e.key.clone()))
@@ -1024,59 +1019,55 @@ impl WorkspaceManager {
             let Some(old_key) = victim else {
                 return Ok(None);
             };
-            ws.whiteboard.remove(&old_key);
+            ws.barn.remove(&old_key);
             self.feed_owned.remove(&(ws_id, old_key));
         }
         let seq = match self.feed_seq.get(&(ws_id, pane)) {
             Some(n) => *n,
             None => ws
-                .whiteboard
+                .barn
                 .range(prefix.clone()..)
                 .take_while(|(k, _)| k.starts_with(&prefix))
                 .filter_map(|(k, _)| k[prefix.len()..].parse::<u64>().ok())
                 .max()
                 .unwrap_or(0),
         };
-        // Skip keys somebody else holds; bounded so a hostile board cannot loop forever.
+        // Skip keys somebody else holds; bounded so a hostile barn cannot loop forever.
         let free = (1..=MAX_FEED_KEY_SKIPS)
             .map(|d| (seq + d, format!("{prefix}{:010}", seq + d)))
-            .find(|(_, k)| !ws.whiteboard.contains_key(k));
+            .find(|(_, k)| !ws.barn.contains_key(k));
         let Some((next, key)) = free else {
             return Ok(None);
         };
         self.feed_seq.insert((ws_id, pane), next);
-        let entry = self.whiteboard_put(ws_id, key.clone(), value, Some(pane), false)?;
+        let entry = self.barn_put(ws_id, key.clone(), value, Some(pane), false)?;
         self.feed_owned.insert((ws_id, key));
         Ok(Some(entry))
     }
 
-    pub fn whiteboard_get(
-        &self,
-        ws_id: WorkspaceId,
-        key: &str,
-    ) -> Result<Option<WhiteboardEntry>, String> {
+    pub fn barn_get(&self, ws_id: WorkspaceId, key: &str) -> Result<Option<BarnEntry>, String> {
         let Some(ws) = self.workspaces.get(&ws_id) else {
             return Err(format!("workspace {ws_id} not found"));
         };
-        let norm_key = cap_utf8(key.trim().to_string(), MAX_WHITEBOARD_KEY_BYTES);
-        Ok(ws.whiteboard.get(&norm_key).cloned())
+        let norm_key = cap_utf8(key.trim().to_string(), MAX_BARN_KEY_BYTES);
+        Ok(ws.barn.get(&norm_key).cloned())
     }
 
-    pub fn whiteboard_list(&self, ws_id: WorkspaceId) -> Result<Vec<WhiteboardEntry>, String> {
+    pub fn barn_list(&self, ws_id: WorkspaceId) -> Result<Vec<BarnEntry>, String> {
         let Some(ws) = self.workspaces.get(&ws_id) else {
             return Err(format!("workspace {ws_id} not found"));
         };
-        let mut entries: Vec<WhiteboardEntry> = ws.whiteboard.values().cloned().collect();
+        let mut entries: Vec<BarnEntry> = ws.barn.values().cloned().collect();
         entries.sort_by(|a, b| b.pinned.cmp(&a.pinned).then_with(|| a.key.cmp(&b.key)));
         Ok(entries)
     }
 
-    pub fn whiteboard_delete(&mut self, ws_id: WorkspaceId, key: &str) -> Result<bool, String> {
+    pub fn barn_delete(&mut self, ws_id: WorkspaceId, key: &str) -> Result<bool, String> {
         let Some(ws) = self.workspaces.get_mut(&ws_id) else {
             return Err(format!("workspace {ws_id} not found"));
         };
-        let norm_key = cap_utf8(key.trim().to_string(), MAX_WHITEBOARD_KEY_BYTES);
-        let removed = ws.whiteboard.remove(&norm_key).is_some();
+        let norm_key = cap_utf8(key.trim().to_string(), MAX_BARN_KEY_BYTES);
+        let removed = ws.barn.remove(&norm_key).is_some();
         self.feed_owned.remove(&(ws_id, norm_key));
         if removed {
             self.bump();
@@ -1084,12 +1075,12 @@ impl WorkspaceManager {
         Ok(removed)
     }
 
-    pub fn whiteboard_clear(&mut self, ws_id: WorkspaceId) -> Result<usize, String> {
+    pub fn barn_clear(&mut self, ws_id: WorkspaceId) -> Result<usize, String> {
         let Some(ws) = self.workspaces.get_mut(&ws_id) else {
             return Err(format!("workspace {ws_id} not found"));
         };
-        let removed = ws.whiteboard.len();
-        ws.whiteboard.clear();
+        let removed = ws.barn.len();
+        ws.barn.clear();
         self.feed_owned.retain(|(w, _)| *w != ws_id);
         if removed > 0 {
             self.bump();

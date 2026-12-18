@@ -73,9 +73,9 @@ async fn fixture() -> Fixture {
     }
 }
 
-fn board(f: &Fixture) -> Vec<String> {
+fn barn(f: &Fixture) -> Vec<String> {
     let m = f.manager.lock().unwrap();
-    m.whiteboard_list(f.ws)
+    m.barn_list(f.ws)
         .unwrap()
         .into_iter()
         .map(|e| format!("{} {}", e.key, e.value))
@@ -148,7 +148,7 @@ async fn agy_pre_then_post_collapse_into_one_ok_row() {
             String::from_utf8_lossy(&out.stderr)
         );
     }
-    let rows = board(&f);
+    let rows = barn(&f);
     assert_eq!(rows.len(), 1, "{rows:?}");
     assert!(rows[0].contains("run_command") && rows[0].contains("echo zmux-probe"));
     assert!(rows[0].contains(r#""outcome":"ok""#), "{rows:?}");
@@ -159,7 +159,7 @@ async fn agy_pre_then_post_collapse_into_one_ok_row() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn good_input_is_visible_via_board_ls_from_another_pane() {
+async fn good_input_is_visible_via_barn_ls_from_another_pane() {
     let f = fixture().await;
     let (out, _) = run_zmux(
         f.home.path(),
@@ -170,7 +170,7 @@ async fn good_input_is_visible_via_board_ls_from_another_pane() {
     assert_eq!(out.status.code(), Some(0));
     assert!(out.stdout.is_empty(), "hook must not write stdout");
     assert!(out.stderr.is_empty());
-    let (ls, _) = run_zmux(f.home.path(), &ids(f.ws, f.pane + 7), &["board", "ls"], b"");
+    let (ls, _) = run_zmux(f.home.path(), &ids(f.ws, f.pane + 7), &["barn", "ls"], b"");
     let text = String::from_utf8_lossy(&ls.stdout).to_string();
     assert!(text.contains("feed/") && text.contains("ls -la"), "{text}");
     assert!(text.contains("\"outcome\":\"ok\""), "{text}");
@@ -190,7 +190,7 @@ async fn malformed_input_posts_nothing_one_stderr_line_exit_zero() {
             String::from_utf8_lossy(&out.stderr)
         );
     }
-    assert!(board(&f).is_empty());
+    assert!(barn(&f).is_empty());
 }
 
 #[test]
@@ -238,7 +238,7 @@ async fn wrong_key_posts_nothing_and_exits_zero() {
     );
     assert_eq!(out.status.code(), Some(0));
     assert_eq!(stderr_lines(&out), 1);
-    assert!(board(&f).is_empty());
+    assert!(barn(&f).is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -254,7 +254,7 @@ async fn missing_env_or_unknown_pane_is_harmless() {
     let (out, _) = run_zmux(f.home.path(), &ids(f.ws, 999), &["hook"], GOOD.as_bytes());
     assert_eq!(out.status.code(), Some(0));
     assert_eq!(stderr_lines(&out), 1);
-    assert!(board(&f).is_empty());
+    assert!(barn(&f).is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -272,7 +272,7 @@ async fn oversized_stdin_is_cut_and_never_hangs() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn secrets_never_reach_the_board_or_stderr() {
+async fn secrets_never_reach_the_barn_or_stderr() {
     let f = fixture().await;
     let secret = ["abc123", "SECRETvalue"].concat();
     let cmd = format!(r#"curl -H \"Authorization: Bearer {secret}\" https://example.test"#);
@@ -289,7 +289,7 @@ async fn secrets_never_reach_the_board_or_stderr() {
     let (ls, _) = run_zmux(
         f.home.path(),
         &ids(f.ws, f.pane),
-        &["board", "ls", "--json"],
+        &["barn", "ls", "--json"],
         b"",
     );
     let text = String::from_utf8_lossy(&ls.stdout).to_string();
@@ -302,5 +302,5 @@ async fn secrets_never_reach_the_board_or_stderr() {
     let (out, _) = run_zmux(f.home.path(), &ids(f.ws, f.pane), &["hook"], bad.as_bytes());
     assert!(!String::from_utf8_lossy(&out.stderr).contains(&secret));
     assert!(!String::from_utf8_lossy(&out.stdout).contains(&secret));
-    assert!(board(&f).iter().all(|l| !l.contains(&secret)));
+    assert!(barn(&f).iter().all(|l| !l.contains(&secret)));
 }

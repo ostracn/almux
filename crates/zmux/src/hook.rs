@@ -1,4 +1,4 @@
-//! `zmux hook`: post one agent tool-use event to the workspace whiteboard.
+//! `zmux hook`: post one agent tool-use event to the workspace barn.
 //!
 //! This is an agent hook, so it must never block or fail the agent: every path
 //! ends in exit status 0, nothing goes to stdout, and the input is never echoed.

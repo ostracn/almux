@@ -1,4 +1,4 @@
-//! Pure view-model for a pane's inbox list in the board drawer.
+//! Pure view-model for a pane's inbox list in the barn drawer.
 use zmux_mux::mailbox::{MailMessage, MessageId};
 use zmux_mux::workspace::PaneId;
 
