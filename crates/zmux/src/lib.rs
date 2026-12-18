@@ -3,6 +3,7 @@ pub mod context_menu;
 pub mod gui;
 pub mod home;
 pub mod hook;
+pub mod hover;
 pub mod layout;
 pub mod links;
 pub mod logo;

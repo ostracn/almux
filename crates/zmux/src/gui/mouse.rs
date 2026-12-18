@@ -249,6 +249,7 @@ impl ZmuxView {
         cx.notify();
     }
 
+    /// Focus follows the mouse; never during a divider drag or a selection.
     pub(super) fn mouse_move(
         &mut self,
         pid: PaneId,
@@ -256,6 +257,19 @@ impl ZmuxView {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
+        let selecting = self.mouse.dragging || ev.pressed_button.is_some();
+        let active = {
+            let mgr = self.manager.lock().unwrap_or_else(|e| e.into_inner());
+            mgr.active_workspace_id()
+                .and_then(|id| mgr.workspace(id))
+                .map(|w| w.active_pane)
+        };
+        if active.is_some_and(|a| {
+            crate::hover::should_hover_focus(a, pid, self.is_dragging(), selecting)
+        }) {
+            self.focus_pane_by_id(pid);
+            cx.notify();
+        }
         let Some(pos) = self.pos_at(pid, ev.position, window) else {
             return;
         };

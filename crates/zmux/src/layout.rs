@@ -4,9 +4,10 @@ use zmux_mux::workspace::{PaneId, SplitAxis, SplitNode};
 
 const MIN_PANE_WIDTH_PX: f32 = 380.0;
 const MIN_PANE_HEIGHT_PX: f32 = 220.0;
-const PANE_HEADER_PX: f32 = 28.0;
+// Header is h(px(30)) at gui/pane_header.rs:37; the pane has border_1 top and bottom.
+const PANE_HEADER_PX: f32 = 30.0 + 2.0;
 const PANE_PADDING_PX: f32 = 16.0;
-const SPLIT_GAP_PX: f32 = 6.0;
+use crate::resize::GAP_PX as SPLIT_GAP_PX;
 const CELL_WIDTH_PX: f32 = 7.5;
 const CELL_HEIGHT_PX: f32 = 16.0;
 
@@ -72,5 +73,40 @@ fn walk(node: &SplitNode, width_px: f32, height_px: f32, out: &mut BTreeMap<Pane
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hsplit(a: PaneId, b: PaneId) -> SplitNode {
+        SplitNode::Split {
+            axis: SplitAxis::Horizontal,
+            ratio: 0.5,
+            first: Box::new(SplitNode::Leaf(a)),
+            second: Box::new(SplitNode::Leaf(b)),
+        }
+    }
+
+    #[test]
+    fn two_leaves_get_equal_cols() {
+        let m = compute_pane_grid_sizes(&hsplit(1, 2), 2.0 * 400.0 + SPLIT_GAP_PX, 760.0);
+        assert_eq!(m[&1], m[&2]);
+    }
+
+    #[test]
+    fn gap_is_subtracted_from_split() {
+        let w = 1500.0;
+        let m = compute_pane_grid_sizes(&hsplit(1, 2), w, 760.0);
+        let single = compute_pane_grid_sizes(&SplitNode::Leaf(9), (w - SPLIT_GAP_PX) / 2.0, 760.0);
+        assert_eq!(m[&1], single[&9]);
+        assert_eq!(m[&2], single[&9]);
+    }
+
+    #[test]
+    fn single_leaf_is_roomy() {
+        let m = compute_pane_grid_sizes(&SplitNode::Leaf(1), 1000.0, 760.0);
+        assert!(m[&1].0 >= 100 && m[&1].1 >= 35, "{:?}", m[&1]);
     }
 }
