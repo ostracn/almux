@@ -8,6 +8,7 @@ pub enum MenuAction {
     ClearSelection,
     SplitRight,
     SplitDown,
+    DetachPane,
     ClosePane,
 }
 
@@ -39,6 +40,13 @@ pub fn menu_entries(has_selection: bool) -> Vec<MenuEntry> {
         ),
         e(MenuAction::SplitRight, "Split Right", true, true),
         e(MenuAction::SplitDown, "Split Down", true, false),
+        // Always shown: the manager refuses the last pane and the GUI reports it.
+        e(
+            MenuAction::DetachPane,
+            "Detach to new workspace",
+            true,
+            false,
+        ),
         e(MenuAction::ClosePane, "Close Pane", true, false),
     ]
 }
@@ -78,6 +86,7 @@ mod tests {
                     MenuAction::ClearSelection,
                     MenuAction::SplitRight,
                     MenuAction::SplitDown,
+                    MenuAction::DetachPane,
                     MenuAction::ClosePane
                 ]
             );
@@ -86,6 +95,7 @@ mod tests {
                 MenuAction::SelectAll,
                 MenuAction::SplitRight,
                 MenuAction::SplitDown,
+                MenuAction::DetachPane,
                 MenuAction::ClosePane,
             ] {
                 assert!(enabled(&m, a));
