@@ -12,7 +12,10 @@ use crate::mailbox::{
 use crate::wake::Wake;
 use crate::whiteboard::Whiteboard;
 
+mod lineage;
 mod whiteboard_ops;
+
+pub use lineage::AgentLimits;
 
 pub type WorkspaceId = u64;
 pub type PaneId = u64;
@@ -63,6 +66,9 @@ pub struct PaneState {
     #[serde(default)]
     pub start_cwd: PathBuf,
     pub agent: Option<AgentKind>,
+    /// Pane that launched this one through an agent tool call; None for GUI/CLI panes.
+    #[serde(default)]
+    pub spawned_by: Option<PaneId>,
     pub notification: Option<Notification>,
     pub listening_ports: Vec<u16>,
     pub alive: bool,
@@ -387,6 +393,7 @@ impl WorkspaceManager {
             cwd: cwd.clone(),
             start_cwd: cwd.clone(),
             agent: None,
+            spawned_by: None,
             notification: None,
             listening_ports: Vec::new(),
             alive: true,
@@ -474,6 +481,7 @@ impl WorkspaceManager {
                 cwd: source.cwd,
                 start_cwd: source.start_cwd,
                 agent: None,
+                spawned_by: None,
                 notification: None,
                 listening_ports: Vec::new(),
                 alive: true,
@@ -540,6 +548,10 @@ impl WorkspaceManager {
         if matches!(ws.layout.remove_leaf(pane_id), RemoveOutcome::NotFound) {
             return Err(format!("pane {pane_id} missing from layout"));
         }
+        self.reparent_children(ws_id, pane_id);
+        let Some(ws) = self.workspaces.get_mut(&ws_id) else {
+            return Err(format!("workspace {ws_id} not found"));
+        };
         ws.panes.remove(&pane_id);
         ws.purge_pane_mail(pane_id);
         if ws.active_pane == pane_id {

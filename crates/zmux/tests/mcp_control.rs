@@ -17,9 +17,16 @@ use zmux_mux::workspace::{PaneId, SplitAxis, WorkspaceManager};
 
 async fn rpc(home: &Path, tier: Tier, method: &str, params: Value) -> Value {
     let req = json!({"jsonrpc":"2.0","id":1,"method":method,"params":params});
-    let s = handle_line_with(home, &req.to_string(), &McpOptions { tools: tier })
-        .await
-        .expect("a response");
+    let s = handle_line_with(
+        home,
+        &req.to_string(),
+        &McpOptions {
+            tools: tier,
+            ..McpOptions::default()
+        },
+    )
+    .await
+    .expect("a response");
     serde_json::from_str(&s).expect("response is json")
 }
 
@@ -57,13 +64,25 @@ async fn tier_tool_lists_are_exact() {
         names(&[
             &TOOLS,
             &["ws_list", "pane_list"],
-            &["ws_new", "pane_split", "pane_focus", "ws_rename"]
+            &[
+                "ws_new",
+                "pane_split",
+                "pane_focus",
+                "ws_rename",
+                "pane_close"
+            ]
         ])
     );
     assert_eq!(READ_TOOLS, ["ws_list", "pane_list"]);
     assert_eq!(
         LAYOUT_TOOLS,
-        ["ws_new", "pane_split", "pane_focus", "ws_rename"]
+        [
+            "ws_new",
+            "pane_split",
+            "pane_focus",
+            "ws_rename",
+            "pane_close"
+        ]
     );
 }
 
@@ -75,6 +94,7 @@ async fn layout_tool_on_base_tier_is_unknown_and_server_survives() {
         (Tier::Base, "pane_split"),
         (Tier::Base, "pane_focus"),
         (Tier::Base, "ws_rename"),
+        (Tier::Base, "pane_close"),
         (Tier::Base, "ws_list"),
         (Tier::Read, "ws_rename"),
     ] {
