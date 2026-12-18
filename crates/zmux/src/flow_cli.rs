@@ -5,7 +5,7 @@ use zmux_flow::validate::{load, secret_warnings};
 use zmux_mux::flow_api::FlowRequest;
 use zmux_mux::ipc::{IpcClient, IpcCommand, IpcResponse};
 
-pub const FLOW_USAGE: &str = "usage: zmux flow run <name> [--workspace <ws>] | zmux flow list [--runs] | zmux flow validate <file> | zmux flow handoff <flow> [--prompt-file <file>] | zmux flow report --status <label> [--verdict <v>] [--pane <pane>] [--run <id>] | zmux flow stop <run> | zmux flow trust <name> [--workspace <ws>] | zmux flow enable <name> [--workspace <ws>] [--off]";
+pub const FLOW_USAGE: &str = "usage: zmux flow run <name> [--workspace <ws>] | zmux flow list [--runs] | zmux flow validate <file> | zmux flow handoff <flow> [--prompt-file <file>] | zmux flow report --status <label> [--verdict <v>] [--pane <pane>] [--run <id>] | zmux flow stop <run> | zmux flow trust <name> [--workspace <ws>] | zmux flow enable <name> [--workspace <ws>] [--off] | zmux flow mail <flow> [--workspace <ws>] [--from <pane>] [--subject <t>] <body>";
 
 const MAX_HANDOFF: usize = 16384;
 
@@ -34,6 +34,13 @@ pub enum FlowCmd {
     },
     Stop {
         run: u64,
+    },
+    Mail {
+        flow: String,
+        workspace_id: Option<u64>,
+        from_pane: Option<u64>,
+        subject: Option<String>,
+        body: String,
     },
     Trust {
         name: String,
@@ -142,6 +149,7 @@ pub fn parse(rest: &[&str]) -> Result<FlowCmd, String> {
                 run: val_num(&vals, "--run")?,
             })
         }
+        "mail" => parse_mail(args),
         "stop" => {
             let (pos, _, _) = split(args, true, &[], &[])?;
             Ok(FlowCmd::Stop {
@@ -150,6 +158,38 @@ pub fn parse(rest: &[&str]) -> Result<FlowCmd, String> {
         }
         _ => Err(usage()),
     }
+}
+
+/// `mail <flow> [flags] <body words...>`: flags come before the body, which is the remaining words.
+fn parse_mail(args: &[&str]) -> Result<FlowCmd, String> {
+    let (flow, mut it) = match args.split_first() {
+        Some((f, r)) if !f.starts_with("--") => (f.to_string(), r.iter()),
+        _ => return Err(usage()),
+    };
+    let (mut ws, mut from, mut subject) = (None, None, None);
+    let mut body = Vec::new();
+    while let Some(w) = it.next() {
+        match *w {
+            "--workspace" => ws = Some(num(it.next().ok_or_else(usage)?)?),
+            "--from" => from = Some(num(it.next().ok_or_else(usage)?)?),
+            "--subject" => subject = Some(it.next().ok_or_else(usage)?.to_string()),
+            _ => {
+                body.push(*w);
+                body.extend(it.by_ref());
+            }
+        }
+    }
+    let body = body.join(" ");
+    if body.trim().is_empty() {
+        return Err(usage());
+    }
+    Ok(FlowCmd::Mail {
+        flow,
+        workspace_id: ws,
+        from_pane: from,
+        subject,
+        body,
+    })
 }
 
 pub fn validate_file(path: &Path) -> Result<String, String> {
@@ -219,6 +259,20 @@ pub async fn run(home: &Path, cmd: &FlowCmd, env_pane: Option<String>) -> Result
             verdict: verdict.clone(),
         },
         FlowCmd::Stop { run } => FlowRequest::Stop { run: *run },
+        FlowCmd::Mail {
+            flow,
+            workspace_id,
+            from_pane,
+            subject,
+            body,
+        } => FlowRequest::Mail {
+            flow: flow.clone(),
+            workspace_id: *workspace_id,
+            from_pane: from_pane
+                .or_else(|| env_pane.as_deref().and_then(|s| s.trim().parse().ok())),
+            subject: subject.clone(),
+            body: body.clone(),
+        },
         FlowCmd::Trust { name, workspace_id } => FlowRequest::Trust {
             name: name.clone(),
             workspace_id: *workspace_id,
@@ -331,6 +385,38 @@ mod tests {
                 enabled: false
             }
         );
+    }
+
+    #[test]
+    fn parse_mail_forms() {
+        let m = |flow: &str, ws, from, subject: Option<&str>, body: &str| FlowCmd::Mail {
+            flow: flow.into(),
+            workspace_id: ws,
+            from_pane: from,
+            subject: subject.map(Into::into),
+            body: body.into(),
+        };
+        assert_eq!(
+            p("mail f hello there").unwrap(),
+            m("f", None, None, None, "hello there")
+        );
+        assert_eq!(
+            p("mail f --workspace 2 --from 3 --subject s hi all --x").unwrap(),
+            m("f", Some(2), Some(3), Some("s"), "hi all --x")
+        );
+        for bad in [
+            "mail",
+            "mail f",
+            "mail --from 1 hi",
+            "mail f --subject s",
+            "mail f --from x hi",
+            "mail f --workspace x hi",
+            "mail f --from",
+            "mail f --subject",
+        ] {
+            assert_eq!(p(bad), Err(FLOW_USAGE.to_string()), "{bad}");
+        }
+        assert_eq!(parse(&["mail", "f", " ", ""]), Err(FLOW_USAGE.to_string()));
     }
 
     #[test]

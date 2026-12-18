@@ -481,6 +481,18 @@ impl WorkspaceManager {
         Ok(())
     }
 
+    pub fn clear_pane_launch(&mut self, ws_id: WorkspaceId, pane_id: PaneId) -> Result<(), String> {
+        let Some(ws) = self.workspaces.get_mut(&ws_id) else {
+            return Err(format!("workspace {ws_id} not found"));
+        };
+        let Some(pane) = ws.panes.get_mut(&pane_id) else {
+            return Err(format!("pane {pane_id} not found in workspace {ws_id}"));
+        };
+        pane.launch = None;
+        self.bump();
+        Ok(())
+    }
+
     pub fn pane_launch(&self, ws_id: WorkspaceId, pane_id: PaneId) -> Option<&LaunchSpec> {
         self.workspaces
             .get(&ws_id)?
@@ -1058,6 +1070,21 @@ mod tests {
         assert!(m.set_pane_launch(99, p, spec()).is_err());
         assert!(m.set_pane_launch(ws, 99, spec()).is_err());
         assert_eq!(m.pane_launch(99, p), None);
+    }
+
+    #[test]
+    fn clear_launch_behaviour() {
+        let mut m = WorkspaceManager::new();
+        let (ws, p) = m.create_workspace("w", PathBuf::from("."));
+        let q = m.split_pane(ws, p, SplitAxis::Horizontal).unwrap();
+        assert!(m.clear_pane_launch(ws, p).is_ok());
+        m.set_pane_launch(ws, p, spec()).unwrap();
+        m.set_pane_launch(ws, q, spec()).unwrap();
+        m.clear_pane_launch(ws, p).unwrap();
+        assert_eq!(m.pane_launch(ws, p), None);
+        assert_eq!(m.pane_launch(ws, q), Some(&spec()));
+        assert!(m.clear_pane_launch(99, p).is_err());
+        assert!(m.clear_pane_launch(ws, 99).is_err());
     }
 
     #[test]

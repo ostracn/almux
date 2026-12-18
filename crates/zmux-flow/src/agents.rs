@@ -31,7 +31,8 @@ fn strs(v: &[&str]) -> Vec<String> {
 }
 
 impl AgentTable {
-    /// claude, codex and agy, from each CLI's own --help.
+    /// claude, codex and agy, from each CLI's own --help. All three support headless:
+    /// claude `-p`, codex `exec`, agy `--print`.
     pub fn builtin() -> AgentTable {
         let mut m = BTreeMap::new();
         m.insert(
@@ -43,7 +44,7 @@ impl AgentTable {
                 effort_flag: Some("--effort".into()),
                 efforts: strs(&["low", "medium", "high", "xhigh", "max"]),
                 prompt_flag: None,
-                headless_flag: None,
+                headless_flag: Some("-p".into()),
             },
         );
         m.insert(
@@ -55,7 +56,7 @@ impl AgentTable {
                 effort_flag: None,
                 efforts: vec![],
                 prompt_flag: None,
-                headless_flag: None,
+                headless_flag: Some("exec".into()),
             },
         );
         m.insert(
@@ -224,10 +225,17 @@ mod tests {
     #[test]
     fn headless_unsupported_errors() {
         let t = AgentTable::builtin();
-        for n in ["claude", "codex"] {
-            let e = t.command(n, None, None, Some("x"), true).unwrap_err();
-            assert!(e.contains("headless"), "{e}");
-        }
+        let (_, a) = t
+            .command("claude", Some("m"), None, Some("hi"), true)
+            .unwrap();
+        assert_eq!(a, v(&["--model", "m", "-p", "hi"]));
+        let (_, a) = t
+            .command("codex", Some("m"), None, Some("hi"), true)
+            .unwrap();
+        assert_eq!(a, v(&["-m", "m", "exec", "hi"]));
+        let t = t.with_overrides("bare: {program: bare}").unwrap();
+        let e = t.command("bare", None, None, Some("x"), true).unwrap_err();
+        assert_eq!(e, "agent 'bare' has no headless option");
     }
 
     #[test]
@@ -297,7 +305,9 @@ mod tests {
         assert!(check_step(&t, &step("{name: a, mail: {to: x, body: hi}}")).is_ok());
         let e = check_step(&t, &step("{name: a, agent: codex, effort: low}")).unwrap_err();
         assert_eq!(e, "step 'a': agent 'codex' has no effort option");
-        assert!(check_step(&t, &step("{name: a, agent: claude, headless: true}")).is_err());
+        assert!(check_step(&t, &step("{name: a, agent: claude, headless: true}")).is_ok());
+        let t2 = t.clone().with_overrides("bare: {program: bare}").unwrap();
+        assert!(check_step(&t2, &step("{name: a, agent: bare, headless: true}")).is_err());
         assert!(check_step(&t, &step("{name: a, agent: zzz}")).is_err());
     }
 }

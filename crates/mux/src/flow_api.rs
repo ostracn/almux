@@ -33,6 +33,13 @@ pub enum FlowRequest {
         workspace_id: Option<u64>,
         enabled: bool,
     },
+    Mail {
+        flow: String,
+        workspace_id: Option<u64>,
+        from_pane: Option<u64>,
+        subject: Option<String>,
+        body: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -116,6 +123,13 @@ mod tests {
                 workspace_id: Some(2),
                 enabled: false,
             },
+            FlowRequest::Mail {
+                flow: "f".into(),
+                workspace_id: Some(1),
+                from_pane: None,
+                subject: Some("s".into()),
+                body: "b".into(),
+            },
         ];
         for r in all {
             let s = serde_json::to_string(&r).unwrap();
@@ -151,6 +165,17 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&e).unwrap(),
             r#"{"kind":"enable","name":"a","workspace_id":2,"enabled":true}"#
+        );
+        let m = FlowRequest::Mail {
+            flow: "f".into(),
+            workspace_id: Some(1),
+            from_pane: Some(2),
+            subject: Some("s".into()),
+            body: "b".into(),
+        };
+        assert_eq!(
+            serde_json::to_string(&m).unwrap(),
+            r#"{"kind":"mail","flow":"f","workspace_id":1,"from_pane":2,"subject":"s","body":"b"}"#
         );
     }
 

@@ -67,6 +67,7 @@ pub struct RunInfo {
     pub workspace: u64,
     pub step: Option<String>,
     pub state: RunState,
+    pub last: Option<String>,
 }
 
 /// What the current step of a run is waiting on.
@@ -95,6 +96,7 @@ struct Rec {
     state: RunState,
     panes: BTreeMap<String, PaneRef>,
     trigger_pane: Option<String>,
+    last: Option<String>,
 }
 
 struct Env<'a> {
@@ -269,14 +271,32 @@ fn drive(
             }
             Err(r) => {
                 rec.cur = None;
+                note_last(rec, &r);
                 action = rec.engine.on_step_end(&r, now.saturating_sub(rec.began));
             }
         }
     }
 }
 
+/// Remember a one-line summary of the step that just ended (raw; the host redacts).
+fn note_last(rec: &mut Rec, r: &StepResult) {
+    let out = r.output.split_whitespace().collect::<Vec<_>>().join(" ");
+    let out = match out.char_indices().nth(160) {
+        Some((i, _)) => format!("{}...", &out[..i]),
+        None => out,
+    };
+    rec.last = Some(format!(
+        "{} label={} exit={}: {}",
+        rec.engine.current_step().unwrap_or("?"),
+        r.label.as_deref().unwrap_or("none"),
+        r.exit.map_or("?".into(), |c| c.to_string()),
+        out
+    ));
+}
+
 fn end_step(rec: &mut Rec, env: &mut Env, now: Duration, r: StepResult) {
     rec.cur = None;
+    note_last(rec, &r);
     let a = rec.engine.on_step_end(&r, now.saturating_sub(rec.began));
     drive(rec, env, now, a, None);
 }
@@ -335,6 +355,7 @@ impl Runner {
             state: RunState::Running,
             panes: BTreeMap::new(),
             trigger_pane,
+            last: None,
         };
         let mut env = Env {
             agents: &self.agents,
@@ -513,6 +534,7 @@ impl Runner {
                 None
             },
             state: r.state.clone(),
+            last: r.last.clone(),
         };
         let (a, e): (Vec<&Rec>, Vec<&Rec>) = self.recs.iter().partition(|r| active(r));
         a.into_iter().chain(e).map(info).collect()
@@ -923,6 +945,89 @@ steps:
         exited(&mut f, 1, 0, "");
         r.tick(S, &mut f);
         assert_eq!(ended(&r, id), (false, "pane cap".into()));
+    }
+
+    fn last_of(r: &Runner, id: RunId) -> Option<String> {
+        r.runs()
+            .into_iter()
+            .find(|i| i.id == id)
+            .and_then(|i| i.last)
+    }
+
+    #[test]
+    fn last_summary_exit_timeout_collapse_latest() {
+        let (mut r, mut f) = (runner(), Fake::default());
+        let id = go(
+            &mut r,
+            &mut f,
+            "steps:\n  - {name: a, headless: true, program: sh, rules: [{next: fail}]}\n",
+        );
+        assert_eq!(last_of(&r, id), None);
+        f.head_obs.insert(
+            1,
+            HeadlessObs {
+                done: true,
+                exit_code: Some(1),
+                output: "boom".into(),
+            },
+        );
+        r.tick(S, &mut f);
+        let l = last_of(&r, id).unwrap();
+        assert!(
+            l.starts_with("a ") && l.contains("exit=1") && l.ends_with(": boom"),
+            "{l}"
+        );
+
+        let id = go(
+            &mut r,
+            &mut f,
+            "steps:\n  - {name: t, program: sh, ends: {timeout: 5s}, rules: [{next: fail}]}\n",
+        );
+        r.tick(6 * S, &mut f);
+        let l = last_of(&r, id).unwrap();
+        assert!(l.contains("label=timeout") && l.contains("exit=?"), "{l}");
+
+        let id = go(
+            &mut r,
+            &mut f,
+            "steps:\n  - {name: m, headless: true, program: sh, rules: [{next: fail}]}\n",
+        );
+        let long = format!("a\n\n  b\t{}", "x".repeat(300));
+        f.head_obs.insert(
+            f.next,
+            HeadlessObs {
+                done: true,
+                exit_code: Some(0),
+                output: long,
+            },
+        );
+        r.tick(S, &mut f);
+        let l = last_of(&r, id).unwrap();
+        let out = l.split_once(": ").unwrap().1;
+        assert!(
+            out.starts_with("a b x") && out.ends_with("...") && out.len() == 163,
+            "{l}"
+        );
+
+        let id = go(
+            &mut r,
+            &mut f,
+            "steps:
+  - {name: one, mail: {to: x, body: b}, rules: [{next: two}]}
+  - {name: two, headless: true, program: sh, rules: [{next: end}]}
+",
+        );
+        assert!(last_of(&r, id).unwrap().starts_with("one "));
+        f.head_obs.insert(
+            f.next,
+            HeadlessObs {
+                done: true,
+                exit_code: Some(0),
+                output: "fin".into(),
+            },
+        );
+        r.tick(S, &mut f);
+        assert!(last_of(&r, id).unwrap().starts_with("two "));
     }
 
     #[test]

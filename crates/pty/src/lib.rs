@@ -110,7 +110,10 @@ impl PtySession {
             })
             .map_err(|e| format!("open pty: {e}"))?;
 
-        let program = config.program.unwrap_or_else(default_shell);
+        let program = match config.program {
+            Some(p) => resolve_program(&p),
+            None => default_shell(),
+        };
         let mut cmd = CommandBuilder::new(&program);
         for arg in &config.args {
             cmd.arg(arg);
@@ -533,5 +536,93 @@ fn default_shell() -> String {
     #[cfg(not(windows))]
     {
         std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".to_string())
+    }
+}
+
+/// Resolve a bare program name to a full path via PATH and PATHEXT (Windows only).
+pub fn resolve_program(program: &str) -> String {
+    if !cfg!(windows) {
+        return program.to_string();
+    }
+    let path = std::env::var("PATH").unwrap_or_default();
+    let pathext = std::env::var("PATHEXT").unwrap_or_default();
+    resolve_in(program, &path, &pathext, &|p| p.exists())
+}
+
+/// The search behind `resolve_program`; touches the OS only through `exists`.
+pub fn resolve_in(
+    program: &str,
+    path_var: &str,
+    pathext: &str,
+    exists: &dyn Fn(&std::path::Path) -> bool,
+) -> String {
+    if program.contains(['/', '\\', ':']) {
+        return program.to_string();
+    }
+    let lower = program.to_ascii_lowercase();
+    let has_ext = [".exe", ".com", ".bat", ".cmd"]
+        .iter()
+        .any(|e| lower.ends_with(e));
+    let default_exts = ".COM;.EXE;.BAT;.CMD";
+    let exts: Vec<&str> = if has_ext {
+        vec![""]
+    } else {
+        let src = if pathext.is_empty() {
+            default_exts
+        } else {
+            pathext
+        };
+        src.split(';').filter(|e| !e.is_empty()).collect()
+    };
+    for dir in path_var.split(';').filter(|d| !d.is_empty()) {
+        for ext in &exts {
+            let cand = std::path::Path::new(dir).join(format!("{program}{ext}"));
+            if exists(&cand) {
+                return cand.to_string_lossy().into_owned();
+            }
+        }
+    }
+    program.to_string()
+}
+
+#[cfg(test)]
+mod resolve_tests {
+    use super::resolve_in;
+    use std::path::Path;
+
+    fn run(prog: &str, path: &str, ext: &str, have: &[&str]) -> String {
+        resolve_in(prog, path, ext, &|p: &Path| {
+            have.iter()
+                .any(|h| Path::new(h) == Path::new(&p.to_string_lossy().to_lowercase()))
+        })
+    }
+
+    #[test]
+    fn table() {
+        let ext = ".com;.exe;.cmd";
+        let both = ["d1/codex.exe", "d1/codex.cmd"];
+        assert_eq!(
+            run("codex", "d1", ext, &both),
+            Path::new("d1").join("codex.exe").to_string_lossy()
+        );
+        assert_eq!(
+            run("codex", "d1", ext, &["d1/codex.cmd"]),
+            Path::new("d1").join("codex.cmd").to_string_lossy()
+        );
+        assert_eq!(run("C:\\x\\codex", "d1", ext, &both), "C:\\x\\codex");
+        assert_eq!(
+            run("codex.cmd", "d1", ext, &["d1/codex.cmd"]),
+            Path::new("d1").join("codex.cmd").to_string_lossy()
+        );
+        assert_eq!(run("CODEX.CMD", "d1", ext, &[]), "CODEX.CMD");
+        assert_eq!(run("nope", "d1", ext, &both), "nope");
+        assert_eq!(
+            run("codex", ";;d1;", ext, &["d1/codex.cmd"]),
+            Path::new("d1").join("codex.cmd").to_string_lossy()
+        );
+        assert_eq!(
+            run("codex", "d1", "", &["d1/codex.bat"]),
+            Path::new("d1").join("codex.BAT").to_string_lossy()
+        );
     }
 }

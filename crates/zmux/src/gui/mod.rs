@@ -5,6 +5,7 @@ mod menu;
 mod mouse;
 use mouse::wire_pane_mouse;
 mod flow_host;
+mod flow_offer;
 mod pane_header;
 mod pane_io;
 mod panels;
@@ -53,10 +54,13 @@ pub(super) struct ZmuxView {
     home: PathBuf,
     pub(super) manager: Arc<Mutex<WorkspaceManager>>,
     pub(super) ptys: Arc<Mutex<BTreeMap<PaneId, PtySession>>>,
+    /// Panes whose process failed to start; never retried until the pane closes.
+    pub(super) spawn_failures: Arc<Mutex<BTreeMap<PaneId, String>>>,
     pub(super) show_board: bool,
     pub(super) feed_filter: Option<u64>,
     pub(super) show_diff: bool,
     pub(super) show_palette: bool,
+    pub(super) offer: Option<flow_offer::OfferState>,
     pub(super) show_menu: bool,
     pub(super) show_sidebar: bool,
     pub(super) sync_input: bool,
@@ -127,8 +131,10 @@ impl ZmuxView {
         let manager = Arc::new(Mutex::new(mgr));
         let ptys = Arc::new(Mutex::new(ptys));
 
+        let spawn_failures = Arc::new(Mutex::new(BTreeMap::new()));
         let io: Arc<dyn PaneIo> = Arc::new(pane_io::GuiPaneIo {
             ptys: Arc::clone(&ptys),
+            failures: Arc::clone(&spawn_failures),
         });
         let flow = flow_host::FlowHost::new(
             home.clone(),
@@ -193,10 +199,12 @@ impl ZmuxView {
             home,
             manager,
             ptys,
+            spawn_failures,
             show_board: false,
             feed_filter: None,
             show_diff: false,
             show_palette: false,
+            offer: None,
             show_menu: false,
             show_sidebar: true,
             sync_input: false,
@@ -242,12 +250,34 @@ impl ZmuxView {
             dirty = true;
         }
 
+        // a non-keep-open launch that has exited falls back to a plain shell
+        let exited: Vec<(WorkspaceId, PaneId)> = mgr
+            .workspaces()
+            .iter()
+            .flat_map(|ws| ws.panes.keys().map(move |&pid| (ws.id, pid)))
+            .filter(|&(ws, pid)| {
+                mgr.pane_launch(ws, pid).is_some_and(|l| !l.keep_open)
+                    && ptys.get(&pid).is_some_and(|s| s.exit_code().is_some())
+            })
+            .collect();
+        for (ws, pid) in exited {
+            ptys.remove(&pid);
+            self.last_pty_gens.remove(&pid);
+            self.cached_snapshots.remove(&pid);
+            let _ = mgr.clear_pane_launch(ws, pid);
+            dirty = true;
+        }
+
+        let mut failures = self
+            .spawn_failures
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let mut missing = Vec::new();
         let mut live_ids = std::collections::HashSet::new();
         for ws in mgr.workspaces() {
             for (&pid, pane) in &ws.panes {
                 live_ids.insert(pid);
-                if !ptys.contains_key(&pid) {
+                if !ptys.contains_key(&pid) && !failures.contains_key(&pid) {
                     missing.push((
                         ws.id,
                         pid,
@@ -269,6 +299,7 @@ impl ZmuxView {
             self.last_pty_sizes.remove(&pid);
             self.last_activity.remove(&pid);
             self.cached_snapshots.remove(&pid);
+            failures.remove(&pid);
             if self.zoomed_pane == Some(pid) {
                 self.zoomed_pane = None;
             }
@@ -286,11 +317,22 @@ impl ZmuxView {
                 ..Default::default()
             };
             pane_io::apply_launch(&mut cfg, launch.as_ref());
-            if let Ok(session) = PtySession::spawn(cfg) {
-                self.last_pty_gens.insert(pid, session.generation());
-                ptys.insert(pid, session);
-                dirty = true;
+            let program = launch
+                .as_ref()
+                .map_or("shell", |l| l.program.as_str())
+                .to_string();
+            match PtySession::spawn(cfg) {
+                Ok(session) => {
+                    self.last_pty_gens.insert(pid, session.generation());
+                    ptys.insert(pid, session);
+                }
+                Err(err) => {
+                    let msg = format!("could not start {program}: {err}");
+                    failures.insert(pid, msg.clone());
+                    let _ = mgr.notify_pane(ws_id, pid, Some("could not start".into()), msg);
+                }
             }
+            dirty = true;
         }
 
         let mut cwd_reports = Vec::new();
@@ -453,6 +495,7 @@ impl ZmuxView {
         }
         drop(mgr);
         self.flow.workspace_created(ws_id);
+        self.open_flow_offer(ws_id, cx);
         self.poll_dirty_events();
         window.focus(&self.focus_handle, cx);
         cx.notify();
@@ -481,6 +524,7 @@ impl ZmuxView {
         }
         drop(mgr);
         self.flow.workspace_created(ws_id);
+        self.open_flow_offer(ws_id, cx);
         self.poll_dirty_events();
         window.focus(&self.focus_handle, cx);
         cx.notify();
@@ -818,6 +862,9 @@ impl ZmuxView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.offer.is_some() && self.handle_offer_key(event, cx) {
+            return;
+        }
         let armed = leader_live(self.leader_armed, Instant::now());
         if !armed {
             self.leader_armed = None; // a stale arm must never swallow a key
@@ -1351,6 +1398,9 @@ impl Render for ZmuxView {
         }
         if let Some(menu) = self.render_context_menu(cx) {
             root = root.child(menu);
+        }
+        if self.offer.is_some() {
+            root = root.child(self.render_flow_offer_overlay(cx));
         }
 
         root

@@ -110,6 +110,7 @@ zmux flow report --status <label> [--verdict <v>] [--pane <pane>] [--run N]   # 
 zmux flow stop N                                                     # Stop a run
 zmux flow trust <name> [--workspace <ws>]                            # Approve a project flow as it is now
 zmux flow enable <name> [--workspace <ws>] [--off]                   # Turn an offered flow on or off for a workspace
+zmux flow mail <flow> [--workspace <ws>] [--from <pane>] [--subject <t>] <body>   # Start a flow from a mail trigger, the body becomes its hand-off
 zmux hook --gate [--wait <t>]                                        # Pre-tool hook that a flow can hold and deny
 zmux diff [path]                                                  # Inspect git diff without requiring GUI
 zmux hook [--json]                                                # Agent hook: post a tool use from stdin to the whiteboard (always exits 0; --json prints {})
@@ -211,7 +212,7 @@ steps:
       - next: implement
 ```
 
-Not wired yet: the mail trigger (it parses and validates but nothing delivers mail to a flow), a picker shown when a workspace is created (use `zmux flow enable`), and respawning a shell when a pane started without `--keep-open` ends.
+A flow marked `offer: true` is offered in a checkbox picker when a workspace is created (it is not remembered in a workspace file). `zmux flow mail` starts a flow whose mail trigger matches. A pane started without `--keep-open` is replaced by a plain shell when its program ends. Interactive agents (claude, codex, agy) may show a trust or hooks prompt on first start in a folder; a flow step waits on it until its timeout.
 
 ## Not built yet
 
