@@ -7,11 +7,12 @@ use std::time::Duration;
 
 use serde_json::{json, Map, Value};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt};
+use zmux_mux::ipc::{IpcClient, IpcCommand, IpcResponse};
 use zmux_mux::mailbox::MailRecipient;
 
 use crate::board_cli::BoardCommand;
 use crate::cli::{resolve_ws, run_ipc_command, Command};
-use zmux_mux::workspace::SplitAxis;
+use zmux_mux::workspace::{AgentLimits, SplitAxis};
 
 pub const TOOLS: [&str; 8] = [
     "mail_send",
@@ -25,7 +26,13 @@ pub const TOOLS: [&str; 8] = [
 ];
 
 pub const READ_TOOLS: [&str; 2] = ["ws_list", "pane_list"];
-pub const LAYOUT_TOOLS: [&str; 4] = ["ws_new", "pane_split", "pane_focus", "ws_rename"];
+pub const LAYOUT_TOOLS: [&str; 5] = [
+    "ws_new",
+    "pane_split",
+    "pane_focus",
+    "ws_rename",
+    "pane_close",
+];
 
 /// Tool level chosen at registration; each level includes the ones before it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
@@ -48,21 +55,54 @@ impl Tier {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct McpOptions {
     pub tools: Tier,
+    pub max_panes: usize,
+    pub max_depth: usize,
 }
 
-const MCP_USAGE: &str = "usage: zmux mcp [--tools base|read|layout]";
+impl Default for McpOptions {
+    fn default() -> Self {
+        McpOptions {
+            tools: Tier::default(),
+            max_panes: AgentLimits::DEFAULT.max_panes,
+            max_depth: AgentLimits::DEFAULT.max_depth,
+        }
+    }
+}
+
+const MCP_USAGE: &str =
+    "usage: zmux mcp [--tools base|read|layout] [--max-panes N] [--max-depth N]";
 
 pub fn parse_flags(args: &[&str]) -> Result<McpOptions, String> {
-    match args {
-        [] => Ok(McpOptions::default()),
-        ["--tools", t] => Ok(McpOptions {
-            tools: Tier::parse(t)?,
-        }),
-        _ => Err(MCP_USAGE.to_string()),
+    let mut o = McpOptions::default();
+    let (mut tools, mut panes, mut depth) = (false, false, false);
+    let mut it = args.iter();
+    while let Some(flag) = it.next() {
+        let v = it.next().ok_or_else(|| MCP_USAGE.to_string())?;
+        let seen = match *flag {
+            "--tools" => &mut tools,
+            "--max-panes" => &mut panes,
+            "--max-depth" => &mut depth,
+            _ => return Err(MCP_USAGE.to_string()),
+        };
+        if std::mem::replace(seen, true) {
+            return Err(MCP_USAGE.to_string());
+        }
+        let n = || {
+            v.parse::<usize>()
+                .ok()
+                .filter(|n| *n > 0)
+                .ok_or_else(|| MCP_USAGE.to_string())
+        };
+        match *flag {
+            "--tools" => o.tools = Tier::parse(v)?,
+            "--max-panes" => o.max_panes = n()?,
+            _ => o.max_depth = n()?,
+        }
     }
+    Ok(o)
 }
 
 /// The tier at which a tool first appears; None for an unknown name.
@@ -203,6 +243,14 @@ fn tool_table() -> Vec<(&'static str, &'static str, Value)> {
             "ws_rename",
             "Rename this workspace.",
             obj(json!({"name": s("new name")}), json!(["name"])),
+        ),
+        (
+            "pane_close",
+            "Close a pane this pane launched (or a descendant of one).",
+            obj(
+                json!({"pane": {"type": "integer", "description": "pane number"}}),
+                json!(["pane"]),
+            ),
         ),
     ]
 }
@@ -395,7 +443,88 @@ fn split_identity_error(get: impl Fn(&str) -> Option<String>) -> Option<String> 
     })
 }
 
-async fn call_tool(home: &Path, params: &Value, tier: Tier) -> Result<Value, String> {
+/// pane_split / pane_close: scoped to the caller pane's lineage and limits.
+async fn agent_layout(
+    home: &Path,
+    name: &str,
+    a: &Map<String, Value>,
+    o: &McpOptions,
+) -> Result<Value, String> {
+    let Some(ids) = split_identity_error(|k| std::env::var(k).ok()) else {
+        return agent_send(home, name, a, o).await;
+    };
+    Ok(tool_result(&ids.replacen("pane_split", name, 1), true))
+}
+
+async fn agent_send(
+    home: &Path,
+    name: &str,
+    a: &Map<String, Value>,
+    o: &McpOptions,
+) -> Result<Value, String> {
+    let id = |k: &str| std::env::var(k).ok().and_then(|v| v.parse::<u64>().ok());
+    let (Some(ws), Some(me)) = (id("ZMUX_WORKSPACE"), id("ZMUX_PANE")) else {
+        return Ok(tool_result("identity unset", true));
+    };
+    let (cmd, ok) = if name == "pane_split" {
+        let Command::Split { axis } = build(name, a)? else {
+            return Err("axis".to_string());
+        };
+        let limits = AgentLimits {
+            max_panes: o.max_panes,
+            max_depth: o.max_depth,
+        };
+        (
+            IpcCommand::SplitPane {
+                workspace_id: Some(ws),
+                pane_id: Some(me),
+                axis,
+                limits: Some(limits),
+            },
+            None,
+        )
+    } else {
+        let pane = req_u64(a, "pane")?;
+        (
+            IpcCommand::ClosePane {
+                workspace_id: ws,
+                pane_id: pane,
+                as_pane: Some(me),
+            },
+            Some(format!("closed workspace {ws} pane {pane}")),
+        )
+    };
+    let res = tokio::time::timeout(TOOL_TIMEOUT, async {
+        match IpcClient::from_home(home)?.send(&cmd).await? {
+            IpcResponse::PaneCreated {
+                workspace_id,
+                pane_id,
+            } => Ok(format!("split workspace {workspace_id} -> pane {pane_id}")),
+            IpcResponse::Ok => ok.ok_or_else(|| "unexpected response".to_string()),
+            IpcResponse::Error { message } => Err(message),
+            other => Err(format!("unexpected response: {other:?}")),
+        }
+    })
+    .await
+    .unwrap_or_else(|_| Err("zmux did not answer within 5s".to_string()));
+    Ok(match res {
+        Ok(out) => tool_result(cap_bytes(&zmux_feed::redact(&out), MAX_OUT), false),
+        Err(e) => tool_result(
+            cap_bytes(
+                zmux_feed::redact(e.lines().next().unwrap_or("error")).as_str(),
+                MAX_OUT,
+            ),
+            true,
+        ),
+    })
+}
+
+async fn call_tool(
+    home: &Path,
+    params: &Value,
+    tier: Tier,
+    opts: &McpOptions,
+) -> Result<Value, String> {
     let name = params
         .get("name")
         .and_then(Value::as_str)
@@ -408,6 +537,9 @@ async fn call_tool(home: &Path, params: &Value, tier: Tier) -> Result<Value, Str
     };
     if tool_tier(name).is_none_or(|t| t > tier) {
         return Err(format!("unknown tool: {name}"));
+    }
+    if name == "pane_split" || name == "pane_close" {
+        return agent_layout(home, name, args, opts).await;
     }
     let pane_list = name == "pane_list";
     let cmd = if pane_list {
@@ -490,7 +622,7 @@ pub async fn handle_line_with(home: &Path, line: &str, opts: &McpOptions) -> Opt
                 .collect();
             reply(id, ("result", json!({"tools": tools})))
         }
-        Some("tools/call") => match call_tool(home, params, opts.tools).await {
+        Some("tools/call") => match call_tool(home, params, opts.tools, opts).await {
             Ok(r) => reply(id, ("result", r)),
             Err(m) => rpc_err(id, -32602, &m),
         },
@@ -574,6 +706,7 @@ mod tests {
             .copied()
             .collect();
         assert_eq!(names, all);
+        assert_eq!(LAYOUT_TOOLS.len(), 5);
         for (_, _, s) in tool_table() {
             assert_eq!(s["type"], "object");
         }
@@ -617,8 +750,30 @@ mod tests {
         assert!(parse_flags(&["--tools", "launch"]).is_err());
     }
 
+    #[test]
+    fn limit_flags() {
+        let o =
+            parse_flags(&["--max-panes", "4", "--max-depth", "2", "--tools", "layout"]).unwrap();
+        assert_eq!((o.max_panes, o.max_depth, o.tools), (4, 2, Tier::Layout));
+        let d = parse_flags(&[]).unwrap();
+        assert_eq!((d.max_panes, d.max_depth), (8, 3));
+        for bad in [
+            &["--max-panes", "0"][..],
+            &["--max-depth", "x"],
+            &["--max-panes", "-1"],
+            &["--max-panes"],
+            &["--max-panes", "1", "--max-panes", "2"],
+            &["--max-depth", "1", "--max-depth", "2"],
+        ] {
+            assert_eq!(parse_flags(bad), Err(MCP_USAGE.to_string()), "{bad:?}");
+        }
+    }
+
     async fn listed(t: Tier) -> Vec<String> {
-        let o = McpOptions { tools: t };
+        let o = McpOptions {
+            tools: t,
+            ..McpOptions::default()
+        };
         let r = handle_line_with(
             Path::new("."),
             r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#,
@@ -641,7 +796,7 @@ mod tests {
         let read = listed(Tier::Read).await;
         assert_eq!(read.len(), 10);
         assert!(read.contains(&"pane_list".to_string()) && !read.contains(&"ws_new".to_string()));
-        assert_eq!(listed(Tier::Layout).await.len(), 14);
+        assert_eq!(listed(Tier::Layout).await.len(), 15);
     }
 
     #[tokio::test]

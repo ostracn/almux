@@ -113,7 +113,7 @@ zmux board digest [--workspace <ws>]                               # Print the w
 zmux hook --gate --check <command> [--wait N] [--json]          # Let a command allow or deny a tool call: it gets the hook JSON on stdin, exit 0 allows, any other exit denies with its output as the reason; a timeout or error allows
 zmux hook --mail                                                   # Agent hook: hand this pane's unread mail to the agent (prompt-submit, session-start and stop hooks)
 zmux hook --digest                                                 # Agent session-start hook: inject the whiteboard digest
-zmux mcp [--tools base|read|layout]                                # Run a stdio MCP server exposing mail, whiteboard and pane tail tools; --tools picks the tool tier
+zmux mcp [--tools base|read|layout] [--max-panes N] [--max-depth N] # Run a stdio MCP server exposing mail, whiteboard and pane tail tools; --tools picks the tool tier; --max-panes (default 8) and --max-depth (default 3) bound the panes an agent may spawn
 zmux diff [path]                                                  # Inspect git diff without requiring GUI
 zmux hook [--json]                                                # Agent hook: post a tool use from stdin to the barn (always exits 0; --json prints {})
 zmux skill                                                        # Print agent-ready SKILL.md for mail & barn tools
@@ -124,13 +124,15 @@ Two stores, both in memory only: the barn is the hook-fed log of tool use; the w
 
 ### MCP server
 
-`zmux mcp` runs a stdio MCP server with eight tools: `mail_send`, `mail_inbox`, `mail_ack`, `board_set`, `board_reply`, `board_list`, `board_digest` and `pane_tail`. The sender and the inbox owner come from `ZMUX_WORKSPACE` and `ZMUX_PANE`. It opens no network port and never types into or launches a pane.
+`zmux mcp` runs a stdio MCP server with eight tools: `mail_send`, `mail_inbox`, `mail_ack`, `board_set`, `board_reply`, `board_list`, `board_digest` and `pane_tail`. The sender and the inbox owner come from `ZMUX_WORKSPACE` and `ZMUX_PANE`. It opens no network port. At the default `base` tier it has no tool that types into or launches a pane; the `layout` tier adds `pane_split` and `pane_close`, which act only on the caller's own workspace and (for close) only on panes the caller spawned. Tools that run programs or send text are not implemented yet.
 
 Tiers (`--tools`, fixed by the registration):
 
 - `base` (default): the 8 tools above.
 - `read`: base plus `ws_list`, `pane_list`.
-- `layout`: read plus `ws_new` (with optional worktree), `pane_split`, `pane_focus`, `ws_rename`.
+- `layout`: read plus `ws_new` (with optional worktree), `pane_split`, `pane_close` (only panes the caller itself spawned), `pane_focus`, `ws_rename`.
+
+`pane_split` and `pane_close` are scoped by lineage: an agent can close only panes it spawned, and spawning is limited by `--max-panes` and `--max-depth` (hard ceilings 32 and 6).
 
 Launch tools are not implemented yet. Identity still comes from `ZMUX_WORKSPACE` and `ZMUX_PANE`. The examples below use the base tier; the layout variant is an optional line after each.
 

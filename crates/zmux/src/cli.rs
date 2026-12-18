@@ -6,7 +6,7 @@ use zmux_mux::ipc::{IpcClient, IpcCommand, IpcResponse};
 use zmux_mux::mailbox::{MailRecipient, MessageId};
 use zmux_mux::workspace::{PaneId, SplitAxis, WorkspaceId};
 
-const USAGE: &str = "usage: zmux | zmux new [name] [--worktree <slug>] [--cwd <dir>] | zmux split [--right|--down] | zmux ls [--json] | zmux focus <ws> <pane> | zmux close <ws> <pane> | zmux move <ws> <pane> --to <ws> | zmux detach <ws> <pane> [--name <n>] | zmux rename <ws> <name> | zmux notify [--workspace <ws>] [--pane <pane>] [--title <t>] <body> | zmux mail send [--workspace <ws>] [--from|--pane <pane>] --to <pane|all> [--subject <t>] <body> | zmux mail inbox [--workspace <ws>] [--pane <pane>] [--unread] [--json] | zmux mail ack [--workspace <ws>] [--pane <pane>] <id> | zmux barn ls [--workspace <ws>] [--json] | zmux barn rm [--workspace <ws>] <key> | zmux barn clear [--workspace <ws>] | zmux board set [--workspace <ws>] [--pane <pane>] [--pin] <key> <text> | zmux board reply [--workspace <ws>] [--pane <pane>] <key> <text> | zmux board show [--workspace <ws>] [--json] <key> | zmux board ls [--workspace <ws>] [--json] | zmux board rm [--workspace <ws>] <key> | zmux board clear [--workspace <ws>] | zmux board digest [--workspace <ws>] | zmux pane run [--workspace <ws>] [--pane <pane>] [--right|--down] [--keep-open] [--env K=V]... -- <program> [args...] | zmux pane send [--workspace <ws>] [--enter] <pane> <text>... | zmux pane tail [--workspace <ws>] [--lines <n>] [--json] <pane> | zmux diff [path] | zmux hook [--json] | zmux hook --gate --check <command> [--wait <t>] [--json] | zmux hook --mail | zmux hook --digest | zmux mcp [--tools base|read|layout] | zmux skill | zmux shell-init <bash|zsh|fish|powershell>";
+const USAGE: &str = "usage: zmux | zmux new [name] [--worktree <slug>] [--cwd <dir>] | zmux split [--right|--down] | zmux ls [--json] | zmux focus <ws> <pane> | zmux close <ws> <pane> | zmux move <ws> <pane> --to <ws> | zmux detach <ws> <pane> [--name <n>] | zmux rename <ws> <name> | zmux notify [--workspace <ws>] [--pane <pane>] [--title <t>] <body> | zmux mail send [--workspace <ws>] [--from|--pane <pane>] --to <pane|all> [--subject <t>] <body> | zmux mail inbox [--workspace <ws>] [--pane <pane>] [--unread] [--json] | zmux mail ack [--workspace <ws>] [--pane <pane>] <id> | zmux barn ls [--workspace <ws>] [--json] | zmux barn rm [--workspace <ws>] <key> | zmux barn clear [--workspace <ws>] | zmux board set [--workspace <ws>] [--pane <pane>] [--pin] <key> <text> | zmux board reply [--workspace <ws>] [--pane <pane>] <key> <text> | zmux board show [--workspace <ws>] [--json] <key> | zmux board ls [--workspace <ws>] [--json] | zmux board rm [--workspace <ws>] <key> | zmux board clear [--workspace <ws>] | zmux board digest [--workspace <ws>] | zmux pane run [--workspace <ws>] [--pane <pane>] [--right|--down] [--keep-open] [--env K=V]... -- <program> [args...] | zmux pane send [--workspace <ws>] [--enter] <pane> <text>... | zmux pane tail [--workspace <ws>] [--lines <n>] [--json] <pane> | zmux diff [path] | zmux hook [--json] | zmux hook --gate --check <command> [--wait <t>] [--json] | zmux hook --mail | zmux hook --digest | zmux mcp [--tools base|read|layout] [--max-panes N] [--max-depth N] | zmux skill | zmux shell-init <bash|zsh|fish|powershell>";
 
 pub const AGENT_SKILL_MARKDOWN: &str = r#"---
 name: zmux-tools
@@ -793,6 +793,7 @@ pub async fn run_ipc_command(home: &Path, cmd: &Command) -> Result<String, Strin
                     workspace_id,
                     pane_id,
                     axis: *axis,
+                    limits: None,
                 })
                 .await?
             {
@@ -850,6 +851,7 @@ pub async fn run_ipc_command(home: &Path, cmd: &Command) -> Result<String, Strin
                 .send(&IpcCommand::ClosePane {
                     workspace_id: *workspace_id,
                     pane_id: *pane_id,
+                    as_pane: None,
                 })
                 .await?;
             Ok(format!("closed workspace {workspace_id} pane {pane_id}"))
@@ -1207,7 +1209,8 @@ mod consistency_tests {
         assert_eq!(
             p(&["mcp", "--tools", "layout"]),
             Ok(Command::Mcp(McpOptions {
-                tools: Tier::Layout
+                tools: Tier::Layout,
+                ..McpOptions::default()
             }))
         );
         assert!(p(&["mcp", "--tools", "launch"]).is_err());

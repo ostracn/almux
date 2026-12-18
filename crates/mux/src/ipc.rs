@@ -14,7 +14,8 @@ use crate::mailbox::{MailMessage, MailRecipient, MessageId};
 use crate::pane_io::PaneIo;
 use crate::whiteboard::WhiteboardNote;
 use crate::workspace::{
-    LaunchSpec, MoveTarget, PaneId, SplitAxis, Workspace, WorkspaceId, WorkspaceManager,
+    AgentLimits, LaunchSpec, MoveTarget, PaneId, SplitAxis, Workspace, WorkspaceId,
+    WorkspaceManager,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -29,6 +30,8 @@ pub enum IpcCommand {
         workspace_id: Option<WorkspaceId>,
         pane_id: Option<PaneId>,
         axis: SplitAxis,
+        #[serde(default)]
+        limits: Option<AgentLimits>,
     },
     PaneRun {
         workspace_id: Option<WorkspaceId>,
@@ -61,6 +64,8 @@ pub enum IpcCommand {
     ClosePane {
         workspace_id: WorkspaceId,
         pane_id: PaneId,
+        #[serde(default)]
+        as_pane: Option<PaneId>,
     },
     RenameWorkspace {
         workspace_id: WorkspaceId,
@@ -430,6 +435,7 @@ fn fix_workspace(manager: &Arc<Mutex<WorkspaceManager>>, mut cmd: IpcCommand) ->
         | IpcCommand::ClosePane {
             workspace_id: w,
             pane_id: p,
+            ..
         }
         | IpcCommand::Notify {
             workspace_id: w,
@@ -559,6 +565,7 @@ fn dispatch_locked(manager: &Arc<Mutex<WorkspaceManager>>, cmd: IpcCommand) -> I
             workspace_id,
             pane_id,
             axis,
+            limits,
         } => {
             let Some(ws_id) = workspace_id.or_else(|| mgr.active_workspace_id()) else {
                 return IpcResponse::Error {
@@ -576,7 +583,18 @@ fn dispatch_locked(manager: &Arc<Mutex<WorkspaceManager>>, cmd: IpcCommand) -> I
                     }
                 },
             };
-            match mgr.split_pane(ws_id, target, axis) {
+            let split = match limits {
+                Some(l) => {
+                    if workspace_id.is_none() || pane_id.is_none() {
+                        return IpcResponse::Error {
+                            message: "agent-scoped split needs workspace and pane".to_string(),
+                        };
+                    }
+                    mgr.split_pane_for_agent(ws_id, target, axis, l)
+                }
+                None => mgr.split_pane(ws_id, target, axis),
+            };
+            match split {
                 Ok(new_pane) => IpcResponse::PaneCreated {
                     workspace_id: ws_id,
                     pane_id: new_pane,
@@ -641,7 +659,11 @@ fn dispatch_locked(manager: &Arc<Mutex<WorkspaceManager>>, cmd: IpcCommand) -> I
         IpcCommand::ClosePane {
             workspace_id,
             pane_id,
-        } => match mgr.close_pane(workspace_id, pane_id) {
+            as_pane,
+        } => match match as_pane {
+            Some(c) => mgr.close_pane_for_agent(workspace_id, c, pane_id),
+            None => mgr.close_pane(workspace_id, pane_id),
+        } {
             Ok(()) => IpcResponse::Ok,
             Err(message) => IpcResponse::Error { message },
         },

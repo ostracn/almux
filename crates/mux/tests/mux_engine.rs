@@ -210,6 +210,7 @@ async fn ipc_server_authenticates_and_drives_workspace_commands_end_to_end() {
             workspace_id: Some(ws_id),
             pane_id: Some(pane_id),
             axis: SplitAxis::Horizontal,
+            limits: None,
         })
         .await
         .unwrap();
