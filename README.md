@@ -88,6 +88,9 @@ zmux                                                              # Launch nativ
 zmux new [name] [--worktree <slug>] [--cwd <dir>]                 # Create a workspace (optionally in a git worktree)
 zmux split [--right|--down]                                       # Split the active pane
 zmux ls [--json]                                                  # List workspaces & panes
+zmux pane run [--workspace <ws>] [--pane <pane>] [--right|--down] [--keep-open] [--env K=V] -- <program> [args]   # Split a pane and run a program in it
+zmux pane send [--workspace <ws>] [--enter] <pane> <text>        # Type text into a pane
+zmux pane tail [--workspace <ws>] [--lines N] [--json] <pane>      # Last lines of a pane's output (redacted)
 zmux focus <ws> <pane>                                            # Focus a workspace and pane
 zmux close <ws> <pane>                                            # Close a pane
 zmux rename <ws> <name>                                           # Rename a workspace (trimmed, at most 48 characters)
@@ -99,6 +102,7 @@ zmux board set [--workspace <ws>] [--pane <pane>] [--pin] <key> <value>
 zmux board ls [--workspace <ws>] [--json]
 zmux board rm [--workspace <ws>] <key>
 zmux board clear [--workspace <ws>]
+zmux hook --gate --check <command> [--wait N] [--json]          # Let a command allow or deny a tool call: it gets the hook JSON on stdin, exit 0 allows, any other exit denies with its output as the reason; a timeout or error allows
 zmux diff [path]                                                  # Inspect git diff without requiring GUI
 zmux hook [--json]                                                # Agent hook: post a tool use from stdin to the whiteboard (always exits 0; --json prints {})
 zmux skill                                                        # Print agent-ready SKILL.md for mail & whiteboard tools
@@ -120,9 +124,20 @@ The same hook works for other agents through template files in `plugins/zmux-fee
 
 `zmux setup` will automate these steps later.
 
+## Gate
+
+`zmux hook --gate --check <command>` lets a command allow or deny a tool call. The command gets the hook JSON on stdin; exit 0 allows, any other exit denies with its output as the reason. A timeout (`--wait`) or an error allows. Example, as a Claude Code PreToolUse hook command:
+
+```bash
+zmux hook --gate --check "node ~/.zmux/check.mjs"
+```
+
+The check can itself run an agent headless (`claude -p`, `codex exec`, `agy --print`) and turn its answer into the exit code.
+
+A pane started without `--keep-open` is replaced by a plain shell when its program ends. Interactive agents (claude, codex, agy) may show a trust or hooks prompt on first start in a folder.
+
 ## Not built yet
 
-- **Flows**: `zmux pane run|send|tail`, `zmux flow ...` and `zmux hook --gate`, so an orchestrating agent can start agents in panes, type into them, read their output and gate tool calls. Planned, not started.
 - **`zmux setup`**: automatic install of the Codex and agy hooks.
 - **Releases**: prebuilt binaries and package-manager installs.
 

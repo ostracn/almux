@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use zmux_mux::git::inspect_git;
@@ -5,7 +6,7 @@ use zmux_mux::ipc::{IpcClient, IpcCommand, IpcResponse};
 use zmux_mux::mailbox::{MailRecipient, MessageId};
 use zmux_mux::workspace::{PaneId, SplitAxis, WorkspaceId};
 
-const USAGE: &str = "usage: zmux | zmux new [name] [--worktree <slug>] [--cwd <dir>] | zmux split [--right|--down] | zmux ls [--json] | zmux focus <ws> <pane> | zmux close <ws> <pane> | zmux rename <ws> <name> | zmux notify [--workspace <ws>] [--pane <pane>] [--title <t>] <body> | zmux mail send [--workspace <ws>] [--from|--pane <pane>] --to <pane|all> [--subject <t>] <body> | zmux mail inbox [--workspace <ws>] [--pane <pane>] [--unread] [--json] | zmux mail ack [--workspace <ws>] [--pane <pane>] <id> | zmux board set [--workspace <ws>] [--pane <pane>] [--pin] <key> <value> | zmux board ls [--workspace <ws>] [--json] | zmux board rm [--workspace <ws>] <key> | zmux board clear [--workspace <ws>] | zmux diff [path] | zmux hook [--json] | zmux skill | zmux shell-init <bash|zsh|fish|powershell>";
+const USAGE: &str = "usage: zmux | zmux new [name] [--worktree <slug>] [--cwd <dir>] | zmux split [--right|--down] | zmux ls [--json] | zmux focus <ws> <pane> | zmux close <ws> <pane> | zmux rename <ws> <name> | zmux notify [--workspace <ws>] [--pane <pane>] [--title <t>] <body> | zmux mail send [--workspace <ws>] [--from|--pane <pane>] --to <pane|all> [--subject <t>] <body> | zmux mail inbox [--workspace <ws>] [--pane <pane>] [--unread] [--json] | zmux mail ack [--workspace <ws>] [--pane <pane>] <id> | zmux board set [--workspace <ws>] [--pane <pane>] [--pin] <key> <value> | zmux board ls [--workspace <ws>] [--json] | zmux board rm [--workspace <ws>] <key> | zmux board clear [--workspace <ws>] | zmux pane run [--workspace <ws>] [--pane <pane>] [--right|--down] [--keep-open] [--env K=V]... -- <program> [args...] | zmux pane send [--workspace <ws>] [--enter] <pane> <text>... | zmux pane tail [--workspace <ws>] [--lines <n>] [--json] <pane> | zmux diff [path] | zmux hook [--json] | zmux hook --gate --check <command> [--wait <t>] [--json] | zmux skill | zmux shell-init <bash|zsh|fish|powershell>";
 
 pub const AGENT_SKILL_MARKDOWN: &str = r#"---
 name: zmux-tools
@@ -103,16 +104,83 @@ pub enum Command {
     BoardClear {
         workspace_id: Option<WorkspaceId>,
     },
+    PaneRun {
+        workspace_id: Option<WorkspaceId>,
+        pane_id: Option<PaneId>,
+        axis: SplitAxis,
+        keep_open: bool,
+        env: BTreeMap<String, String>,
+        program: String,
+        args: Vec<String>,
+    },
+    PaneSend {
+        workspace_id: Option<WorkspaceId>,
+        pane_id: PaneId,
+        enter: bool,
+        text: String,
+    },
+    PaneTail {
+        workspace_id: Option<WorkspaceId>,
+        pane_id: PaneId,
+        lines: usize,
+        json: bool,
+    },
     Diff {
         path: Option<PathBuf>,
     },
     Hook {
         json: bool,
     },
+    HookGate {
+        json: bool,
+        wait_ms: Option<u64>,
+        check: String,
+    },
     Skill,
     ShellInit {
         shell: String,
     },
+}
+
+fn parse_hook_gate(rest: &[&str]) -> Result<Command, String> {
+    let value = |flag: &str| {
+        rest.iter()
+            .position(|a| *a == flag)
+            .map(|i| rest.get(i + 1).copied())
+    };
+    let check = value("--check")
+        .flatten()
+        .ok_or("hook --gate needs --check <command>")?
+        .to_string();
+    let wait_ms = match value("--wait") {
+        None => None,
+        Some(v) => Some(parse_wait_ms(v.unwrap_or(""))?),
+    };
+    Ok(Command::HookGate {
+        json: rest.contains(&"--json"),
+        wait_ms,
+        check,
+    })
+}
+
+/// N, Ns, Nms or Nm (digits only) to milliseconds; a bare N is seconds.
+fn parse_wait_ms(s: &str) -> Result<u64, String> {
+    let bad = || format!("bad --wait value {s:?}: use N, Ns, Nms or Nm");
+    let (digits, unit) = if let Some(d) = s.strip_suffix("ms") {
+        (d, 1)
+    } else if let Some(d) = s.strip_suffix('m') {
+        (d, 60_000)
+    } else {
+        (s.strip_suffix('s').unwrap_or(s), 1000)
+    };
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(bad());
+    }
+    digits
+        .parse::<u64>()
+        .ok()
+        .and_then(|n| n.checked_mul(unit))
+        .ok_or_else(bad)
 }
 
 pub fn parse_args(args: &[String]) -> Result<Command, String> {
@@ -148,10 +216,14 @@ pub fn parse_args(args: &[String]) -> Result<Command, String> {
         ["board", "ls", rest @ ..] => parse_board_ls(rest),
         ["board", "rm", rest @ ..] => parse_board_rm(rest),
         ["board", "clear", rest @ ..] => parse_board_clear(rest),
+        ["pane", "run", rest @ ..] => parse_pane_run(rest),
+        ["pane", "send", rest @ ..] => parse_pane_send(rest),
+        ["pane", "tail", rest @ ..] => parse_pane_tail(rest),
         ["diff"] => Ok(Command::Diff { path: None }),
         ["diff", p] if !p.starts_with("--") => Ok(Command::Diff {
             path: Some(PathBuf::from(p)),
         }),
+        ["hook", rest @ ..] if rest.contains(&"--gate") => parse_hook_gate(rest),
         // Lenient on purpose: a hook must never fail an agent over extra arguments.
         ["hook", rest @ ..] => Ok(Command::Hook {
             json: rest.contains(&"--json"),
@@ -526,6 +598,140 @@ fn parse_board_clear(rest: &[&str]) -> Result<Command, String> {
     Ok(Command::BoardClear { workspace_id })
 }
 
+fn flag_value<'a>(rest: &[&'a str], i: &mut usize) -> Result<&'a str, String> {
+    *i += 1;
+    rest.get(*i).copied().ok_or_else(|| USAGE.to_string())
+}
+
+fn parse_pane_run(rest: &[&str]) -> Result<Command, String> {
+    let split = rest
+        .iter()
+        .position(|w| *w == "--")
+        .ok_or_else(|| USAGE.to_string())?;
+    let (flags, tail) = (&rest[..split], &rest[split + 1..]);
+    let (program, args) = tail.split_first().ok_or_else(|| USAGE.to_string())?;
+    let mut workspace_id = None;
+    let mut pane_id = None;
+    let mut axis = SplitAxis::Horizontal;
+    let mut keep_open = false;
+    let mut env = BTreeMap::new();
+    let mut i = 0;
+    while i < flags.len() {
+        match flags[i] {
+            "--workspace" => {
+                workspace_id = Some(
+                    flag_value(flags, &mut i)?
+                        .parse()
+                        .map_err(|_| USAGE.to_string())?,
+                );
+            }
+            "--pane" => {
+                pane_id = Some(
+                    flag_value(flags, &mut i)?
+                        .parse()
+                        .map_err(|_| USAGE.to_string())?,
+                );
+            }
+            "--right" => axis = SplitAxis::Horizontal,
+            "--down" => axis = SplitAxis::Vertical,
+            "--keep-open" => keep_open = true,
+            "--env" => {
+                let (k, v) = flag_value(flags, &mut i)?
+                    .split_once('=')
+                    .ok_or_else(|| USAGE.to_string())?;
+                env.insert(k.to_string(), v.to_string());
+            }
+            _ => return Err(USAGE.to_string()),
+        }
+        i += 1;
+    }
+    Ok(Command::PaneRun {
+        workspace_id,
+        pane_id,
+        axis,
+        keep_open,
+        env,
+        program: (*program).to_string(),
+        args: args.iter().map(|a| a.to_string()).collect(),
+    })
+}
+
+fn parse_pane_send(rest: &[&str]) -> Result<Command, String> {
+    let mut workspace_id = None;
+    let mut enter = false;
+    let mut words = Vec::new();
+    let mut i = 0;
+    while i < rest.len() {
+        match rest[i] {
+            "--workspace" => {
+                workspace_id = Some(
+                    flag_value(rest, &mut i)?
+                        .parse()
+                        .map_err(|_| USAGE.to_string())?,
+                );
+            }
+            "--enter" => enter = true,
+            other if words.is_empty() && other.starts_with('-') => return Err(USAGE.to_string()),
+            word => words.push(word),
+        }
+        i += 1;
+    }
+    let (pane, text) = words.split_first().ok_or_else(|| USAGE.to_string())?;
+    Ok(Command::PaneSend {
+        workspace_id,
+        pane_id: pane.parse().map_err(|_| USAGE.to_string())?,
+        enter,
+        text: text.join(" "),
+    })
+}
+
+fn parse_pane_tail(rest: &[&str]) -> Result<Command, String> {
+    let mut workspace_id = None;
+    let mut lines = 40;
+    let mut json = false;
+    let mut pane_id = None;
+    let mut i = 0;
+    while i < rest.len() {
+        match rest[i] {
+            "--workspace" => {
+                workspace_id = Some(
+                    flag_value(rest, &mut i)?
+                        .parse()
+                        .map_err(|_| USAGE.to_string())?,
+                );
+            }
+            "--lines" => {
+                lines = flag_value(rest, &mut i)?
+                    .parse()
+                    .map_err(|_| USAGE.to_string())?
+            }
+            "--json" => json = true,
+            other if other.starts_with('-') || pane_id.is_some() => return Err(USAGE.to_string()),
+            word => pane_id = Some(word.parse().map_err(|_| USAGE.to_string())?),
+        }
+        i += 1;
+    }
+    Ok(Command::PaneTail {
+        workspace_id,
+        pane_id: pane_id.ok_or_else(|| USAGE.to_string())?,
+        lines,
+        json,
+    })
+}
+
+/// Plain tail output: the lines as is, then an ended marker when the pane exited.
+fn format_tail(lines: &[String], alive: bool, exit: Option<i32>) -> String {
+    let mut out = lines.join("\n");
+    if !alive {
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        let code = exit.map_or_else(|| "?".to_string(), |c| c.to_string());
+        out.push_str(&format!("[ended: exit {code}]"));
+    }
+    out
+}
+
 fn resolve_ws_pane(
     workspace_id: Option<WorkspaceId>,
     pane_id: Option<PaneId>,
@@ -836,6 +1042,78 @@ pub async fn run_ipc_command(home: &Path, cmd: &Command) -> Result<String, Strin
                 other => Err(format!("unexpected response: {other:?}")),
             }
         }
+        Command::PaneRun {
+            workspace_id,
+            pane_id,
+            axis,
+            keep_open,
+            env,
+            program,
+            args,
+        } => match client
+            .send(&IpcCommand::PaneRun {
+                workspace_id: *workspace_id,
+                pane_id: *pane_id,
+                axis: *axis,
+                program: program.clone(),
+                args: args.clone(),
+                env: env.clone(),
+                keep_open: *keep_open,
+            })
+            .await?
+        {
+            IpcResponse::PaneCreated {
+                workspace_id,
+                pane_id,
+            } => Ok(format!("ran in workspace {workspace_id} -> pane {pane_id}")),
+            other => Err(format!("unexpected response: {other:?}")),
+        },
+        Command::PaneSend {
+            workspace_id,
+            pane_id,
+            enter,
+            text,
+        } => match client
+            .send(&IpcCommand::PaneSend {
+                workspace_id: *workspace_id,
+                pane_id: *pane_id,
+                text: text.clone(),
+                enter: *enter,
+            })
+            .await?
+        {
+            IpcResponse::Ok => Ok(format!("sent to pane {pane_id}")),
+            other => Err(format!("unexpected response: {other:?}")),
+        },
+        Command::PaneTail {
+            workspace_id,
+            pane_id,
+            lines,
+            json,
+        } => match client
+            .send(&IpcCommand::PaneTail {
+                workspace_id: *workspace_id,
+                pane_id: *pane_id,
+                lines: *lines,
+            })
+            .await?
+        {
+            IpcResponse::PaneTail {
+                lines,
+                alive,
+                exit_code,
+            } => {
+                if *json {
+                    serde_json::to_string(&serde_json::json!({
+                        "lines": lines, "alive": alive, "exit_code": exit_code
+                    }))
+                    .map_err(|e| e.to_string())
+                } else {
+                    Ok(format_tail(&lines, alive, exit_code))
+                }
+            }
+            other => Err(format!("unexpected response: {other:?}")),
+        },
         _ => Err("not an IPC command".to_string()),
     }
 }
@@ -849,9 +1127,186 @@ mod consistency_tests {
     }
 
     #[test]
+    fn hook_gate_routing() {
+        assert_eq!(p(&["hook"]), Ok(Command::Hook { json: false }));
+        assert_eq!(p(&["hook", "--json"]), Ok(Command::Hook { json: true }));
+        let g = |json, wait_ms| {
+            Ok(Command::HookGate {
+                json,
+                wait_ms,
+                check: "cargo test".to_string(),
+            })
+        };
+        let c = "cargo test";
+        assert_eq!(p(&["hook", "--gate", "--check", c]), g(false, None));
+        assert_eq!(
+            p(&["hook", "--gate", "--check", c, "--json"]),
+            g(true, None)
+        );
+        assert_eq!(
+            p(&["hook", "--gate", "--check", c, "--wait", "45s"]),
+            g(false, Some(45000))
+        );
+        assert_eq!(
+            p(&["hook", "--wait", "2m", "--gate", "--json", "--check", c]),
+            g(true, Some(120000))
+        );
+    }
+
+    #[test]
+    fn hook_gate_errors() {
+        let need = Err("hook --gate needs --check <command>".to_string());
+        assert_eq!(p(&["hook", "--gate"]), need);
+        assert_eq!(p(&["hook", "--gate", "--check"]), need);
+        assert!(p(&["hook", "--gate", "--check", "x", "--wait", "bogus"]).is_err());
+        assert!(p(&["hook", "--gate", "--check", "x", "--wait"]).is_err());
+    }
+
+    #[test]
+    fn wait_duration_forms() {
+        assert_eq!(parse_wait_ms("5"), Ok(5000));
+        assert_eq!(parse_wait_ms("5s"), Ok(5000));
+        assert_eq!(parse_wait_ms("250ms"), Ok(250));
+        assert_eq!(parse_wait_ms("2m"), Ok(120_000));
+        for bad in [
+            "",
+            "s",
+            "ms",
+            "1 s",
+            "-1",
+            "1h",
+            "1.5s",
+            "abc",
+            "99999999999999999999s",
+        ] {
+            assert!(parse_wait_ms(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
     fn mail_send_pane_alias_and_dup() {
         assert!(p(&["mail", "send", "--pane", "2", "--to", "3", "hi"]).is_ok());
         assert!(p(&["mail", "send", "--from", "2", "--pane", "2", "--to", "3", "hi"]).is_err());
+    }
+
+    fn pane_id(s: &str) -> PaneId {
+        s.parse().unwrap()
+    }
+
+    #[test]
+    fn pane_run_defaults_and_flags() {
+        let Ok(Command::PaneRun {
+            axis,
+            keep_open,
+            env,
+            program,
+            args,
+            workspace_id,
+            pane_id: pid,
+        }) = p(&["pane", "run", "--", "cargo", "test", "-p", "x"])
+        else {
+            panic!("parse failed");
+        };
+        assert_eq!(axis, SplitAxis::Horizontal);
+        assert!(!keep_open && env.is_empty() && workspace_id.is_none() && pid.is_none());
+        assert_eq!(program, "cargo");
+        assert_eq!(args, ["test", "-p", "x"]);
+
+        let Ok(Command::PaneRun {
+            axis,
+            keep_open,
+            env,
+            pane_id: pid,
+            ..
+        }) = p(&[
+            "pane",
+            "run",
+            "--down",
+            "--keep-open",
+            "--pane",
+            "2",
+            "--env",
+            "A=1",
+            "--env",
+            "B=x=y",
+            "--",
+            "sh",
+        ])
+        else {
+            panic!("parse failed");
+        };
+        assert_eq!(axis, SplitAxis::Vertical);
+        assert!(keep_open);
+        assert_eq!(pid, Some(pane_id("2")));
+        assert_eq!(env.get("A").map(String::as_str), Some("1"));
+        assert_eq!(env.get("B").map(String::as_str), Some("x=y"));
+    }
+
+    #[test]
+    fn pane_run_rejects_bad_input() {
+        assert!(p(&["pane", "run"]).is_err());
+        assert!(p(&["pane", "run", "--"]).is_err());
+        assert!(p(&["pane", "run", "cargo"]).is_err());
+        assert!(p(&["pane", "run", "--env", "NOEQ", "--", "sh"]).is_err());
+        assert!(p(&["pane", "run", "--env"]).is_err());
+        assert!(p(&["pane", "run", "--bogus", "--", "sh"]).is_err());
+        assert!(p(&["pane", "run", "--pane", "zz", "--", "sh"]).is_err());
+    }
+
+    #[test]
+    fn pane_send_parses() {
+        let Ok(Command::PaneSend {
+            pane_id: pid,
+            enter,
+            text,
+            ..
+        }) = p(&["pane", "send", "3", "hello", "big", "world"])
+        else {
+            panic!("parse failed");
+        };
+        assert_eq!(
+            (pid, enter, text.as_str()),
+            (pane_id("3"), false, "hello big world")
+        );
+        let Ok(Command::PaneSend { enter, text, .. }) = p(&["pane", "send", "--enter", "3", "ls"])
+        else {
+            panic!("parse failed");
+        };
+        assert!(enter);
+        assert_eq!(text, "ls");
+        assert!(p(&["pane", "send"]).is_err());
+        assert!(p(&["pane", "send", "x", "hi"]).is_err());
+    }
+
+    #[test]
+    fn pane_tail_parses() {
+        let Ok(Command::PaneTail {
+            lines,
+            json,
+            pane_id: pid,
+            ..
+        }) = p(&["pane", "tail", "4"])
+        else {
+            panic!("parse failed");
+        };
+        assert_eq!((lines, json, pid), (40, false, pane_id("4")));
+        let Ok(Command::PaneTail { lines, json, .. }) =
+            p(&["pane", "tail", "--lines", "5", "--json", "4"])
+        else {
+            panic!("parse failed");
+        };
+        assert_eq!((lines, json), (5, true));
+        assert!(p(&["pane", "tail"]).is_err());
+        assert!(p(&["pane", "tail", "bad"]).is_err());
+        assert!(p(&["pane", "tail", "--lines", "x", "4"]).is_err());
+    }
+
+    #[test]
+    fn format_tail_cases() {
+        let l = vec!["a".to_string(), "b".to_string()];
+        assert_eq!(format_tail(&l, true, None), "a\nb");
+        assert_eq!(format_tail(&l, false, Some(2)), "a\nb\n[ended: exit 2]");
+        assert_eq!(format_tail(&[], false, None), "[ended: exit ?]");
     }
 
     #[test]

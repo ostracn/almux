@@ -91,6 +91,7 @@ pub struct PtySession {
     alive: Arc<AtomicBool>,
     generation: Arc<AtomicU64>,
     max_scrollback: usize,
+    exit: Mutex<Option<i32>>,
 }
 
 impl PtySession {
@@ -109,7 +110,19 @@ impl PtySession {
             })
             .map_err(|e| format!("open pty: {e}"))?;
 
-        let program = config.program.unwrap_or_else(default_shell);
+        let program = match config.program {
+            Some(p) => {
+                let env_path = config
+                    .env
+                    .iter()
+                    .find(|(k, _)| k.eq_ignore_ascii_case("PATH"))
+                    .map(|(_, v)| v.as_str());
+                let resolved = resolve_with_path(&p, env_path);
+                check_batch_args(&guard_program(&resolved), &config.args)?;
+                resolved
+            }
+            None => default_shell(),
+        };
         let mut cmd = CommandBuilder::new(&program);
         for arg in &config.args {
             cmd.arg(arg);
@@ -203,6 +216,7 @@ impl PtySession {
             alive,
             generation,
             max_scrollback,
+            exit: Mutex::new(None),
         })
     }
 
@@ -315,6 +329,57 @@ impl PtySession {
 
     pub fn is_alive(&self) -> bool {
         self.alive.load(Ordering::SeqCst)
+    }
+
+    /// Exit code once the child has exited; None while it runs. Never blocks.
+    pub fn exit_code(&self) -> Option<i32> {
+        // Not gated on `alive`: on Windows the reader may not see EOF after the child exits.
+        let mut cached = self.exit.lock().unwrap_or_else(|e| e.into_inner());
+        if cached.is_some() {
+            return *cached;
+        }
+        let mut child = self.child.lock().unwrap_or_else(|e| e.into_inner());
+        if let Ok(Some(status)) = child.try_wait() {
+            *cached = Some(status.exit_code() as i32);
+        }
+        *cached
+    }
+
+    /// Last `max_lines` lines of history plus screen, oldest first, trailing blanks
+    /// dropped. Restores the scroll offset and does not bump `generation`.
+    pub fn tail(&self, max_lines: usize) -> Vec<String> {
+        if max_lines == 0 {
+            return Vec::new();
+        }
+        let mut vt = self.parser.lock().unwrap_or_else(|e| e.into_inner());
+        let orig = vt.screen().scrollback();
+        let (nz_rows, nz_cols) = vt.screen().size();
+        let (rows, cols) = (nz_rows.get() as usize, nz_cols.get());
+        let mut out: Vec<String> = Vec::new();
+        if !vt.screen().alternate_screen() {
+            vt.screen_mut().set_scrollback(usize::MAX);
+            let mut off = vt.screen().scrollback();
+            while off > 0 {
+                vt.screen_mut().set_scrollback(off);
+                // At offset `off` only the first `off` visible rows are history.
+                out.extend(vt.screen().rows(0, cols).take(off.min(rows)));
+                off = off.saturating_sub(rows);
+            }
+            vt.screen_mut().set_scrollback(0);
+        }
+        let live_off = if vt.screen().alternate_screen() {
+            orig
+        } else {
+            0
+        };
+        vt.screen_mut().set_scrollback(live_off);
+        out.extend(vt.screen().rows(0, cols));
+        vt.screen_mut().set_scrollback(orig);
+        while out.last().is_some_and(|l| l.trim().is_empty()) {
+            out.pop();
+        }
+        let skip = out.len().saturating_sub(max_lines);
+        out.split_off(skip)
     }
 }
 
@@ -480,5 +545,305 @@ fn default_shell() -> String {
     #[cfg(not(windows))]
     {
         std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".to_string())
+    }
+}
+
+/// Reject args cmd.exe would run as syntax when the program is a .bat/.cmd file.
+pub fn check_batch_args(program: &str, args: &[String]) -> Result<(), String> {
+    let p = program.to_ascii_lowercase();
+    if !(p.ends_with(".bat") || p.ends_with(".cmd")) {
+        return Ok(());
+    }
+    for (i, a) in args.iter().enumerate() {
+        if let Some(ch) = a.chars().find(|c| {
+            matches!(
+                c,
+                '"' | '&' | '|' | '<' | '>' | '^' | '%' | '\r' | '\n' | '\0'
+            )
+        }) {
+            return Err(format!(
+                "argument {} contains a character cmd.exe would run as syntax ({ch:?}); batch programs cannot take it safely",
+                i + 1
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The name `check_batch_args` must judge: anything not provably .exe/.com is treated as a batch file.
+pub fn guard_name(resolved: &str, windows: bool) -> String {
+    if !windows {
+        return resolved.to_string();
+    }
+    let lower = resolved.to_ascii_lowercase();
+    if [".exe", ".com", ".cmd", ".bat"]
+        .iter()
+        .any(|e| lower.ends_with(e))
+    {
+        resolved.to_string()
+    } else {
+        format!("{resolved}.cmd")
+    }
+}
+
+pub fn guard_program(resolved: &str) -> String {
+    guard_name(resolved, cfg!(windows))
+}
+
+/// Resolve a bare program name to a full path via PATH and PATHEXT (Windows only).
+pub fn resolve_program(program: &str) -> String {
+    resolve_with_path(program, None)
+}
+
+/// Like `resolve_program`, searching `path_override` (the pane env PATH) when given.
+pub fn resolve_with_path(program: &str, path_override: Option<&str>) -> String {
+    if !cfg!(windows) {
+        return program.to_string();
+    }
+    let path = match path_override {
+        Some(p) => p.to_string(),
+        None => std::env::var("PATH").unwrap_or_default(),
+    };
+    let pathext = std::env::var("PATHEXT").unwrap_or_default();
+    let resolved = resolve_in(program, &path, &pathext, &|p| p.exists());
+    unwrap_npm_shim(&resolved, &|p| p.exists())
+}
+
+const CODEX_EXE_REL: [&str; 9] = [
+    "node_modules",
+    "@openai",
+    "codex",
+    "node_modules",
+    "@openai",
+    "codex-win32-x64",
+    "vendor",
+    "x86_64-pc-windows-msvc",
+    "bin",
+];
+
+/// Swap the codex npm shim (codex.cmd/.bat) for the real codex.exe beside it, when present.
+// shortcut: only the codex npm shim is unwrapped, so its prompts pass as plain arguments; other npm shims stay on the batch-argument guard
+pub fn unwrap_npm_shim(resolved: &str, exists: &dyn Fn(&std::path::Path) -> bool) -> String {
+    let p = std::path::Path::new(resolved);
+    let stem_ok = p
+        .file_stem()
+        .is_some_and(|s| s.eq_ignore_ascii_case("codex"));
+    let ext_ok = p
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"));
+    let Some(dir) = p.parent() else {
+        return resolved.to_string();
+    };
+    if !(stem_ok && ext_ok) {
+        return resolved.to_string();
+    }
+    let mut exe = dir.to_path_buf();
+    exe.extend(CODEX_EXE_REL);
+    exe.push("codex.exe");
+    if exists(&exe) {
+        exe.to_string_lossy().into_owned()
+    } else {
+        resolved.to_string()
+    }
+}
+
+/// The search behind `resolve_program`; touches the OS only through `exists`.
+pub fn resolve_in(
+    program: &str,
+    path_var: &str,
+    pathext: &str,
+    exists: &dyn Fn(&std::path::Path) -> bool,
+) -> String {
+    let lower = program.to_ascii_lowercase();
+    let has_ext = [".exe", ".com", ".bat", ".cmd"]
+        .iter()
+        .any(|e| lower.ends_with(e));
+    let default_exts = ".COM;.EXE;.BAT;.CMD";
+    if program.contains(['/', '\\', ':']) {
+        if !has_ext {
+            let src = if pathext.is_empty() {
+                default_exts
+            } else {
+                pathext
+            };
+            for ext in src.split(';').filter(|e| !e.is_empty()) {
+                let cand = format!("{program}{ext}");
+                if exists(std::path::Path::new(&cand)) {
+                    return cand;
+                }
+            }
+        }
+        return program.to_string();
+    }
+    let exts: Vec<&str> = if has_ext {
+        vec![""]
+    } else {
+        let src = if pathext.is_empty() {
+            default_exts
+        } else {
+            pathext
+        };
+        src.split(';').filter(|e| !e.is_empty()).collect()
+    };
+    for dir in path_var.split(';').filter(|d| !d.is_empty()) {
+        for ext in &exts {
+            let cand = std::path::Path::new(dir).join(format!("{program}{ext}"));
+            if exists(&cand) {
+                return cand.to_string_lossy().into_owned();
+            }
+        }
+    }
+    program.to_string()
+}
+
+#[cfg(test)]
+mod unwrap_tests {
+    use super::unwrap_npm_shim;
+    use std::path::{Path, PathBuf};
+
+    fn exe_of(dir: &str) -> PathBuf {
+        let mut p = PathBuf::from(dir);
+        p.extend(super::CODEX_EXE_REL);
+        p.push("codex.exe");
+        p
+    }
+
+    #[test]
+    fn table() {
+        let exe = exe_of("npm");
+        let has = |p: &Path| p == exe;
+        let none = |_: &Path| false;
+        let want = exe.to_string_lossy().into_owned();
+        let shim = Path::new("npm")
+            .join("codex.cmd")
+            .to_string_lossy()
+            .into_owned();
+        assert_eq!(unwrap_npm_shim(&shim, &has), want);
+        assert_eq!(unwrap_npm_shim(&shim, &none), shim);
+        let upper = Path::new("npm")
+            .join("CODEX.CMD")
+            .to_string_lossy()
+            .into_owned();
+        assert_eq!(unwrap_npm_shim(&upper, &has), want);
+        let bat = Path::new("npm")
+            .join("codex.bat")
+            .to_string_lossy()
+            .into_owned();
+        assert_eq!(unwrap_npm_shim(&bat, &has), want);
+        let other = Path::new("npm")
+            .join("claude.cmd")
+            .to_string_lossy()
+            .into_owned();
+        assert_eq!(unwrap_npm_shim(&other, &has), other);
+        let direct = Path::new("npm")
+            .join("codex.exe")
+            .to_string_lossy()
+            .into_owned();
+        assert_eq!(unwrap_npm_shim(&direct, &has), direct);
+        assert_eq!(unwrap_npm_shim("codex", &has), "codex");
+    }
+}
+
+#[cfg(test)]
+mod resolve_tests {
+    use super::resolve_in;
+    use std::path::Path;
+
+    fn run(prog: &str, path: &str, ext: &str, have: &[&str]) -> String {
+        resolve_in(prog, path, ext, &|p: &Path| {
+            have.iter()
+                .any(|h| Path::new(h) == Path::new(&p.to_string_lossy().to_lowercase()))
+        })
+    }
+
+    #[test]
+    fn table() {
+        let ext = ".com;.exe;.cmd";
+        let both = ["d1/codex.exe", "d1/codex.cmd"];
+        assert_eq!(
+            run("codex", "d1", ext, &both),
+            Path::new("d1").join("codex.exe").to_string_lossy()
+        );
+        assert_eq!(
+            run("codex", "d1", ext, &["d1/codex.cmd"]),
+            Path::new("d1").join("codex.cmd").to_string_lossy()
+        );
+        assert_eq!(run("C:\\x\\codex", "d1", ext, &both), "C:\\x\\codex");
+        assert_eq!(
+            run("codex.cmd", "d1", ext, &["d1/codex.cmd"]),
+            Path::new("d1").join("codex.cmd").to_string_lossy()
+        );
+        assert_eq!(run("CODEX.CMD", "d1", ext, &[]), "CODEX.CMD");
+        assert_eq!(run("nope", "d1", ext, &both), "nope");
+        assert_eq!(
+            run("codex", ";;d1;", ext, &["d1/codex.cmd"]),
+            Path::new("d1").join("codex.cmd").to_string_lossy()
+        );
+        assert_eq!(
+            run("codex", "d1", "", &["d1/codex.bat"]),
+            Path::new("d1").join("codex.BAT").to_string_lossy()
+        );
+    }
+}
+
+#[cfg(test)]
+mod guard_tests {
+    use super::{guard_name, resolve_in};
+    use std::path::Path;
+
+    #[test]
+    fn guard_table() {
+        for p in ["a.exe", "A.EXE", "a.com", "a.cmd", "a.BAT"] {
+            assert_eq!(guard_name(p, true), p);
+        }
+        assert_eq!(guard_name("C:\\d\\shim", true), "C:\\d\\shim.cmd");
+        assert_eq!(guard_name("a.ps1", true), "a.ps1.cmd");
+        for p in ["a", "a.ps1", "a.exe"] {
+            assert_eq!(guard_name(p, false), p);
+        }
+    }
+
+    #[test]
+    fn separator_path_tries_pathext() {
+        let have = |p: &Path| p.to_string_lossy().eq_ignore_ascii_case("C:\\d\\shim.cmd");
+        assert!(resolve_in("C:\\d\\shim", "", ".EXE;.CMD", &have)
+            .eq_ignore_ascii_case("C:\\d\\shim.cmd"));
+        assert_eq!(resolve_in("C:\\d\\shim", "", ".EXE", &have), "C:\\d\\shim");
+        assert_eq!(
+            resolve_in("C:\\d\\shim.exe", "", ".CMD", &have),
+            "C:\\d\\shim.exe"
+        );
+    }
+}
+
+#[cfg(test)]
+mod batch_args_tests {
+    use super::check_batch_args;
+
+    fn a(s: &[&str]) -> Vec<String> {
+        s.iter().map(|x| x.to_string()).collect()
+    }
+
+    #[test]
+    fn forbidden_chars_rejected_on_batch() {
+        for ch in ['"', '&', '|', '<', '>', '^', '%', '\r', '\n', '\0'] {
+            let args = vec!["ok".to_string(), format!("x{ch}y")];
+            let e = check_batch_args("C:\\n\\codex.cmd", &args).unwrap_err();
+            assert!(e.contains("argument 2"), "{e}");
+            assert!(e.contains(&format!("{ch:?}")), "{e}");
+        }
+    }
+
+    #[test]
+    fn extension_case_and_bat() {
+        assert!(check_batch_args("X.CMD", &a(&["a&b"])).is_err());
+        assert!(check_batch_args("x.bat", &a(&["a|b"])).is_err());
+    }
+
+    #[test]
+    fn exe_and_plain_args_ok() {
+        assert!(check_batch_args("x.exe", &a(&["a&b", "\"q\""])).is_ok());
+        assert!(check_batch_args("x.cmd", &a(&["hello world", "--flag-x", "héllo 日本"])).is_ok());
+        assert!(check_batch_args("x.cmd", &[]).is_ok());
     }
 }

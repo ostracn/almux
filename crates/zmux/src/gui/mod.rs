@@ -5,6 +5,7 @@ mod menu;
 mod mouse;
 use mouse::wire_pane_mouse;
 mod pane_header;
+mod pane_io;
 mod panels;
 mod rename;
 mod resize;
@@ -23,6 +24,7 @@ use gpui::{
 use zmux_mux::git::{allocate_worktree, inspect_git};
 use zmux_mux::ipc::IpcServer;
 use zmux_mux::osc::OscEvent;
+use zmux_mux::pane_io::PaneIo;
 use zmux_mux::wake::Wake;
 use zmux_mux::workspace::{
     detect_agent_from_hint, pane_env, AgentKind, PaneId, SplitAxis, SplitNode, WorkspaceId,
@@ -49,6 +51,8 @@ pub(super) struct ZmuxView {
     home: PathBuf,
     pub(super) manager: Arc<Mutex<WorkspaceManager>>,
     pub(super) ptys: Arc<Mutex<BTreeMap<PaneId, PtySession>>>,
+    /// Panes whose process failed to start; never retried until the pane closes.
+    pub(super) spawn_failures: Arc<Mutex<BTreeMap<PaneId, String>>>,
     pub(super) show_board: bool,
     pub(super) feed_filter: Option<u64>,
     pub(super) show_diff: bool,
@@ -122,8 +126,17 @@ impl ZmuxView {
         let manager = Arc::new(Mutex::new(mgr));
         let ptys = Arc::new(Mutex::new(ptys));
 
+        let spawn_failures = Arc::new(Mutex::new(BTreeMap::new()));
+        let io: Arc<dyn PaneIo> = Arc::new(pane_io::GuiPaneIo {
+            ptys: Arc::clone(&ptys),
+            failures: Arc::clone(&spawn_failures),
+        });
         let ipc = runtime
-            .block_on(IpcServer::start(&home, Arc::clone(&manager)))
+            .block_on(IpcServer::start_with_services(
+                &home,
+                Arc::clone(&manager),
+                Some(io),
+            ))
             .ok();
 
         let focus_handle = cx.focus_handle();
@@ -173,6 +186,7 @@ impl ZmuxView {
             home,
             manager,
             ptys,
+            spawn_failures,
             show_board: false,
             feed_filter: None,
             show_diff: false,
@@ -221,13 +235,40 @@ impl ZmuxView {
             dirty = true;
         }
 
+        // a non-keep-open launch that has exited falls back to a plain shell
+        let exited: Vec<(WorkspaceId, PaneId)> = mgr
+            .workspaces()
+            .iter()
+            .flat_map(|ws| ws.panes.keys().map(move |&pid| (ws.id, pid)))
+            .filter(|&(ws, pid)| {
+                mgr.pane_launch(ws, pid).is_some_and(|l| !l.keep_open)
+                    && ptys.get(&pid).is_some_and(|s| s.exit_code().is_some())
+            })
+            .collect();
+        for (ws, pid) in exited {
+            ptys.remove(&pid);
+            self.last_pty_gens.remove(&pid);
+            self.cached_snapshots.remove(&pid);
+            let _ = mgr.clear_pane_launch(ws, pid);
+            dirty = true;
+        }
+
+        let mut failures = self
+            .spawn_failures
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let mut missing = Vec::new();
         let mut live_ids = std::collections::HashSet::new();
         for ws in mgr.workspaces() {
             for (&pid, pane) in &ws.panes {
                 live_ids.insert(pid);
-                if !ptys.contains_key(&pid) {
-                    missing.push((ws.id, pid, cwd::spawn_dir(&pane.cwd, &pane.start_cwd)));
+                if !ptys.contains_key(&pid) && !failures.contains_key(&pid) {
+                    missing.push((
+                        ws.id,
+                        pid,
+                        cwd::spawn_dir(&pane.cwd, &pane.start_cwd),
+                        mgr.pane_launch(ws.id, pid).cloned(),
+                    ));
                 }
             }
         }
@@ -243,26 +284,40 @@ impl ZmuxView {
             self.last_pty_sizes.remove(&pid);
             self.last_activity.remove(&pid);
             self.cached_snapshots.remove(&pid);
+            failures.remove(&pid);
             if self.zoomed_pane == Some(pid) {
                 self.zoomed_pane = None;
             }
             dirty = true;
         }
 
-        for (ws_id, pid, cwd) in missing {
+        for (ws_id, pid, cwd, launch) in missing {
             let env = pane_env(&self.home, Some(&ws_id.to_string()), Some(&pid.to_string()));
-            if let Ok(session) = PtySession::spawn(PtyConfig {
+            let mut cfg = PtyConfig {
                 cwd,
                 cols: 100,
                 rows: 30,
                 env,
                 wake: Some(self.wake.clone()),
                 ..Default::default()
-            }) {
-                self.last_pty_gens.insert(pid, session.generation());
-                ptys.insert(pid, session);
-                dirty = true;
+            };
+            pane_io::apply_launch(&mut cfg, launch.as_ref());
+            let program = launch
+                .as_ref()
+                .map_or("shell", |l| l.program.as_str())
+                .to_string();
+            match PtySession::spawn(cfg) {
+                Ok(session) => {
+                    self.last_pty_gens.insert(pid, session.generation());
+                    ptys.insert(pid, session);
+                }
+                Err(err) => {
+                    let msg = format!("could not start {program}: {err}");
+                    failures.insert(pid, msg.clone());
+                    let _ = mgr.notify_pane(ws_id, pid, Some("could not start".into()), msg);
+                }
             }
+            dirty = true;
         }
 
         let mut cwd_reports = Vec::new();
