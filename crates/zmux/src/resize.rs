@@ -1,9 +1,10 @@
 //! Pure maths for dragging a split divider: pointer position to split ratio.
 use zmux_mux::workspace::{SplitAxis, SplitNode};
 
-pub const GAP_PX: f32 = 6.0;
+pub const GAP_PX: f32 = 3.0;
 const MIN_W_PX: f32 = 380.0;
-const MIN_H_PX: f32 = 220.0;
+// Height floor: the canvas never scrolls vertically, so panes shrink to this, then clip.
+pub const MIN_H_PX: f32 = 100.0;
 
 /// Smallest extent of `node` along `axis`: a leaf needs the pane minimum; a split on the same
 /// axis needs both children plus the gap; a split on the other axis needs its larger child.
@@ -67,27 +68,39 @@ mod tests {
 
     #[test]
     fn centre_pointer_gives_half() {
-        let r = ratio_from_pointer(503.0, 0.0, 1006.0, 380.0, 380.0);
+        let r = ratio_from_pointer(500.0 + GAP_PX / 2.0, 0.0, 1000.0 + GAP_PX, 380.0, 380.0);
         assert!((r - 0.5).abs() < 1e-4, "{r}");
     }
 
     #[test]
     fn offset_start_is_respected() {
-        let r = ratio_from_pointer(1003.0, 500.0, 1006.0, 380.0, 380.0);
+        let r = ratio_from_pointer(
+            500.0 + 500.0 + GAP_PX / 2.0,
+            500.0,
+            1000.0 + GAP_PX,
+            380.0,
+            380.0,
+        );
         assert!((r - 0.5).abs() < 1e-4, "{r}");
     }
 
     #[test]
     fn clamps_to_both_minimums() {
-        let lo = ratio_from_pointer(-50.0, 0.0, 1006.0, 380.0, 380.0);
-        let hi = ratio_from_pointer(5000.0, 0.0, 1006.0, 380.0, 380.0);
+        let len = 1000.0 + GAP_PX;
+        let lo = ratio_from_pointer(-50.0, 0.0, len, 380.0, 380.0);
+        let hi = ratio_from_pointer(5000.0, 0.0, len, 380.0, 380.0);
         assert!((lo - 380.0 / 1000.0).abs() < 1e-4, "{lo}");
         assert!((hi - 620.0 / 1000.0).abs() < 1e-4, "{hi}");
     }
 
     #[test]
+    fn height_floor_is_small() {
+        assert!((64.0..=120.0).contains(&MIN_H_PX));
+    }
+
+    #[test]
     fn vertical_minimums_are_shorter() {
-        let lo = ratio_from_pointer(0.0, 0.0, 906.0, 220.0, 220.0);
+        let lo = ratio_from_pointer(0.0, 0.0, 900.0 + GAP_PX, 220.0, 220.0);
         assert!((lo - 220.0 / 900.0).abs() < 1e-4, "{lo}");
     }
 
@@ -95,7 +108,12 @@ mod tests {
     fn no_room_or_bad_numbers_centre_the_split() {
         assert_eq!(ratio_from_pointer(100.0, 0.0, 700.0, 380.0, 380.0), 0.5);
         assert_eq!(ratio_from_pointer(f32::NAN, 0.0, 1000.0, 380.0, 380.0), 0.5);
-        assert_eq!(ratio_from_pointer(10.0, 0.0, 3.0, 380.0, 380.0), 0.5);
+        assert_eq!(ratio_from_pointer(10.0, 0.0, GAP_PX, 380.0, 380.0), 0.5);
+    }
+
+    #[test]
+    fn gap_is_thin() {
+        assert!((1.0..=4.0).contains(&GAP_PX));
     }
 
     #[test]
@@ -114,7 +132,7 @@ mod tests {
         assert_eq!(min_extent(&same, h), 380.0 * 2.0 + GAP_PX);
         let cross = split(v, Leaf(1), Leaf(2));
         assert_eq!(min_extent(&cross, h), 380.0);
-        assert_eq!(min_extent(&cross, v), 220.0 * 2.0 + GAP_PX);
+        assert_eq!(min_extent(&cross, v), MIN_H_PX * 2.0 + GAP_PX);
         let deep = split(h, same, Leaf(3));
         assert_eq!(min_extent(&deep, h), 380.0 * 3.0 + GAP_PX * 2.0);
     }

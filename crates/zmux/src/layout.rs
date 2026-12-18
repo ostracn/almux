@@ -3,10 +3,11 @@ use std::collections::BTreeMap;
 use zmux_mux::workspace::{PaneId, SplitAxis, SplitNode};
 
 const MIN_PANE_WIDTH_PX: f32 = 380.0;
-const MIN_PANE_HEIGHT_PX: f32 = 220.0;
-const PANE_HEADER_PX: f32 = 28.0;
+// Header is h(px(30)) at gui/pane_header.rs:37; the pane has border_1 top and bottom.
+const PANE_HEADER_PX: f32 = 30.0 + 2.0;
 const PANE_PADDING_PX: f32 = 16.0;
-const SPLIT_GAP_PX: f32 = 6.0;
+use crate::resize::GAP_PX as SPLIT_GAP_PX;
+use crate::resize::MIN_H_PX as MIN_PANE_HEIGHT_PX;
 const CELL_WIDTH_PX: f32 = 7.5;
 const CELL_HEIGHT_PX: f32 = 16.0;
 
@@ -72,5 +73,56 @@ fn walk(node: &SplitNode, width_px: f32, height_px: f32, out: &mut BTreeMap<Pane
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hsplit(a: PaneId, b: PaneId) -> SplitNode {
+        SplitNode::Split {
+            axis: SplitAxis::Horizontal,
+            ratio: 0.5,
+            first: Box::new(SplitNode::Leaf(a)),
+            second: Box::new(SplitNode::Leaf(b)),
+        }
+    }
+
+    #[test]
+    fn two_leaves_get_equal_cols() {
+        let m = compute_pane_grid_sizes(&hsplit(1, 2), 2.0 * 400.0 + SPLIT_GAP_PX, 760.0);
+        assert_eq!(m[&1], m[&2]);
+    }
+
+    #[test]
+    fn gap_is_subtracted_from_split() {
+        let w = 1500.0;
+        let m = compute_pane_grid_sizes(&hsplit(1, 2), w, 760.0);
+        let single = compute_pane_grid_sizes(&SplitNode::Leaf(9), (w - SPLIT_GAP_PX) / 2.0, 760.0);
+        assert_eq!(m[&1], single[&9]);
+        assert_eq!(m[&2], single[&9]);
+    }
+
+    #[test]
+    fn vertical_stack_shares_height() {
+        let v = |a, b| SplitNode::Split {
+            axis: SplitAxis::Vertical,
+            ratio: 0.5,
+            first: Box::new(a),
+            second: Box::new(b),
+        };
+        let l = SplitNode::Leaf;
+        let tree = v(v(l(1), l(2)), v(l(3), l(4)));
+        let h = 4.0 * MIN_PANE_HEIGHT_PX + 3.0 * SPLIT_GAP_PX;
+        let m = compute_pane_grid_sizes(&tree, 1000.0, h);
+        assert!(m.values().all(|c| c.1 >= 6), "{m:?}");
+        assert!(m.values().all(|c| c.0 == m[&1].0), "{m:?}");
+    }
+
+    #[test]
+    fn single_leaf_is_roomy() {
+        let m = compute_pane_grid_sizes(&SplitNode::Leaf(1), 1000.0, 760.0);
+        assert!(m[&1].0 >= 100 && m[&1].1 >= 35, "{:?}", m[&1]);
     }
 }

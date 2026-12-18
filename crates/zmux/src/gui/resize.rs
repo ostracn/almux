@@ -59,7 +59,6 @@ impl ZmuxView {
         let (min_a, min_b) = (drag.min_first, drag.min_second);
         let handle = div()
             .flex_shrink_0()
-            .bg(self.theme.border())
             .hover(|s| s.bg(self.theme.border_focus()))
             .on_mouse_down(
                 MouseButton::Left,
@@ -151,5 +150,9 @@ impl ZmuxView {
 
     pub(super) fn end_divider_drag(&mut self) {
         self.resize.drag = None;
+    }
+
+    pub(super) fn is_dragging(&self) -> bool {
+        self.resize.drag.is_some()
     }
 }

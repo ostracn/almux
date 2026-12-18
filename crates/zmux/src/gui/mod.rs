@@ -41,6 +41,10 @@ use crate::shortcuts::{is_leader, leader_action, leader_hint, leader_live};
 use crate::terminal_input::{insert_cursor_marker, map_keystroke, AppShortcut, InputAction};
 use crate::theme::{load_ui_prefs, save_ui_prefs, Radius, Space, Theme, UiPrefs};
 
+/// Menubar height in px; matches gui/menu.rs.
+const MENUBAR_PX: f32 = 36.0;
+/// Status bar height in px.
+const STATUS_BAR_PX: f32 = 24.0;
 pub(super) struct ZmuxView {
     home: PathBuf,
     pub(super) manager: Arc<Mutex<WorkspaceManager>>,
@@ -906,7 +910,7 @@ impl ZmuxView {
 
     fn sync_pty_sizes(&mut self, window: &Window, layout: &SplitNode) {
         let vp = window.viewport_size();
-        let mut canvas_w = f32::from(vp.width) - 16.0;
+        let mut canvas_w = f32::from(vp.width);
         if !self.zen_mode {
             canvas_w -= 248.0;
             if self.show_board {
@@ -916,7 +920,7 @@ impl ZmuxView {
                 canvas_w -= 380.0;
             }
         }
-        let canvas_h = f32::from(vp.height) - 38.0 - 24.0 - 16.0;
+        let canvas_h = f32::from(vp.height) - MENUBAR_PX - STATUS_BAR_PX;
         let desired = compute_pane_grid_sizes(layout, canvas_w, canvas_h);
         let ptys = self.ptys.lock().unwrap_or_else(|e| e.into_inner());
         for (pid, (cols, rows)) in desired {
@@ -1074,11 +1078,10 @@ impl ZmuxView {
                     .flex()
                     .flex_col()
                     .min_w(px(380.))
-                    .min_h(px(220.))
+                    .min_h(px(crate::resize::MIN_H_PX))
                     .bg(t.bg_pane())
                     .border_1()
                     .border_color(border_color)
-                    .rounded(Radius::md())
                     .overflow_hidden()
                     .on_mouse_down(
                         MouseButton::Left,
@@ -1113,6 +1116,7 @@ impl ZmuxView {
                         )
                         .flex_1()
                         .overflow_scroll()
+                        .scrollbar_width(px(0.))
                         .p(Space::sm())
                         .flex()
                         .flex_col()
@@ -1255,14 +1259,15 @@ impl Render for ZmuxView {
                         .id("canvas-scroll")
                         .flex_1()
                         .min_h(px(0.))
-                        .overflow_scroll()
-                        .p(Space::sm())
+                        .scrollbar_width(px(0.))
+                        .overflow_x_scroll()
+                        .overflow_y_hidden()
                         .flex()
                         .child(canvas),
                 )
                 .child(
                     div()
-                        .h(px(24.))
+                        .h(px(STATUS_BAR_PX))
                         .px(Space::md())
                         .bg(t.bg_header())
                         .border_t_1()

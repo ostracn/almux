@@ -14,7 +14,7 @@ Early and in active development. CI builds and tests on Windows and Ubuntu; macO
 
 ## What it does
 
-- **Workspaces and panes**: vertical workspaces in a sidebar, each with split panes. Split right or down, drag the dividers to resize (double-click a divider to reset it), zoom one pane to the full canvas, or hide everything else in zen mode.
+- **Workspaces and panes**: vertical workspaces in a sidebar, each with split panes. Split right adds a full-height column; split down stacks panes inside a column, at most 3 per column. Drag the dividers to resize (double-click a divider to reset it), zoom one pane to the full canvas, or hide everything else in zen mode.
 - **Git-aware**: one-click isolated git worktree workspaces, live branch and `+insertions / -deletions` counters in the sidebar, and a Git Diff drawer for staged and unstaged changes. Panes that report their directory (OSC 7, see `zmux shell-init`) keep the workspace and its git status in step with where the shell actually is.
 - **Agents that talk to each other**: an in-memory mailbox (`zmux mail`) and a per-workspace whiteboard (`zmux board`). Notifications mark panes that need attention, and Ctrl+Space `i` jumps to the next one. `zmux skill` prints agent-ready instructions for using both.
 - **Tool-use feed**: an opt-in hook posts every tool call an agent makes to the whiteboard, with credentials redacted (see below).
