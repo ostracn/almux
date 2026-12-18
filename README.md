@@ -2,34 +2,56 @@
 
 # zmux
 
-A GPUI terminal multiplexer with vertical workspaces, split panes, an in-memory mailbox and whiteboard, a live git diff drawer and a tool-use feed for agent CLIs.
+Terminal multiplexer for running Claude, Codex and agy side by side, with a shared workspace board, mailbox and live tool-use feed.
+
+Each workspace holds split panes that run any CLI (Claude Code, Codex, agy or a plain shell), and the panes talk to each other through a shared mailbox and whiteboard. It is written in Rust on [GPUI](https://crates.io/crates/gpui), with no embedded browser.
 
 Account switching, credential handling and API failover are not part of this app; they live in the separate tool `zen` (a Windows command-line tool that pools Claude Code logins and shows usage with `zen status`; see its README for setup).
 
-## Features
+## Status
 
-- **Native GPUI shell**: Pure black & neutral gray aesthetic with a live **frosted/transparent glass** toggle (`frost: on/off` or `Ctrl+Shift+T`, persisted in `$ZMUX_HOME/ui.json`).
-- **Vertical workspaces & split panes**:
-  - Horizontally and vertically scrollable split canvas with readable pane minimum dimensions so opening many sessions stays usable.
-  - One-click isolated git worktree workspaces (`+wt`), live branch & `+insertions / -deletions` counters, and a toggleable `Git Diff` drawer (`Ctrl+Shift+G`).
-- **CLI & loopback IPC**: Control live workspaces, splits, focus, notifications, and git diffs from any shell or agent script.
+Early and in active development. CI builds and tests on Windows and Ubuntu; macOS is expected to work but is not covered by CI. The app has been exercised by hand on Windows only.
+
+## What it does
+
+- **Workspaces and panes**: vertical workspaces in a sidebar, each with split panes. Split right or down, drag the dividers to resize (double-click a divider to reset it), zoom one pane to the full canvas, or hide everything else in zen mode.
+- **Git-aware**: one-click isolated git worktree workspaces, live branch and `+insertions / -deletions` counters in the sidebar, and a Git Diff drawer for staged and unstaged changes. Panes that report their directory (OSC 7, see `zmux shell-init`) keep the workspace and its git status in step with where the shell actually is.
+- **Agents that talk to each other**: an in-memory mailbox (`zmux mail`) and a per-workspace whiteboard (`zmux board`). Notifications mark panes that need attention, and Ctrl+Space `i` jumps to the next one. `zmux skill` prints agent-ready instructions for using both.
+- **Tool-use feed**: an opt-in hook posts every tool call an agent makes to the whiteboard, with credentials redacted (see below).
+- **Scriptable**: a loopback IPC server and the CLI below let any shell or agent create workspaces, split and close panes, rename workspaces, send and read mail, and use the whiteboard.
+- **Terminal comfort**: mouse selection with word and line clicks, wheel scrolling of pane history, a right-click menu, clickable links, bracketed paste, and broadcast input to every pane in a workspace.
+- **Look**: black and neutral grey, with an optional frosted-glass window (`Ctrl+Shift+T`, remembered in `$ZMUX_HOME/ui.json`), window controls in the title bar and hover tooltips.
+
+### Mouse
+
+| Action | Result |
+|---|---|
+| Drag in a pane | Select text; double-click selects a word, triple-click a line |
+| `Ctrl`+click on an `http(s)` link | Open it (links underline on hover) |
+| Mouse wheel over a pane | Scroll that pane's history |
+| Right-click in a pane | Menu: Copy, Paste, Select All, Clear Selection, Split Right, Split Down, Close Pane |
+| Middle-click in a pane | Paste the clipboard |
+| Double-click a workspace in the sidebar | Rename it |
+| Drag a divider between panes | Resize the split |
+
+Pasting wraps the text in `ESC[200~ … ESC[201~` only in panes whose program turned on bracketed-paste mode, and strips any marker sequences from the pasted text first. Other panes receive the text unchanged.
 
 ## Keyboard Shortcuts
 
 | Shortcut | Action |
 |---|---|
 | `Ctrl+Shift+N` | New workspace |
-| `Ctrl+Shift+D` | Split active pane right (`\|`) |
-| `Ctrl+Shift+E` | Split active pane down (`-`) |
+| `Ctrl+Shift+D` | Split active pane right |
+| `Ctrl+Shift+E` | Split active pane down |
 | `Ctrl+Shift+W` | Close active pane (or workspace if last pane) |
 | `Ctrl+Shift+G` | Toggle Git Diff drawer |
 | `Ctrl+Shift+B` | Toggle Workspace Whiteboard drawer |
 | `Ctrl+Shift+P` | Open fuzzy Command Palette |
 | `Ctrl+Shift+S` | Toggle Broadcast Sync Input (type into all panes at once) |
-| `Ctrl+Shift+Z` | Toggle Zen Focus Mode (full-bleed frosted glass) |
+| `Ctrl+Shift+Z` | Toggle Zen Focus Mode |
 | `Ctrl+Shift+T` | Toggle frosted/transparent glass mode |
 | `Shift+PageUp` / `PageDown` | Scroll active terminal history |
-| `Ctrl+Shift+C` | Copy active buffer |
+| `Ctrl+Shift+C` | Copy the selection, or the whole buffer when nothing is selected |
 | `Ctrl+Shift+V` | Paste clipboard into active terminal |
 
 ### Leader (Ctrl+Space, then a key)
@@ -42,6 +64,22 @@ Press `Ctrl+Space`, then one key. `Esc` or any other key cancels, and the leader
 | `Ctrl+Space` `i` | Jump to next unread notification pane |
 | `Ctrl+Space` `m` | Toggle Pane Zoom (100% canvas without losing splits) |
 | `Ctrl+Space` `v` | Paste clipboard into active terminal |
+
+## Known issues
+
+- On Windows, `Ctrl+Shift+V` did not paste in a manual test of the running app, while the right-click menu and middle-click paste both worked. Use those until it is fixed.
+
+## Install and run
+
+Needs a recent stable Rust toolchain. There are no prebuilt releases yet.
+
+```bash
+git clone <this repository> zmux && cd zmux
+cargo run -p zmux --release          # launch the GUI
+cargo install --path crates/zmux     # or install the `zmux` binary
+```
+
+State lives under `$ZMUX_HOME` (default `~/.zmux`). Workspaces, mailbox, whiteboard and feed are in memory and are gone when zmux exits and are never written to disk. Settings such as the glass toggle are saved in `ui.json`.
 
 ## CLI Commands
 
@@ -82,8 +120,20 @@ The same hook works for other agents through template files in `plugins/zmux-fee
 
 `zmux setup` will automate these steps later.
 
+## Not built yet
+
+- **Flows**: `zmux pane run|send|tail`, `zmux flow ...` and `zmux hook --gate`, so an orchestrating agent can start agents in panes, type into them, read their output and gate tool calls. Planned, not started.
+- **`zmux setup`**: automatic install of the Codex and agy hooks.
+- **Releases**: prebuilt binaries and package-manager installs.
+
+Non-goals: an embedded browser, multiplayer or remote collaboration, and saving workspaces, mail or the whiteboard to disk.
+
 ## Development
 
 ```bash
 node scripts/check-all.mjs     # Runs quality lint, lint unit tests, rustfmt, clippy -D warnings, and cargo test --workspace
 ```
+
+## License
+
+MIT, see [LICENSE](LICENSE).
