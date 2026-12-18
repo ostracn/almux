@@ -91,6 +91,7 @@ pub struct PtySession {
     alive: Arc<AtomicBool>,
     generation: Arc<AtomicU64>,
     max_scrollback: usize,
+    exit: Mutex<Option<i32>>,
 }
 
 impl PtySession {
@@ -203,6 +204,7 @@ impl PtySession {
             alive,
             generation,
             max_scrollback,
+            exit: Mutex::new(None),
         })
     }
 
@@ -315,6 +317,57 @@ impl PtySession {
 
     pub fn is_alive(&self) -> bool {
         self.alive.load(Ordering::SeqCst)
+    }
+
+    /// Exit code once the child has exited; None while it runs. Never blocks.
+    pub fn exit_code(&self) -> Option<i32> {
+        // Not gated on `alive`: on Windows the reader may not see EOF after the child exits.
+        let mut cached = self.exit.lock().unwrap_or_else(|e| e.into_inner());
+        if cached.is_some() {
+            return *cached;
+        }
+        let mut child = self.child.lock().unwrap_or_else(|e| e.into_inner());
+        if let Ok(Some(status)) = child.try_wait() {
+            *cached = Some(status.exit_code() as i32);
+        }
+        *cached
+    }
+
+    /// Last `max_lines` lines of history plus screen, oldest first, trailing blanks
+    /// dropped. Restores the scroll offset and does not bump `generation`.
+    pub fn tail(&self, max_lines: usize) -> Vec<String> {
+        if max_lines == 0 {
+            return Vec::new();
+        }
+        let mut vt = self.parser.lock().unwrap_or_else(|e| e.into_inner());
+        let orig = vt.screen().scrollback();
+        let (nz_rows, nz_cols) = vt.screen().size();
+        let (rows, cols) = (nz_rows.get() as usize, nz_cols.get());
+        let mut out: Vec<String> = Vec::new();
+        if !vt.screen().alternate_screen() {
+            vt.screen_mut().set_scrollback(usize::MAX);
+            let mut off = vt.screen().scrollback();
+            while off > 0 {
+                vt.screen_mut().set_scrollback(off);
+                // At offset `off` only the first `off` visible rows are history.
+                out.extend(vt.screen().rows(0, cols).take(off.min(rows)));
+                off = off.saturating_sub(rows);
+            }
+            vt.screen_mut().set_scrollback(0);
+        }
+        let live_off = if vt.screen().alternate_screen() {
+            orig
+        } else {
+            0
+        };
+        vt.screen_mut().set_scrollback(live_off);
+        out.extend(vt.screen().rows(0, cols));
+        vt.screen_mut().set_scrollback(orig);
+        while out.last().is_some_and(|l| l.trim().is_empty()) {
+            out.pop();
+        }
+        let skip = out.len().saturating_sub(max_lines);
+        out.split_off(skip)
     }
 }
 

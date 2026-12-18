@@ -39,6 +39,18 @@ pub struct Notification {
     pub body: String,
 }
 
+/// How a pane's process is started: program, arguments, extra environment, and whether the pane stays open after exit.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LaunchSpec {
+    pub program: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+    #[serde(default)]
+    pub keep_open: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PaneState {
     pub id: PaneId,
@@ -52,6 +64,8 @@ pub struct PaneState {
     pub notification: Option<Notification>,
     pub listening_ports: Vec<u16>,
     pub alive: bool,
+    #[serde(default)]
+    pub launch: Option<LaunchSpec>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -356,6 +370,7 @@ impl WorkspaceManager {
             notification: None,
             listening_ports: Vec::new(),
             alive: true,
+            launch: None,
         };
         let mut panes = BTreeMap::new();
         panes.insert(pane_id, pane);
@@ -440,12 +455,39 @@ impl WorkspaceManager {
                 notification: None,
                 listening_ports: Vec::new(),
                 alive: true,
+                launch: None,
             },
         );
         ws.active_pane = new_id;
         ws.follow_active_cwd();
         self.bump();
         Ok(new_id)
+    }
+
+    pub fn set_pane_launch(
+        &mut self,
+        ws_id: WorkspaceId,
+        pane_id: PaneId,
+        spec: LaunchSpec,
+    ) -> Result<(), String> {
+        let Some(ws) = self.workspaces.get_mut(&ws_id) else {
+            return Err(format!("workspace {ws_id} not found"));
+        };
+        let Some(pane) = ws.panes.get_mut(&pane_id) else {
+            return Err(format!("pane {pane_id} not found in workspace {ws_id}"));
+        };
+        pane.launch = Some(spec);
+        self.bump();
+        Ok(())
+    }
+
+    pub fn pane_launch(&self, ws_id: WorkspaceId, pane_id: PaneId) -> Option<&LaunchSpec> {
+        self.workspaces
+            .get(&ws_id)?
+            .panes
+            .get(&pane_id)?
+            .launch
+            .as_ref()
     }
 
     pub fn close_pane(&mut self, ws_id: WorkspaceId, pane_id: PaneId) -> Result<(), String> {
@@ -996,6 +1038,49 @@ pub fn pane_env(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn spec() -> LaunchSpec {
+        LaunchSpec {
+            program: "sh".into(),
+            args: vec!["-c".into(), "true".into()],
+            env: BTreeMap::from([("A".to_string(), "1".to_string())]),
+            keep_open: true,
+        }
+    }
+
+    #[test]
+    fn launch_set_get_and_errors() {
+        let mut m = WorkspaceManager::new();
+        let (ws, p) = m.create_workspace("w", PathBuf::from("."));
+        assert_eq!(m.pane_launch(ws, p), None);
+        m.set_pane_launch(ws, p, spec()).unwrap();
+        assert_eq!(m.pane_launch(ws, p), Some(&spec()));
+        assert!(m.set_pane_launch(99, p, spec()).is_err());
+        assert!(m.set_pane_launch(ws, 99, spec()).is_err());
+        assert_eq!(m.pane_launch(99, p), None);
+    }
+
+    #[test]
+    fn split_does_not_inherit_launch() {
+        let mut m = WorkspaceManager::new();
+        let (ws, p) = m.create_workspace("w", PathBuf::from("."));
+        m.set_pane_launch(ws, p, spec()).unwrap();
+        let n = m.split_pane(ws, p, SplitAxis::Horizontal).unwrap();
+        assert_eq!(m.pane_launch(ws, n), None);
+        assert!(m.pane_launch(ws, p).is_some());
+    }
+
+    #[test]
+    fn pane_json_without_launch_key_loads() {
+        let mut m = WorkspaceManager::new();
+        let (ws, p) = m.create_workspace("w", PathBuf::from("."));
+        m.set_pane_launch(ws, p, spec()).unwrap();
+        let pane = m.workspace(ws).unwrap().panes[&p].clone();
+        let mut v = serde_json::to_value(&pane).unwrap();
+        v.as_object_mut().unwrap().remove("launch");
+        let back: PaneState = serde_json::from_value(v).unwrap();
+        assert_eq!(back.launch, None);
+    }
 
     fn v(a: SplitNode, b: SplitNode) -> SplitNode {
         SplitNode::Split {
