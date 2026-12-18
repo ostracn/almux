@@ -13,6 +13,7 @@ use crate::wake::Wake;
 use crate::whiteboard::Whiteboard;
 
 mod lineage;
+mod mail_wake;
 mod whiteboard_ops;
 
 pub use lineage::AgentLimits;
@@ -74,6 +75,12 @@ pub struct PaneState {
     pub alive: bool,
     #[serde(default)]
     pub launch: Option<LaunchSpec>,
+    /// Opt in to a typed nudge when unread mail waits and the pane is idle.
+    #[serde(default)]
+    pub wake_on_mail: bool,
+    /// Newest unread mail id already nudged; not persisted.
+    #[serde(skip)]
+    pub wake_sent_for: Option<MessageId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -398,6 +405,8 @@ impl WorkspaceManager {
             listening_ports: Vec::new(),
             alive: true,
             launch: None,
+            wake_on_mail: false,
+            wake_sent_for: None,
         };
         let mut panes = BTreeMap::new();
         panes.insert(pane_id, pane);
@@ -486,6 +495,8 @@ impl WorkspaceManager {
                 listening_ports: Vec::new(),
                 alive: true,
                 launch: None,
+                wake_on_mail: false,
+                wake_sent_for: None,
             },
         );
         ws.active_pane = new_id;
