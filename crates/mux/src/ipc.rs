@@ -12,7 +12,9 @@ use crate::git::allocate_worktree;
 use crate::mailbox::{MailMessage, MailRecipient, MessageId};
 use crate::pane_io::PaneIo;
 use crate::whiteboard::WhiteboardEntry;
-use crate::workspace::{LaunchSpec, PaneId, SplitAxis, Workspace, WorkspaceId, WorkspaceManager};
+use crate::workspace::{
+    LaunchSpec, MoveTarget, PaneId, SplitAxis, Workspace, WorkspaceId, WorkspaceManager,
+};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
@@ -107,6 +109,13 @@ pub enum IpcCommand {
         workspace_id: WorkspaceId,
         pane_id: PaneId,
         value: String,
+    },
+    /// `to_workspace` None detaches the pane into a new workspace named `name`.
+    MovePane {
+        workspace_id: WorkspaceId,
+        pane_id: PaneId,
+        to_workspace: Option<WorkspaceId>,
+        name: Option<String>,
     },
 }
 
@@ -340,12 +349,89 @@ fn validate_run(program: &str, args: &[String], env: &BTreeMap<String, String>) 
     None
 }
 
+/// A moved pane's shell still carries its old ZMUX_WORKSPACE; follow the pane to where it lives.
+fn resolve_ws(mgr: &WorkspaceManager, ws: u64, pane: u64) -> u64 {
+    mgr.redirect_moved(ws, pane).unwrap_or(ws)
+}
+
+/// Rewrites the workspace id of commands whose pane field is the acting (calling) pane.
+fn fix_workspace(manager: &Arc<Mutex<WorkspaceManager>>, mut cmd: IpcCommand) -> IpcCommand {
+    let mgr = manager.lock().unwrap_or_else(|e| e.into_inner());
+    match &mut cmd {
+        IpcCommand::SplitPane {
+            workspace_id: Some(w),
+            pane_id: Some(p),
+            ..
+        }
+        | IpcCommand::PaneRun {
+            workspace_id: Some(w),
+            pane_id: Some(p),
+            ..
+        }
+        | IpcCommand::PaneSend {
+            workspace_id: Some(w),
+            pane_id: p,
+            ..
+        }
+        | IpcCommand::PaneTail {
+            workspace_id: Some(w),
+            pane_id: p,
+            ..
+        }
+        | IpcCommand::FocusPane {
+            workspace_id: w,
+            pane_id: p,
+        }
+        | IpcCommand::ClosePane {
+            workspace_id: w,
+            pane_id: p,
+        }
+        | IpcCommand::Notify {
+            workspace_id: w,
+            pane_id: p,
+            ..
+        }
+        | IpcCommand::SendMail {
+            workspace_id: w,
+            from_pane: p,
+            ..
+        }
+        | IpcCommand::ReadInbox {
+            workspace_id: w,
+            pane_id: p,
+            ..
+        }
+        | IpcCommand::AckMail {
+            workspace_id: w,
+            pane_id: p,
+            ..
+        }
+        | IpcCommand::WhiteboardSet {
+            workspace_id: w,
+            author_pane: Some(p),
+            ..
+        }
+        | IpcCommand::FeedPost {
+            workspace_id: w,
+            pane_id: p,
+            ..
+        }
+        | IpcCommand::MovePane {
+            workspace_id: w,
+            pane_id: p,
+            ..
+        } => *w = resolve_ws(&mgr, *w, *p),
+        _ => {}
+    }
+    cmd
+}
+
 async fn dispatch(
     manager: &Arc<Mutex<WorkspaceManager>>,
     io: Option<&Arc<dyn PaneIo>>,
     cmd: IpcCommand,
 ) -> IpcResponse {
-    match cmd {
+    match fix_workspace(manager, cmd) {
         IpcCommand::PaneSend {
             workspace_id,
             pane_id,
@@ -584,6 +670,25 @@ fn dispatch_locked(manager: &Arc<Mutex<WorkspaceManager>>, cmd: IpcCommand) -> I
             Ok(None) => IpcResponse::Ok,
             Err(message) => IpcResponse::Error { message },
         },
+        IpcCommand::MovePane {
+            workspace_id,
+            pane_id,
+            to_workspace,
+            name,
+        } => {
+            let target = match to_workspace {
+                Some(w) => MoveTarget::Workspace(w),
+                None => MoveTarget::New { name },
+            };
+            // No text variant exists; PaneCreated carries the destination workspace and pane.
+            match mgr.move_pane(workspace_id, pane_id, target) {
+                Ok(dest) => IpcResponse::PaneCreated {
+                    workspace_id: dest,
+                    pane_id,
+                },
+                Err(message) => IpcResponse::Error { message },
+            }
+        }
     }
 }
 

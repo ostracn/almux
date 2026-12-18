@@ -93,6 +93,8 @@ zmux pane send [--workspace <ws>] [--enter] <pane> <text>        # Type text int
 zmux pane tail [--workspace <ws>] [--lines N] [--json] <pane>      # Last lines of a pane's output (redacted)
 zmux focus <ws> <pane>                                            # Focus a workspace and pane
 zmux close <ws> <pane>                                            # Close a pane
+zmux move <ws> <pane> --to <ws>                                   # Move a pane to another workspace (its program keeps running)
+zmux detach <ws> <pane> [--name <n>]                              # Move a pane into its own new workspace
 zmux rename <ws> <name>                                           # Rename a workspace (trimmed, at most 48 characters)
 zmux notify [--workspace <ws>] [--pane <pane>] [--title <t>] <body>
 zmux mail send [--workspace <ws>] [--from <pane>] --to <pane> [--subject <t>] <body>   # --pane works like --from; --to also takes all
@@ -108,6 +110,8 @@ zmux hook [--json]                                                # Agent hook: 
 zmux skill                                                        # Print agent-ready SKILL.md for mail & whiteboard tools
 zmux shell-init zsh                                               # Print a prompt snippet that reports the directory (also: bash, fish, powershell)
 ```
+
+Moving a pane keeps its running program and appends it as a column in the target workspace. A workspace's last pane cannot be moved. The moved pane's shell still has the old `ZMUX_WORKSPACE`, and zmux commands run from it still work.
 
 ## Tool-use feed
 

@@ -236,6 +236,13 @@ enum RemoveOutcome {
     NotFound,
 }
 
+/// Where `WorkspaceManager::move_pane` puts the pane.
+#[derive(Debug, Clone, PartialEq)]
+pub enum MoveTarget {
+    Workspace(WorkspaceId),
+    New { name: Option<String> },
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Workspace {
     pub id: WorkspaceId,
@@ -254,6 +261,15 @@ pub struct Workspace {
 
 impl Workspace {
     /// Workspace directory (crumb, git summary, diff) tracks the active pane's live cwd.
+    /// Reclaim in-memory direct mail for a pane that left and drop its read receipts.
+    fn purge_pane_mail(&mut self, pane_id: PaneId) {
+        self.mailbox
+            .retain(|m| m.to != MailRecipient::Pane(pane_id));
+        for msg in &mut self.mailbox {
+            msg.read_by.remove(&pane_id);
+        }
+    }
+
     fn follow_active_cwd(&mut self) {
         if let Some(p) = self.panes.get(&self.active_pane) {
             self.cwd = p.cwd.clone();
@@ -272,6 +288,9 @@ pub struct WorkspaceManager {
     /// Keys created by `feed_post`; only these are ever replaced or evicted by the feed.
     #[serde(skip)]
     feed_owned: BTreeSet<(WorkspaceId, String)>,
+    /// shortcut: entries live until the pane or source workspace closes, a few bytes per move
+    #[serde(skip)]
+    moved_from: BTreeSet<(WorkspaceId, PaneId)>,
     #[serde(default)]
     revision: u64,
     #[serde(skip)]
@@ -408,6 +427,7 @@ impl WorkspaceManager {
             return Err(format!("workspace {ws_id} not found"));
         }
         self.order.retain(|id| *id != ws_id);
+        self.moved_from.retain(|(w, _)| *w != ws_id);
         if self.active_workspace == Some(ws_id) {
             self.active_workspace = self.order.first().copied();
         }
@@ -519,17 +539,122 @@ impl WorkspaceManager {
             return Err(format!("pane {pane_id} missing from layout"));
         }
         ws.panes.remove(&pane_id);
-        // Reclaim in-memory direct mail for the closed pane and drop its read receipts.
-        ws.mailbox.retain(|m| m.to != MailRecipient::Pane(pane_id));
-        for msg in &mut ws.mailbox {
-            msg.read_by.remove(&pane_id);
-        }
+        ws.purge_pane_mail(pane_id);
         if ws.active_pane == pane_id {
             ws.active_pane = ws.layout.first_leaf();
             ws.follow_active_cwd();
         }
+        self.moved_from.retain(|(_, p)| *p != pane_id);
         self.bump();
         Ok(())
+    }
+
+    pub fn locate_pane(&self, pane: PaneId) -> Option<WorkspaceId> {
+        self.workspaces
+            .values()
+            .find(|w| w.panes.contains_key(&pane))
+            .map(|w| w.id)
+    }
+
+    pub fn moved_from(&self, ws: WorkspaceId, pane: PaneId) -> bool {
+        self.moved_from.contains(&(ws, pane))
+    }
+
+    /// Current workspace of a pane that was moved out of `ws`; None for any other pane.
+    pub fn redirect_moved(&self, ws: WorkspaceId, pane: PaneId) -> Option<WorkspaceId> {
+        if !self.moved_from(ws, pane) {
+            return None;
+        }
+        self.locate_pane(pane).filter(|w| *w != ws)
+    }
+
+    /// Move a pane (and its pty, which is keyed by the global pane id) to another workspace,
+    /// or into a new one. Whiteboard entries stay in the source workspace.
+    pub fn move_pane(
+        &mut self,
+        ws: WorkspaceId,
+        pane: PaneId,
+        target: MoveTarget,
+    ) -> Result<WorkspaceId, String> {
+        let Some(src) = self.workspaces.get(&ws) else {
+            return Err(format!("workspace {ws} not found"));
+        };
+        if !src.panes.contains_key(&pane) {
+            return Err(format!("pane {pane} not found in workspace {ws}"));
+        }
+        if src.panes.len() <= 1 {
+            return Err(format!(
+                "pane {pane} is the only pane of workspace {ws}; close the workspace instead"
+            ));
+        }
+        if let MoveTarget::Workspace(dest) = &target {
+            if *dest == ws {
+                return Err(format!("pane is already in workspace {ws}"));
+            }
+            if !self.workspaces.contains_key(dest) {
+                return Err(format!("workspace {dest} not found"));
+            }
+        }
+        let Some(src) = self.workspaces.get_mut(&ws) else {
+            return Err(format!("workspace {ws} not found"));
+        };
+        if matches!(src.layout.remove_leaf(pane), RemoveOutcome::NotFound) {
+            return Err(format!("pane {pane} missing from layout"));
+        }
+        let Some(state) = src.panes.remove(&pane) else {
+            return Err(format!("pane {pane} not found in workspace {ws}"));
+        };
+        src.purge_pane_mail(pane);
+        if src.active_pane == pane {
+            src.active_pane = src.layout.first_leaf();
+            src.follow_active_cwd();
+        }
+        let dest = match target {
+            MoveTarget::Workspace(dest) => {
+                if let Some(d) = self.workspaces.get_mut(&dest) {
+                    let anchor = d.active_pane;
+                    d.panes.insert(pane, state);
+                    if !d.layout.split_column(anchor, pane) {
+                        let old = std::mem::replace(&mut d.layout, SplitNode::Leaf(pane));
+                        d.layout = h_split(old, SplitNode::Leaf(pane));
+                    }
+                    d.active_pane = pane;
+                    d.follow_active_cwd();
+                }
+                dest
+            }
+            MoveTarget::New { name } => {
+                self.next_workspace_id += 1;
+                let id = self.next_workspace_id;
+                let title = name
+                    .as_deref()
+                    .and_then(clean_workspace_name)
+                    .unwrap_or_else(|| "workspace".to_string());
+                let new_ws = Workspace {
+                    id,
+                    name: title,
+                    cwd: state.cwd.clone(),
+                    worktree_branch: None,
+                    active_pane: pane,
+                    layout: SplitNode::Leaf(pane),
+                    panes: BTreeMap::from([(pane, state)]),
+                    git: None,
+                    mailbox: VecDeque::new(),
+                    whiteboard: BTreeMap::new(),
+                };
+                self.order.push(id);
+                self.workspaces.insert(id, new_ws);
+                id
+            }
+        };
+        if let Some(seq) = self.feed_seq.remove(&(ws, pane)) {
+            self.feed_seq.insert((dest, pane), seq);
+        }
+        self.moved_from.remove(&(dest, pane));
+        self.moved_from.insert((ws, pane));
+        self.active_workspace = Some(dest);
+        self.bump();
+        Ok(dest)
     }
 
     pub fn focus_pane(&mut self, ws_id: WorkspaceId, pane_id: PaneId) -> Result<(), String> {
@@ -1060,6 +1185,46 @@ mod tests {
         }
     }
 
+    fn three_panes() -> (WorkspaceManager, WorkspaceId, PaneId, WorkspaceId) {
+        let mut m = WorkspaceManager::new();
+        let (a, p) = m.create_workspace("a", PathBuf::from("."));
+        m.split_pane(a, p, SplitAxis::Horizontal).unwrap();
+        let q = m.split_pane(a, p, SplitAxis::Horizontal).unwrap();
+        let (b, _) = m.create_workspace("b", PathBuf::from("."));
+        (m, a, q, b)
+    }
+
+    #[test]
+    fn redirect_none_for_never_moved_pane() {
+        let (m, a, q, b) = three_panes();
+        assert_eq!(m.redirect_moved(b, q), None);
+        assert_eq!(m.redirect_moved(a, q), None);
+        assert!(!m.moved_from(b, q));
+    }
+
+    #[test]
+    fn redirect_some_after_move_and_back() {
+        let (mut m, a, q, b) = three_panes();
+        m.move_pane(a, q, MoveTarget::Workspace(b)).unwrap();
+        assert_eq!(m.redirect_moved(a, q), Some(b));
+        assert_eq!(m.redirect_moved(b, q), None);
+        m.move_pane(b, q, MoveTarget::Workspace(a)).unwrap();
+        assert_eq!(m.redirect_moved(a, q), None);
+        assert_eq!(m.redirect_moved(b, q), Some(a));
+    }
+
+    #[test]
+    fn moved_from_cleared_on_close_pane_and_workspace() {
+        let (mut m, a, q, b) = three_panes();
+        m.move_pane(a, q, MoveTarget::Workspace(b)).unwrap();
+        m.close_pane(b, q).unwrap();
+        assert!(!m.moved_from(a, q));
+        let (mut m, a, q, b) = three_panes();
+        m.move_pane(a, q, MoveTarget::Workspace(b)).unwrap();
+        m.close_workspace(a).unwrap();
+        assert!(!m.moved_from(a, q));
+    }
+
     #[test]
     fn launch_set_get_and_errors() {
         let mut m = WorkspaceManager::new();
@@ -1168,5 +1333,115 @@ mod tests {
         let t = h(v(v(l(1), l(2)), l(3)), l(4));
         assert_eq!(t.stack_height_if_split_down(4), 3);
         assert_eq!(t.stack_height_if_split_down(1), 4);
+    }
+
+    fn mail_to(m: &mut WorkspaceManager, ws: WorkspaceId, from: PaneId, to: PaneId) {
+        m.send_mail(ws, from, MailRecipient::Pane(to), None, "hi".into())
+            .unwrap();
+    }
+
+    #[test]
+    fn move_to_existing_workspace() {
+        let mut m = WorkspaceManager::new();
+        let (a, p1) = m.create_workspace("a", PathBuf::from("."));
+        let p2 = m.split_pane(a, p1, SplitAxis::Horizontal).unwrap();
+        let (b, q1) = m.create_workspace("b", PathBuf::from("."));
+        assert_eq!(m.locate_pane(p2), Some(a));
+        assert_eq!(m.move_pane(a, p2, MoveTarget::Workspace(b)), Ok(b));
+        assert_eq!(m.locate_pane(p2), Some(b));
+        let (wa, wb) = (m.workspace(a).unwrap(), m.workspace(b).unwrap());
+        assert_eq!(wa.layout, SplitNode::Leaf(p1));
+        assert_eq!(wa.active_pane, p1);
+        assert!(!wa.panes.contains_key(&p2));
+        assert_eq!(wb.layout, h_split(SplitNode::Leaf(q1), SplitNode::Leaf(p2)));
+        assert_eq!(wb.active_pane, p2);
+        assert_eq!(wb.panes[&p2].id, p2);
+        assert_eq!(m.active_workspace_id(), Some(b));
+    }
+
+    #[test]
+    fn detach_to_new_workspace() {
+        let mut m = WorkspaceManager::new();
+        let (a, p1) = m.create_workspace("a", PathBuf::from("/x"));
+        let p2 = m.split_pane(a, p1, SplitAxis::Horizontal).unwrap();
+        let n = m
+            .move_pane(
+                a,
+                p2,
+                MoveTarget::New {
+                    name: Some("side".into()),
+                },
+            )
+            .unwrap();
+        let w = m.workspace(n).unwrap();
+        assert_eq!(w.name, "side");
+        assert_eq!(w.layout, SplitNode::Leaf(p2));
+        assert_eq!(w.panes.len(), 1);
+        assert_eq!(w.active_pane, p2);
+        assert_eq!(w.cwd, PathBuf::from("/x"));
+        assert!(m.workspaces().iter().any(|w| w.id == n));
+        let p3 = m.split_pane(a, p1, SplitAxis::Horizontal).unwrap();
+        let d = m.move_pane(a, p3, MoveTarget::New { name: None }).unwrap();
+        assert_eq!(m.workspace(d).unwrap().name, "workspace");
+    }
+
+    #[test]
+    fn move_refusals() {
+        let mut m = WorkspaceManager::new();
+        let (a, p1) = m.create_workspace("a", PathBuf::from("."));
+        let (b, _) = m.create_workspace("b", PathBuf::from("."));
+        let e = m.move_pane(a, p1, MoveTarget::Workspace(b)).unwrap_err();
+        assert!(e.contains("only pane"), "{e}");
+        let p2 = m.split_pane(a, p1, SplitAxis::Horizontal).unwrap();
+        assert!(m
+            .move_pane(a, p2, MoveTarget::Workspace(a))
+            .unwrap_err()
+            .contains("already"));
+        assert!(m.move_pane(99, p2, MoveTarget::Workspace(b)).is_err());
+        assert!(m.move_pane(a, 99, MoveTarget::Workspace(b)).is_err());
+        assert!(m.move_pane(a, p2, MoveTarget::Workspace(99)).is_err());
+        assert_eq!(m.workspace(a).unwrap().panes.len(), 2);
+        assert_eq!(m.locate_pane(99), None);
+    }
+
+    #[test]
+    fn move_purges_mail_and_rekeys_feed() {
+        let mut m = WorkspaceManager::new();
+        let (a, p1) = m.create_workspace("a", PathBuf::from("."));
+        let p2 = m.split_pane(a, p1, SplitAxis::Horizontal).unwrap();
+        let p3 = m.split_pane(a, p1, SplitAxis::Horizontal).unwrap();
+        mail_to(&mut m, a, p1, p2);
+        mail_to(&mut m, a, p2, p3);
+        m.feed_seq.insert((a, p2), 7);
+        let (b, _) = m.create_workspace("b", PathBuf::from("."));
+        m.move_pane(a, p2, MoveTarget::Workspace(b)).unwrap();
+        let mb = &m.workspace(a).unwrap().mailbox;
+        assert_eq!(mb.len(), 1);
+        assert_eq!(mb[0].to, MailRecipient::Pane(p3));
+        assert!(!mb[0].read_by.contains(&p2));
+        assert_eq!(m.feed_seq.get(&(b, p2)), Some(&7));
+        assert!(!m.feed_seq.contains_key(&(a, p2)));
+    }
+
+    #[test]
+    fn move_active_pane_from_stack_and_chain() {
+        let mut m = WorkspaceManager::new();
+        let (a, p1) = m.create_workspace("a", PathBuf::from("."));
+        let p2 = m.split_pane(a, p1, SplitAxis::Vertical).unwrap();
+        let p3 = m.split_pane(a, p2, SplitAxis::Vertical).unwrap();
+        assert_eq!(m.workspace(a).unwrap().active_pane, p3);
+        let (b, _) = m.create_workspace("b", PathBuf::from("."));
+        m.move_pane(a, p3, MoveTarget::Workspace(b)).unwrap();
+        let wa = m.workspace(a).unwrap();
+        assert!(wa.panes.contains_key(&wa.active_pane));
+        assert!(wa.layout.contains(p1) && wa.layout.contains(p2) && !wa.layout.contains(p3));
+        let n = m.move_pane(b, p3, MoveTarget::New { name: None }).unwrap();
+        assert_eq!(m.locate_pane(p3), Some(n));
+        assert_eq!(m.workspace(b).unwrap().panes.len(), 1);
+        let (cols, c1) = m.create_workspace("c", PathBuf::from("."));
+        let c2 = m.split_pane(cols, c1, SplitAxis::Horizontal).unwrap();
+        m.move_pane(cols, c1, MoveTarget::Workspace(a)).unwrap();
+        assert_eq!(m.workspace(cols).unwrap().layout, SplitNode::Leaf(c2));
+        assert_eq!(m.workspace(cols).unwrap().active_pane, c2);
     }
 }
