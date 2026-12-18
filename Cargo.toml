@@ -5,7 +5,6 @@ members = [
   "crates/pty",
   "crates/feed",
   "crates/zmux",
-  "crates/zmux-flow",
 ]
 
 [workspace.package]

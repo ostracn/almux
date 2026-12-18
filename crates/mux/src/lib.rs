@@ -1,4 +1,3 @@
-pub mod flow_api;
 pub mod git;
 pub mod ipc;
 pub mod mailbox;

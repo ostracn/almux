@@ -572,7 +572,46 @@ pub fn resolve_program(program: &str) -> String {
     }
     let path = std::env::var("PATH").unwrap_or_default();
     let pathext = std::env::var("PATHEXT").unwrap_or_default();
-    resolve_in(program, &path, &pathext, &|p| p.exists())
+    let resolved = resolve_in(program, &path, &pathext, &|p| p.exists());
+    unwrap_npm_shim(&resolved, &|p| p.exists())
+}
+
+const CODEX_EXE_REL: [&str; 9] = [
+    "node_modules",
+    "@openai",
+    "codex",
+    "node_modules",
+    "@openai",
+    "codex-win32-x64",
+    "vendor",
+    "x86_64-pc-windows-msvc",
+    "bin",
+];
+
+/// Swap the codex npm shim (codex.cmd/.bat) for the real codex.exe beside it, when present.
+// shortcut: only the codex npm shim is unwrapped, so its prompts pass as plain arguments; other npm shims stay on the batch-argument guard
+pub fn unwrap_npm_shim(resolved: &str, exists: &dyn Fn(&std::path::Path) -> bool) -> String {
+    let p = std::path::Path::new(resolved);
+    let stem_ok = p
+        .file_stem()
+        .is_some_and(|s| s.eq_ignore_ascii_case("codex"));
+    let ext_ok = p
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"));
+    let Some(dir) = p.parent() else {
+        return resolved.to_string();
+    };
+    if !(stem_ok && ext_ok) {
+        return resolved.to_string();
+    }
+    let mut exe = dir.to_path_buf();
+    exe.extend(CODEX_EXE_REL);
+    exe.push("codex.exe");
+    if exists(&exe) {
+        exe.to_string_lossy().into_owned()
+    } else {
+        resolved.to_string()
+    }
 }
 
 /// The search behind `resolve_program`; touches the OS only through `exists`.
@@ -609,6 +648,54 @@ pub fn resolve_in(
         }
     }
     program.to_string()
+}
+
+#[cfg(test)]
+mod unwrap_tests {
+    use super::unwrap_npm_shim;
+    use std::path::{Path, PathBuf};
+
+    fn exe_of(dir: &str) -> PathBuf {
+        let mut p = PathBuf::from(dir);
+        p.extend(super::CODEX_EXE_REL);
+        p.push("codex.exe");
+        p
+    }
+
+    #[test]
+    fn table() {
+        let exe = exe_of("npm");
+        let has = |p: &Path| p == exe;
+        let none = |_: &Path| false;
+        let want = exe.to_string_lossy().into_owned();
+        let shim = Path::new("npm")
+            .join("codex.cmd")
+            .to_string_lossy()
+            .into_owned();
+        assert_eq!(unwrap_npm_shim(&shim, &has), want);
+        assert_eq!(unwrap_npm_shim(&shim, &none), shim);
+        let upper = Path::new("npm")
+            .join("CODEX.CMD")
+            .to_string_lossy()
+            .into_owned();
+        assert_eq!(unwrap_npm_shim(&upper, &has), want);
+        let bat = Path::new("npm")
+            .join("codex.bat")
+            .to_string_lossy()
+            .into_owned();
+        assert_eq!(unwrap_npm_shim(&bat, &has), want);
+        let other = Path::new("npm")
+            .join("claude.cmd")
+            .to_string_lossy()
+            .into_owned();
+        assert_eq!(unwrap_npm_shim(&other, &has), other);
+        let direct = Path::new("npm")
+            .join("codex.exe")
+            .to_string_lossy()
+            .into_owned();
+        assert_eq!(unwrap_npm_shim(&direct, &has), direct);
+        assert_eq!(unwrap_npm_shim("codex", &has), "codex");
+    }
 }
 
 #[cfg(test)]

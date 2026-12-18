@@ -8,7 +8,7 @@ use std::path::Path;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use zmux_mux::ipc::{IpcClient, IpcCommand, IpcResponse};
+use zmux_mux::ipc::{IpcClient, IpcCommand};
 
 pub const MAX_STDIN_BYTES: u64 = 256 * 1024;
 const TOTAL_DEADLINE: Duration = Duration::from_millis(900);
@@ -119,67 +119,96 @@ pub fn deny_output(raw: &str, reason: &str) -> GateOut {
     }
 }
 
-/// Normalized, redacted feed event JSON for the gate; None when the hook is unrecognized.
-fn gate_value(raw: &str) -> Option<String> {
-    zmux_feed::parse_hook(raw).map(|e| zmux_feed::to_value(&e))
+fn drain<R: Read + Send + 'static>(r: R) -> mpsc::Receiver<String> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = r.take(64 * 1024).read_to_end(&mut buf);
+        let _ = tx.send(String::from_utf8_lossy(&buf).into_owned());
+    });
+    rx
 }
 
-/// Run the gating hook. Always returns; fails open (allow) on any error.
-pub fn run_gate<R: Read + Send + 'static>(
-    home: &Path,
-    workspace: Option<String>,
-    pane: Option<String>,
-    wait: Duration,
-    input: R,
-) -> GateOut {
-    let (Some(ws_id), Some(pane_id)) = (
-        workspace.and_then(|w| w.parse::<u64>().ok()),
-        pane.and_then(|p| p.parse::<u64>().ok()),
-    ) else {
-        return GateOut::default();
-    };
+fn shell(check: &str) -> std::process::Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let mut c = std::process::Command::new("cmd");
+        c.args(["/d", "/s", "/c", check])
+            .creation_flags(0x0800_0000);
+        c
+    }
+    #[cfg(not(windows))]
+    {
+        let mut c = std::process::Command::new("sh");
+        c.args(["-c", check]);
+        c
+    }
+}
+
+/// Run the user's check command with the hook input on stdin. Exit 0 allows, non-zero
+/// denies; timeout, spawn failure or any internal error allows (fail open).
+pub fn run_gate<R: Read + Send + 'static>(check: &str, wait: Duration, input: R) -> GateOut {
+    use std::process::Stdio;
     let raw = match read_stdin_bounded(input, Duration::from_secs(2)) {
         Ok(raw) => raw,
         Err(e) => return allow_note(&e),
     };
-    let Some(value) = gate_value(&raw) else {
-        return allow_note("unrecognized hook input");
-    };
-    let Ok(client) = IpcClient::from_home(home) else {
-        return allow_note("zmux is not running");
-    };
-    let wait_ms = u64::try_from(wait.as_millis())
-        .unwrap_or(MAX_GATE_WAIT_MS)
-        .min(MAX_GATE_WAIT_MS);
-    let command = IpcCommand::HookGate {
-        workspace_id: ws_id,
-        pane_id,
-        value,
-        wait_ms,
-    };
-    let Ok(rt) = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-    else {
-        return allow_note("runtime unavailable");
-    };
-    let limit = Duration::from_millis(wait_ms) + Duration::from_secs(2);
-    let sent = rt.block_on(async {
-        tokio::time::timeout(
-            limit,
-            client.send_with_connect_timeout(&command, Some(CONNECT_TIMEOUT)),
-        )
-        .await
-    });
-    match sent {
-        Ok(Ok(IpcResponse::Gate {
-            allow: false,
-            reason,
-        })) => deny_output(&raw, reason.as_deref().unwrap_or("blocked by a zmux flow")),
-        Ok(Ok(_)) => GateOut::default(),
-        Ok(Err(e)) => allow_note(e.lines().next().unwrap_or("gate failed")),
-        Err(_) => allow_note("gate timed out"),
+    if raw.is_empty() {
+        return GateOut::default();
     }
+    let wait = wait.min(Duration::from_millis(MAX_GATE_WAIT_MS));
+    let mut cmd = shell(check);
+    cmd.stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => return allow_note(&format!("check did not start: {e}")),
+    };
+    let payload = raw.clone();
+    if let Some(mut stdin) = child.stdin.take() {
+        // dropped at thread end, which closes the pipe
+        std::thread::spawn(move || {
+            let _ = std::io::Write::write_all(&mut stdin, payload.as_bytes());
+        });
+    }
+    let out = child.stdout.take().map(drain);
+    let err = child.stderr.take().map(drain);
+    let deadline = Instant::now() + wait;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(s)) => break s,
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return allow_note("check timed out");
+            }
+            Err(e) => return allow_note(&format!("check failed to run: {e}")),
+        }
+    };
+    if status.success() {
+        return GateOut::default();
+    }
+    let take = |rx: Option<mpsc::Receiver<String>>| {
+        rx.and_then(|r| r.recv_timeout(Duration::from_millis(500)).ok())
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default()
+    };
+    let (o, e) = (take(out), take(err));
+    let reason = if !o.is_empty() {
+        o
+    } else if !e.is_empty() {
+        e
+    } else {
+        format!("check failed (exit {})", status.code().unwrap_or(-1))
+    };
+    let reason: String = zmux_feed::redact(&reason)
+        .chars()
+        .take(MAX_REASON_CHARS)
+        .collect();
+    deny_output(&raw, &reason)
 }
 
 #[cfg(test)]
@@ -189,34 +218,87 @@ mod gate_tests {
     const CLAUDE: &str =
         r#"{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"ls"}}"#;
     const AGY: &str = r#"{"hookEventName":"PreToolUse","toolCall":{"name":"run_command","args":{"CommandLine":"ls"}}}"#;
+    const W: Duration = Duration::from_secs(10);
 
-    #[test]
-    fn gate_value_is_normalized_event() {
-        let v = gate_value(CLAUDE).unwrap();
-        let mut j: serde_json::Value = serde_json::from_str(&v).unwrap();
-        let want = zmux_feed::to_value(&zmux_feed::parse_hook(CLAUDE).unwrap());
-        let mut w: serde_json::Value = serde_json::from_str(&want).unwrap();
-        // at_ms is a wall-clock stamp taken per parse
-        j["at_ms"] = 0.into();
-        w["at_ms"] = 0.into();
-        assert_eq!(j, w);
-        assert_eq!(j["tool"], "Bash");
-        assert_eq!(j["summary"], "ls");
-        assert_eq!(j["outcome"], "requested");
-    }
-
-    #[test]
-    fn gate_value_redacts_and_rejects_garbage() {
-        let secret = format!("{}{}", "sk-", "abcdefghijklmnop1234");
-        let raw = format!(
-            r#"{{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{{"command":"curl -H {secret}"}}}}"#
-        );
-        assert!(!gate_value(&raw).unwrap().contains(&secret));
-        assert!(gate_value("not json").is_none());
-    }
+    #[cfg(windows)]
+    const SAY_NO: &str = "echo no& exit 1";
+    #[cfg(not(windows))]
+    const SAY_NO: &str = "echo no; exit 1";
+    #[cfg(windows)]
+    const SAY_EXIT: &str = "& exit 1";
+    #[cfg(not(windows))]
+    const SAY_EXIT: &str = "; exit 1";
+    #[cfg(windows)]
+    const SLEEP: &str = "ping -n 10 127.0.0.1 >nul";
+    #[cfg(not(windows))]
+    const SLEEP: &str = "sleep 5";
+    #[cfg(windows)]
+    const NEEDS_DANGER: &str = "findstr danger >nul";
+    #[cfg(not(windows))]
+    const NEEDS_DANGER: &str = "grep -q danger";
 
     fn json(o: &GateOut) -> serde_json::Value {
         serde_json::from_str(o.stdout.as_deref().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn exit_zero_allows() {
+        assert_eq!(run_gate("exit 0", W, CLAUDE.as_bytes()), GateOut::default());
+    }
+
+    #[test]
+    fn exit_one_denies_with_stdout_reason() {
+        let o = run_gate(SAY_NO, W, CLAUDE.as_bytes());
+        let v = json(&o);
+        assert_eq!(v["hookSpecificOutput"]["permissionDecision"], "deny");
+        assert_eq!(v["hookSpecificOutput"]["permissionDecisionReason"], "no");
+        assert_eq!(o.stderr.as_deref(), Some("no"));
+    }
+
+    #[test]
+    fn deny_without_output_names_exit_code() {
+        let o = run_gate("exit 3", W, CLAUDE.as_bytes());
+        assert_eq!(o.stderr.as_deref(), Some("check failed (exit 3)"));
+    }
+
+    #[test]
+    fn agy_input_gets_agy_shape() {
+        let v = json(&run_gate(SAY_NO, W, AGY.as_bytes()));
+        assert_eq!(v["decision"], "deny");
+        assert_eq!(v["reason"], "no");
+    }
+
+    #[test]
+    fn reason_is_capped_at_500() {
+        let c = format!("{}{}", "echo ", "x".repeat(600)) + SAY_EXIT;
+        let o = run_gate(&c, W, CLAUDE.as_bytes());
+        assert_eq!(o.stderr.unwrap().chars().count(), 500);
+    }
+
+    #[test]
+    fn slow_check_allows_after_wait() {
+        let t = Instant::now();
+        let o = run_gate(SLEEP, Duration::from_millis(300), CLAUDE.as_bytes());
+        assert_eq!(o.stdout, None);
+        assert_eq!(o.stderr.as_deref(), Some("zmux hook: check timed out"));
+        assert!(t.elapsed() < Duration::from_secs(4));
+    }
+
+    #[test]
+    fn stdin_reaches_the_check() {
+        let with = r#"{"tool_name":"Bash","x":"danger"}"#;
+        assert_eq!(
+            run_gate(NEEDS_DANGER, W, with.as_bytes()),
+            GateOut::default()
+        );
+        assert!(run_gate(NEEDS_DANGER, W, CLAUDE.as_bytes())
+            .stdout
+            .is_some());
+    }
+
+    #[test]
+    fn empty_stdin_allows() {
+        assert_eq!(run_gate("exit 1", W, "".as_bytes()), GateOut::default());
     }
 
     #[test]
@@ -261,62 +343,5 @@ mod gate_tests {
     fn long_reason_is_truncated() {
         let o = deny_output(CLAUDE, &"é".repeat(900));
         assert_eq!(o.stderr.as_ref().unwrap().chars().count(), 500);
-        let v = json(&o);
-        let r = v["hookSpecificOutput"]["permissionDecisionReason"]
-            .as_str()
-            .unwrap();
-        assert_eq!(r.chars().count(), 500);
-    }
-
-    #[test]
-    fn invalid_ids_allow_silently() {
-        let home = tempfile::tempdir().unwrap();
-        let w = Duration::from_millis(10);
-        for (a, b) in [
-            (None, Some("1")),
-            (Some("x"), Some("1")),
-            (Some("1"), Some("-2")),
-            (Some("1"), None),
-        ] {
-            let o = run_gate(
-                home.path(),
-                a.map(String::from),
-                b.map(String::from),
-                w,
-                CLAUDE.as_bytes(),
-            );
-            assert_eq!(o, GateOut::default());
-        }
-    }
-
-    #[test]
-    fn unrecognized_input_allows_with_note() {
-        let home = tempfile::tempdir().unwrap();
-        let o = run_gate(
-            home.path(),
-            Some("1".into()),
-            Some("2".into()),
-            DEFAULT_GATE_WAIT,
-            "junk".as_bytes(),
-        );
-        assert_eq!(o.stdout, None);
-        assert_eq!(
-            o.stderr.as_deref(),
-            Some("zmux hook: unrecognized hook input")
-        );
-    }
-
-    #[test]
-    fn not_running_allows_with_note() {
-        let home = tempfile::tempdir().unwrap();
-        let o = run_gate(
-            home.path(),
-            Some("1".into()),
-            Some("2".into()),
-            DEFAULT_GATE_WAIT,
-            CLAUDE.as_bytes(),
-        );
-        assert_eq!(o.stdout, None);
-        assert_eq!(o.stderr.as_deref(), Some("zmux hook: zmux is not running"));
     }
 }

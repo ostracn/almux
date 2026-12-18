@@ -102,16 +102,7 @@ zmux board set [--workspace <ws>] [--pane <pane>] [--pin] <key> <value>
 zmux board ls [--workspace <ws>] [--json]
 zmux board rm [--workspace <ws>] <key>
 zmux board clear [--workspace <ws>]
-zmux flow run <name> [--workspace <ws>]                              # Start a flow by hand
-zmux flow list [--runs]                                              # Flows found, or the runs and why they ended
-zmux flow validate <file>                                            # Check a flow file; every problem with its line
-zmux flow handoff <flow> [--prompt-file <file>]                      # Give the next run of a flow its prompt (file or stdin)
-zmux flow report --status <label> [--verdict <v>] [--pane <pane>] [--run N]   # An agent tells its flow how its step went
-zmux flow stop N                                                     # Stop a run
-zmux flow trust <name> [--workspace <ws>]                            # Approve a project flow as it is now
-zmux flow enable <name> [--workspace <ws>] [--off]                   # Turn an offered flow on or off for a workspace
-zmux flow mail <flow> [--workspace <ws>] [--from <pane>] [--subject <t>] <body>   # Start a flow from a mail trigger, the body becomes its hand-off
-zmux hook --gate [--wait <t>]                                        # Pre-tool hook that a flow can hold and deny
+zmux hook --gate --check <command> [--wait N] [--json]          # Let a command allow or deny a tool call: it gets the hook JSON on stdin, exit 0 allows, any other exit denies with its output as the reason; a timeout or error allows
 zmux diff [path]                                                  # Inspect git diff without requiring GUI
 zmux hook [--json]                                                # Agent hook: post a tool use from stdin to the whiteboard (always exits 0; --json prints {})
 zmux skill                                                        # Print agent-ready SKILL.md for mail & whiteboard tools
@@ -133,86 +124,17 @@ The same hook works for other agents through template files in `plugins/zmux-fee
 
 `zmux setup` will automate these steps later.
 
-## Flows
+## Gate
 
-A flow is one readable file that says: when something happens, run these steps, and pick the next step by rules. The same file and the same inputs give the same sequence every time; no model decides the routing. Files live in `~/.zmux/flows/` (yours) and `<workspace>/.zmux/flows/` (a project's; it wins on a name clash and runs only after `zmux flow trust <name>`, which approves that exact content). Run state is kept in memory only.
+`zmux hook --gate --check <command>` lets a command allow or deny a tool call. The command gets the hook JSON on stdin; exit 0 allows, any other exit denies with its output as the reason. A timeout (`--wait`) or an error allows. Example, as a Claude Code PreToolUse hook command:
 
-- **Triggers:** `manual`, a hook event (`tool`, `match` regex on the summary, `agent`, `pane`), or `workspace_created`. A pane started by a flow never triggers a flow unless `allow_self: true`. With `gate: true` on a hook trigger, `zmux hook --gate` holds the tool call until the run ends (allow on success, deny on failure) or its wait (30 s by default) passes, which allows.
-- **Steps:** a visible pane (`agent` or `program`), a hidden run (`headless: true`), or mail. `agent` picks claude, codex or agy (or one you add in `~/.zmux/agents.yaml`) with an optional `model` and `effort`; zmux refuses a combination the agent's table cannot express. A step ends by program exit, by `zmux flow report`, or by `ends.timeout`.
-- **Rules:** checked in order, first match wins: `label`, `exit`, `output` (regex on the tail) or `verdict`. No match ends the run as failed. Every flow has limits (steps, wall clock, panes) and a loop must set `max_runs` or `limits.max_steps`.
-- **Hand-off:** the agent that triggers a flow writes the next step's prompt with `zmux flow handoff`; a step that needs one and finds none within its wait fails.
-- **Offer:** a flow with `offer: true` runs only in workspaces where you ran `zmux flow enable`; others run everywhere.
-
-Review by another agent when a PR is merged:
-
-```yaml
-name: review-before-merge
-offer: true
-on:
-  hook: { tool: Bash, match: "gh pr merge" }
-limits: { max_steps: 6, wall_clock: 20m, max_panes: 2 }
-steps:
-  - name: review
-    pane: reviewer
-    agent: agy
-    model: gemini-2.5-pro
-    prompt: { handoff: true, wait: 20s }
-    ends: { report: true, timeout: 15m }
-    rules:
-      - when: { verdict: approved }
-        next: end
-      - when: { verdict: changes }
-        next: notify
-  - name: notify
-    mail: { to: trigger.pane, body: "The reviewer asked for changes: see the reviewer pane." }
-    rules:
-      - next: end
+```bash
+zmux hook --gate --check "node ~/.zmux/check.mjs"
 ```
 
-An orchestrator hands work to a worker:
+The check can itself run an agent headless (`claude -p`, `codex exec`, `agy --print`) and turn its answer into the exit code.
 
-```yaml
-name: delegate
-on: { manual: true }
-steps:
-  - name: work
-    agent: codex
-    prompt: { handoff: true, wait: 60s }
-    ends: { timeout: 30m }
-    rules:
-      - when: { exit: 0 }
-        next: end
-      - next: fail
-```
-
-A fix loop that stops after three tries:
-
-```yaml
-name: fix-loop
-on: { manual: true }
-limits: { max_steps: 12, max_panes: 3 }
-steps:
-  - name: implement
-    pane: worker
-    agent: claude
-    effort: high
-    prompt: { text: "Fix the failing tests. Previous review: {{prev}}" }
-    ends: { report: true, timeout: 20m }
-    max_runs: 3
-    rules:
-      - next: review
-  - name: review
-    agent: agy
-    headless: true
-    prompt: { text: "Review the working tree. End with APPROVED or CHANGES on the last line." }
-    ends: { timeout: 10m }
-    rules:
-      - when: { output: "APPROVED" }
-        next: end
-      - next: implement
-```
-
-A flow marked `offer: true` is offered in a checkbox picker when a workspace is created (it is not remembered in a workspace file). `zmux flow mail` starts a flow whose mail trigger matches. A pane started without `--keep-open` is replaced by a plain shell when its program ends. Interactive agents (claude, codex, agy) may show a trust or hooks prompt on first start in a folder; a flow step waits on it until its timeout.
+A pane started without `--keep-open` is replaced by a plain shell when its program ends. Interactive agents (claude, codex, agy) may show a trust or hooks prompt on first start in a folder.
 
 ## Not built yet
 
