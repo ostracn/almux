@@ -4,7 +4,7 @@
  Params:
    -TargetPid  process id whose main window receives input (mandatory)
    -Actions    ';'-separated actions (so 'type' text cannot contain ';'):
-     move X Y     window-relative cursor move, 12 smooth steps plus a 1px jiggle
+     move X Y     window-relative cursor move (must lie inside the window, else exit 2), 12 smooth steps plus a 1px jiggle
      down | up    left mouse button
      wheel N      vertical wheel delta (120 = one notch); hwheel N = horizontal
      wait MS      sleep
@@ -65,6 +65,7 @@ foreach ($a in ($Actions -split ';')) {
   switch ($t[0]) {
     'move' {
       $tx = $r.L + [int]$t[1]; $ty = $r.T + [int]$t[2]
+      if ([int]$t[1] -lt 0 -or [int]$t[2] -lt 0 -or $tx -ge $r.Rt -or $ty -ge $r.B) { "ERROR: move $($t[1]) $($t[2]) is outside the target window"; exit 2 }
       $c = New-Object UiIn+PT; [UiIn]::GetCursorPos([ref]$c) | Out-Null
       for ($i = 1; $i -le 12; $i++) {
         [UiIn]::SetCursorPos([int]($c.X + ($tx - $c.X) * $i / 12), [int]($c.Y + ($ty - $c.Y) * $i / 12)) | Out-Null
@@ -74,8 +75,8 @@ foreach ($a in ($Actions -split ';')) {
     }
     'down'   { Assert-Foreground 3; [UiIn]::mouse_event(2, 0, 0, 0, $z); Start-Sleep -Milliseconds 120 }
     'up'     { Assert-Foreground 3; [UiIn]::mouse_event(4, 0, 0, 0, $z); Start-Sleep -Milliseconds 150 }
-    'wheel'  { [UiIn]::mouse_event(0x800, 0, 0, [int]$t[1], $z); Start-Sleep -Milliseconds 250 }
-    'hwheel' { [UiIn]::mouse_event(0x1000, 0, 0, [int]$t[1], $z); Start-Sleep -Milliseconds 250 }
+    'wheel'  { Assert-Foreground 3; [UiIn]::mouse_event(0x800, 0, 0, [int]$t[1], $z); Start-Sleep -Milliseconds 250 }
+    'hwheel' { Assert-Foreground 3; [UiIn]::mouse_event(0x1000, 0, 0, [int]$t[1], $z); Start-Sleep -Milliseconds 250 }
     'wait'   { Start-Sleep -Milliseconds ([int]$t[1]) }
     'key' {
       Assert-Foreground 3
@@ -85,8 +86,8 @@ foreach ($a in ($Actions -split ';')) {
       elseif ($k -match '^[a-z0-9]$') { $code = [int][char]$k.ToUpper() }
       else { "ERROR: unknown key '$k'"; exit 2 }
       $mods = @(); if ($parts.Count -gt 1) { $mods = $parts[0..($parts.Count - 2)] }
+      foreach ($m in $mods) { if (-not $mod.ContainsKey($m)) { "ERROR: unknown modifier '$m'"; exit 2 } }
       foreach ($m in $mods) {
-        if (-not $mod.ContainsKey($m)) { "ERROR: unknown modifier '$m'"; exit 2 }
         [UiIn]::keybd_event([byte]$mod[$m], 0, 0, $z)
       }
       Start-Sleep -Milliseconds 80

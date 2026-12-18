@@ -174,10 +174,11 @@ test('quality linter catches leaked Anthropic OAuth access and refresh tokens ac
 const NODE_STEPS = [
   ['node', ['scripts/lint-quality.mjs']],
   ['node', ['--test', 'scripts/test/lints.test.mjs']],
+  ['node', ['--test', 'scripts/test/ui-kit.test.mjs']],
 ];
 const FMT = ['cargo', ['fmt', '--all', '--check']];
 
-test('check-all plan without cargo is only the two node steps', () => {
+test('check-all plan without cargo is only the three node steps', () => {
   assert.deepEqual(plan({ full: false, hasCargo: false }), NODE_STEPS);
   assert.deepEqual(plan({ full: true, hasCargo: false }), NODE_STEPS);
 });

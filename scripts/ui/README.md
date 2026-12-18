@@ -12,22 +12,22 @@ macOS or Linux.
 | `ui-input.ps1` | `-TargetPid <pid> -Actions "<a>;<b>;..."` | exit 3 and `ABORT: foreground pid X is not Y` if the guard fails |
 | `ui-shot.ps1` | `-TargetPid <pid> -Out <png>` | prints the PNG path; creates the folder; does not change focus |
 | `ui-pixel.ps1` | `-Image <png> -Points "x,y;x,y"` | `x,y=rrggbb` per point, lowercase hex; exit 2 if image missing or point outside |
-| `ui-focus.ps1` | `-Image <png> -Xs 500,1100 [-Y 36] [-FocusColor 5c5c5c] [-IdleColor 2a2a2a]` | `x=focused`, `x=idle` or `x=unknown(rrggbb)`; exit 2 if image missing |
+| `ui-focus.ps1` | `-Image <png> -Xs 500,1100 [-YMin 28] [-YMax 52] [-Y N] [-FocusColor 5c5c5c] [-IdleColor 2a2a2a]` | `x=focused`, `x=idle` or `x=unknown(rrggbb)` (pixel at the first scanned row); exit 2 if image missing or an x is outside the image |
 | `ui-kill.ps1` | `-TargetPid <pid>` | `killed <pid>` or `not running`; exit 5 if the process is not named zmux |
 
 ui-focus defaults are theme.rs `BORDER_FOCUS_HEX` 0x5c5c5c and `BORDER_HEX` 0x2a2a2a, read at the top
-border row of the panes (Y 36).
+border of the panes, scanning rows YMin..YMax (default 28..52); `-Y N` scans only that row.
 
 ### ui-input actions
 
 Separated by `;`. Coordinates are window-relative.
 
-- `move X Y`: smooth move (12 steps) plus a 1 px jiggle
+- `move X Y`: smooth move (12 steps) plus a 1 px jiggle; rejected (exit 2) when X,Y fall outside the window
 - `down`, `up`: left button
-- `wheel N`, `hwheel N`: vertical or horizontal wheel
+- `wheel N`, `hwheel N`: vertical or horizontal wheel, also behind the foreground guard
 - `wait MS`
 - `key CHORD`: modifiers `ctrl`, `shift`, `alt` then one key (letters, digits, enter, tab, esc, space,
-  arrows), e.g. `ctrl+shift+d`, `ctrl+space`, `enter`, `a`
+  arrows); all modifiers are validated before any is pressed, e.g. `ctrl+shift+d`, `ctrl+space`, `enter`, `a`
 - `type TEXT`: the rest of the action text, sent through SendKeys with its metacharacters escaped
 
 ## Scenario format

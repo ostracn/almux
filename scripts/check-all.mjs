@@ -9,6 +9,7 @@ import { pathToFileURL } from 'node:url';
 const PRE = [
   ['node', ['scripts/lint-quality.mjs']],
   ['node', ['--test', 'scripts/test/lints.test.mjs']],
+  ['node', ['--test', 'scripts/test/ui-kit.test.mjs']],
 ];
 
 export function plan({ full, hasCargo }) {
