@@ -396,8 +396,8 @@ fn digest_cuts_note_and_reply_text_to_160_chars() {
     let lines: Vec<&str> = d.lines().collect();
     let note_run = lines[1].chars().filter(|c| *c == 'x').count();
     let reply_run = lines[2].chars().filter(|c| *c == 'z').count();
-    assert!(note_run <= 160 && note_run >= 150, "{note_run}");
-    assert!(reply_run <= 160 && reply_run >= 150, "{reply_run}");
+    assert!((150..=160).contains(&note_run), "{note_run}");
+    assert!((150..=160).contains(&reply_run), "{reply_run}");
 }
 
 #[test]
