@@ -27,12 +27,10 @@ fn measure_per_pane_ram_efficiency_beats_jcode_ten_mb_per_session_budget() {
     }
 
     for &pid in &pane_ids {
-        mgr.barn_set(
+        mgr.feed_post(
             ws1,
-            format!("note-{pid}"),
-            "compact workspace context".into(),
-            Some(pid),
-            false,
+            pid,
+            format!(r#"{{"tool":"Bash","note":"compact workspace context {pid}"}}"#),
         )
         .unwrap();
         if pid != p1 {

@@ -283,9 +283,6 @@ pub struct WorkspaceManager {
     next_barn_seq: u64,
     #[serde(skip)]
     feed_seq: BTreeMap<(WorkspaceId, PaneId), u64>,
-    /// Keys created by `feed_post`; only these are ever replaced or evicted by the feed.
-    #[serde(skip)]
-    feed_owned: BTreeSet<(WorkspaceId, String)>,
     /// shortcut: entries live until the pane or source workspace closes, a few bytes per move
     #[serde(skip)]
     moved_from: BTreeSet<(WorkspaceId, PaneId)>,
@@ -891,27 +888,12 @@ impl WorkspaceManager {
             .unwrap_or(0)
     }
 
-    /// Write a barn entry. The entry is hand-written from now on, even under a `feed/` key.
-    pub fn barn_set(
-        &mut self,
-        ws_id: WorkspaceId,
-        key: String,
-        value: String,
-        author_pane: Option<PaneId>,
-        pinned: bool,
-    ) -> Result<BarnEntry, String> {
-        let entry = self.barn_put(ws_id, key, value, author_pane, pinned)?;
-        self.feed_owned.remove(&(ws_id, entry.key.clone()));
-        Ok(entry)
-    }
-
     fn barn_put(
         &mut self,
         ws_id: WorkspaceId,
         key: String,
         value: String,
         author_pane: Option<PaneId>,
-        pinned: bool,
     ) -> Result<BarnEntry, String> {
         let trimmed_key = key.trim();
         if trimmed_key.is_empty() {
@@ -936,19 +918,10 @@ impl WorkspaceManager {
             let victim = ws
                 .barn
                 .values()
-                .filter(|e| !e.pinned)
                 .min_by_key(|e| (e.order_seq, e.key.clone()))
                 .map(|e| e.key.clone());
-            match victim {
-                Some(old_key) => {
-                    ws.barn.remove(&old_key);
-                    self.feed_owned.remove(&(ws_id, old_key));
-                }
-                None => {
-                    return Err(format!(
-                        "barn in workspace {ws_id} is full ({MAX_BARN_ENTRIES} pinned entries)"
-                    ));
-                }
+            if let Some(old_key) = victim {
+                ws.barn.remove(&old_key);
             }
         }
 
@@ -958,7 +931,6 @@ impl WorkspaceManager {
             key: norm_key.clone(),
             value: norm_val,
             author_pane,
-            pinned,
             revision,
             order_seq: self.next_barn_seq,
         };
@@ -967,12 +939,10 @@ impl WorkspaceManager {
         Ok(entry)
     }
 
-    /// Post a tool-use feed entry for `pane`. Returns `None` when the entry was dropped.
-    ///
-    /// Feed entries are tracked as owned: only they are replaced (same call id) or evicted
-    /// (oldest unpinned first when the barn is full). A hand-written entry under a `feed/`
-    /// key is never overwritten, unpinned or evicted; a taken key is skipped. Counters live
-    /// in memory only and are re-derived from existing keys.
+    /// Post a tool-use feed entry for `pane`; the hook is the only writer of the Barn.
+    /// Returns `None` when no free key was found. The same call id replaces its entry; when
+    /// the barn is full the oldest entry is evicted. Counters live in memory only and are
+    /// re-derived from existing keys.
     pub fn feed_post(
         &mut self,
         ws_id: WorkspaceId,
@@ -989,38 +959,31 @@ impl WorkspaceManager {
             return Err("feed value must not be empty".to_string());
         }
         let prefix = format!("feed/{pane}/");
-        let owned = &self.feed_owned;
         if let Some(call) = FeedCall::parse(&value) {
             // Only this pane's feed keys are scanned (the barn caps them anyway).
             let found = ws
                 .barn
                 .range(prefix.clone()..)
                 .take_while(|(k, _)| k.starts_with(&prefix))
-                .filter(|(k, _)| owned.contains(&(ws_id, (*k).clone())))
                 .find(|(_, e)| FeedCall::parse(&e.value).is_some_and(|c| c.id == call.id))
-                .map(|(k, e)| (k.clone(), e.pinned, FeedCall::parse(&e.value)));
-            if let Some((key, pinned, old)) = found {
+                .map(|(k, e)| (k.clone(), FeedCall::parse(&e.value)));
+            if let Some((key, old)) = found {
                 // A late "requested" must not undo a finished outcome.
                 if old.is_some_and(|o| o.done) && !call.done {
                     return Ok(ws.barn.get(&key).cloned());
                 }
-                return self
-                    .barn_put(ws_id, key, value, Some(pane), pinned)
-                    .map(Some);
+                return self.barn_put(ws_id, key, value, Some(pane)).map(Some);
             }
         }
         if ws.barn.len() >= MAX_BARN_ENTRIES {
             let victim = ws
                 .barn
                 .values()
-                .filter(|e| !e.pinned && owned.contains(&(ws_id, e.key.clone())))
                 .min_by_key(|e| (e.order_seq, e.key.clone()))
                 .map(|e| e.key.clone());
-            let Some(old_key) = victim else {
-                return Ok(None);
-            };
-            ws.barn.remove(&old_key);
-            self.feed_owned.remove(&(ws_id, old_key));
+            if let Some(old_key) = victim {
+                ws.barn.remove(&old_key);
+            }
         }
         let seq = match self.feed_seq.get(&(ws_id, pane)) {
             Some(n) => *n,
@@ -1040,8 +1003,7 @@ impl WorkspaceManager {
             return Ok(None);
         };
         self.feed_seq.insert((ws_id, pane), next);
-        let entry = self.barn_put(ws_id, key.clone(), value, Some(pane), false)?;
-        self.feed_owned.insert((ws_id, key));
+        let entry = self.barn_put(ws_id, key, value, Some(pane))?;
         Ok(Some(entry))
     }
 
@@ -1058,7 +1020,7 @@ impl WorkspaceManager {
             return Err(format!("workspace {ws_id} not found"));
         };
         let mut entries: Vec<BarnEntry> = ws.barn.values().cloned().collect();
-        entries.sort_by(|a, b| b.pinned.cmp(&a.pinned).then_with(|| a.key.cmp(&b.key)));
+        entries.sort_by(|a, b| a.key.cmp(&b.key));
         Ok(entries)
     }
 
@@ -1068,7 +1030,6 @@ impl WorkspaceManager {
         };
         let norm_key = cap_utf8(key.trim().to_string(), MAX_BARN_KEY_BYTES);
         let removed = ws.barn.remove(&norm_key).is_some();
-        self.feed_owned.remove(&(ws_id, norm_key));
         if removed {
             self.bump();
         }
@@ -1081,7 +1042,6 @@ impl WorkspaceManager {
         };
         let removed = ws.barn.len();
         ws.barn.clear();
-        self.feed_owned.retain(|(w, _)| *w != ws_id);
         if removed > 0 {
             self.bump();
         }
@@ -1106,9 +1066,6 @@ impl FeedCall {
     }
 }
 
-/// Keys under this prefix belong to the tool-use feed and are refused from user writes.
-pub const FEED_KEY_PREFIX: &str = "feed/";
-
 /// Longest workspace name kept, in characters.
 pub const MAX_WORKSPACE_NAME_CHARS: usize = 48;
 
@@ -1125,10 +1082,6 @@ pub fn clean_workspace_name(raw: &str) -> Option<String> {
         .collect();
     let name = name.trim_end().to_string();
     (!name.is_empty()).then_some(name)
-}
-
-pub fn is_reserved_key(key: &str) -> bool {
-    key.trim().starts_with(FEED_KEY_PREFIX)
 }
 
 /// Guess the agent from a terminal title or command line.

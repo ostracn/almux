@@ -1,26 +1,25 @@
-//! Feed posts must never overwrite or unpin an entry they did not create.
+//! Feed posts must never overwrite an entry that belongs to a different call.
 use std::path::PathBuf;
 use zmux_mux::workspace::WorkspaceManager;
 
+fn ev(id: &str, outcome: &str) -> String {
+    format!(r#"{{"tool":"Bash","summary":"s","outcome":"{outcome}","at_ms":1,"id":"{id}"}}"#)
+}
+
 #[test]
-fn feed_post_never_clobbers_a_hand_written_entry_under_feed_prefix() {
+fn feed_post_never_overwrites_a_different_call() {
     let mut mgr = WorkspaceManager::new();
     let (ws, p) = mgr.create_workspace("w", PathBuf::from("."));
-    for pinned in [true, false] {
-        let key = format!("feed/{p}/{:010}", if pinned { 1 } else { 2 });
-        mgr.barn_set(ws, key.clone(), "my note".into(), Some(p), pinned)
-            .unwrap();
-    }
-    for _ in 0..2 {
-        mgr.feed_post(ws, p, r#"{"tool":"Bash","outcome":"ok"}"#.into())
-            .unwrap();
-    }
-    for (n, pinned) in [(1, true), (2, false)] {
-        let e = mgr
-            .barn_get(ws, &format!("feed/{p}/{n:010}"))
-            .unwrap()
-            .unwrap();
-        assert_eq!(e.value, "my note", "entry {n} overwritten");
-        assert_eq!(e.pinned, pinned, "entry {n} pin changed");
-    }
+    let a = mgr.feed_post(ws, p, ev("a", "requested")).unwrap().unwrap();
+    let b = mgr.feed_post(ws, p, ev("b", "requested")).unwrap().unwrap();
+    assert_ne!(a.key, b.key);
+    assert_eq!(mgr.barn_list(ws).unwrap().len(), 2);
+
+    let a2 = mgr.feed_post(ws, p, ev("a", "ok")).unwrap().unwrap();
+    assert_eq!(a2.key, a.key);
+    assert!(a2.revision > a.revision);
+    assert!(a2.value.contains(r#""outcome":"ok""#));
+    assert_eq!(mgr.barn_list(ws).unwrap().len(), 2);
+    let b_now = mgr.barn_get(ws, &b.key).unwrap().unwrap();
+    assert_eq!(b_now, b);
 }

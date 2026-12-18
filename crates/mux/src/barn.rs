@@ -17,7 +17,6 @@ pub struct BarnEntry {
     pub key: String,
     pub value: String,
     pub author_pane: Option<PaneId>,
-    pub pinned: bool,
     pub revision: u64,
     #[serde(default)]
     pub order_seq: u64,
