@@ -71,6 +71,26 @@ async fn initialized_notification_gets_no_reply() {
 }
 
 #[tokio::test]
+async fn null_id_request_is_invalid_request() {
+    let h = empty_home();
+    let v = line(h.path(), json!({"jsonrpc":"2.0","id":null,"method":"ping"}))
+        .await
+        .expect("a response");
+    assert_eq!(v["error"]["code"], -32600);
+    assert!(v["id"].is_null());
+}
+
+#[tokio::test]
+async fn message_with_id_but_no_method_is_invalid_request() {
+    let h = empty_home();
+    let v = line(h.path(), json!({"jsonrpc":"2.0","id":7}))
+        .await
+        .expect("a response");
+    assert_eq!(v["error"]["code"], -32600);
+    assert_eq!(v["id"], 7);
+}
+
+#[tokio::test]
 async fn ping_returns_empty_result() {
     let v = rpc(empty_home().path(), "ping", json!({})).await;
     assert_eq!(v["result"], json!({}));

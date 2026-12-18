@@ -3,6 +3,7 @@
 //! only JSON-RPC lines.
 
 use std::path::Path;
+use std::time::Duration;
 
 use serde_json::{json, Map, Value};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt};
@@ -251,7 +252,10 @@ async fn call_tool(home: &Path, params: &Value) -> Result<Value, String> {
         Some(_) => return Err("arguments must be an object".to_string()),
     };
     let cmd = build(name, args)?;
-    Ok(match run_ipc_command(home, &cmd).await {
+    let res = tokio::time::timeout(TOOL_TIMEOUT, run_ipc_command(home, &cmd))
+        .await
+        .unwrap_or_else(|_| Err("zmux did not answer within 5s".to_string()));
+    Ok(match res {
         Ok(out) => tool_result(cap_bytes(&zmux_feed::redact(&out), MAX_OUT), false),
         Err(e) => tool_result(
             cap_bytes(
@@ -263,6 +267,8 @@ async fn call_tool(home: &Path, params: &Value) -> Result<Value, String> {
     })
 }
 
+const TOOL_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// One JSON-RPC message in, one response line out; None for notifications.
 pub async fn handle_line(home: &Path, line: &str) -> Option<String> {
     let Ok(msg) = serde_json::from_str::<Value>(line) else {
@@ -272,6 +278,12 @@ pub async fn handle_line(home: &Path, line: &str) -> Option<String> {
         return Some(rpc_err(&Value::Null, -32600, "invalid request"));
     };
     let id = obj.get("id")?; // no id: a notification, never answered
+    if id.is_null() {
+        return Some(rpc_err(&Value::Null, -32600, "invalid request"));
+    }
+    if !obj.get("method").is_some_and(Value::is_string) {
+        return Some(rpc_err(id, -32600, "invalid request"));
+    }
     let params = obj.get("params").unwrap_or(&Value::Null);
     Some(match obj.get("method").and_then(Value::as_str) {
         Some("initialize") => {
@@ -415,6 +427,12 @@ mod tests {
         .is_none());
         let r = handle_line(h, "{bad").await.unwrap();
         assert!(r.contains("-32700"));
+        let r = handle_line(h, r#"{"jsonrpc":"2.0","id":null,"method":"ping"}"#)
+            .await
+            .unwrap();
+        assert!(r.contains("-32600") && r.contains("\"id\":null"));
+        let r = handle_line(h, r#"{"jsonrpc":"2.0","id":1}"#).await.unwrap();
+        assert!(r.contains("-32600"));
         let r = handle_line(h, r#"{"jsonrpc":"2.0","id":1,"method":"nope"}"#)
             .await
             .unwrap();
