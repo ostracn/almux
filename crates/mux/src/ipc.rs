@@ -2,12 +2,14 @@ use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinHandle;
 
+use crate::flow_api::{FlowApi, FlowRequest, GateDecision};
 use crate::git::allocate_worktree;
 use crate::mailbox::{MailMessage, MailRecipient, MessageId};
 use crate::pane_io::PaneIo;
@@ -108,6 +110,15 @@ pub enum IpcCommand {
         pane_id: PaneId,
         value: String,
     },
+    Flow {
+        request: FlowRequest,
+    },
+    HookGate {
+        workspace_id: WorkspaceId,
+        pane_id: PaneId,
+        value: String,
+        wait_ms: u64,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -144,6 +155,13 @@ pub enum IpcResponse {
         alive: bool,
         exit_code: Option<i32>,
     },
+    FlowReply {
+        text: String,
+    },
+    Gate {
+        allow: bool,
+        reason: Option<String>,
+    },
     Ok,
     Error {
         message: String,
@@ -170,7 +188,7 @@ pub struct IpcServer {
 
 impl IpcServer {
     pub async fn start(home: &Path, manager: Arc<Mutex<WorkspaceManager>>) -> Result<Self, String> {
-        Self::start_inner(home, manager, None).await
+        Self::start_inner(home, manager, None, None).await
     }
 
     pub async fn start_with_io(
@@ -178,13 +196,23 @@ impl IpcServer {
         manager: Arc<Mutex<WorkspaceManager>>,
         io: Arc<dyn PaneIo>,
     ) -> Result<Self, String> {
-        Self::start_inner(home, manager, Some(io)).await
+        Self::start_inner(home, manager, Some(io), None).await
+    }
+
+    pub async fn start_with_services(
+        home: &Path,
+        manager: Arc<Mutex<WorkspaceManager>>,
+        io: Option<Arc<dyn PaneIo>>,
+        flow: Option<Arc<dyn FlowApi>>,
+    ) -> Result<Self, String> {
+        Self::start_inner(home, manager, io, flow).await
     }
 
     async fn start_inner(
         home: &Path,
         manager: Arc<Mutex<WorkspaceManager>>,
         io: Option<Arc<dyn PaneIo>>,
+        flow: Option<Arc<dyn FlowApi>>,
     ) -> Result<Self, String> {
         let listener = TcpListener::bind("127.0.0.1:0")
             .await
@@ -214,8 +242,9 @@ impl IpcServer {
                 let mgr = manager.clone();
                 let k = expected_key.clone();
                 let io = io.clone();
+                let flow = flow.clone();
                 tokio::spawn(async move {
-                    let _ = handle_connection(stream, &k, &mgr, io.as_ref()).await;
+                    let _ = handle_connection(stream, &k, &mgr, io.as_ref(), flow.as_ref()).await;
                 });
             }
         });
@@ -247,6 +276,7 @@ async fn handle_connection(
     expected_key: &str,
     manager: &Arc<Mutex<WorkspaceManager>>,
     io: Option<&Arc<dyn PaneIo>>,
+    flow: Option<&Arc<dyn FlowApi>>,
 ) -> Result<(), String> {
     let (read_half, mut write_half) = stream.into_split();
     let mut reader = BufReader::new(read_half);
@@ -259,7 +289,7 @@ async fn handle_connection(
         return Ok(());
     }
     let resp = match serde_json::from_str::<WireRequest>(line.trim()) {
-        Ok(req) if req.key == expected_key => dispatch(manager, io, req.command),
+        Ok(req) if req.key == expected_key => dispatch(manager, io, flow, req.command).await,
         Ok(_) => IpcResponse::Error {
             message: "unauthorized ipc key".to_string(),
         },
@@ -332,12 +362,97 @@ fn validate_run(program: &str, args: &[String], env: &BTreeMap<String, String>) 
     None
 }
 
-fn dispatch(
+/// Runs a flow-api call off the async threads (the gate may block).
+async fn flow_blocking<T: Send + 'static>(
+    flow: &Arc<dyn FlowApi>,
+    f: impl FnOnce(&dyn FlowApi) -> T + Send + 'static,
+) -> Option<T> {
+    let flow = flow.clone();
+    tokio::task::spawn_blocking(move || f(flow.as_ref()))
+        .await
+        .ok()
+}
+
+async fn dispatch(
     manager: &Arc<Mutex<WorkspaceManager>>,
     io: Option<&Arc<dyn PaneIo>>,
+    flow: Option<&Arc<dyn FlowApi>>,
     cmd: IpcCommand,
 ) -> IpcResponse {
     match cmd {
+        IpcCommand::Flow { request } => {
+            let Some(flow) = flow else {
+                return err("flows are not available");
+            };
+            match flow_blocking(flow, move |f| f.request(request)).await {
+                Some(Ok(text)) => IpcResponse::FlowReply { text },
+                Some(Err(message)) => IpcResponse::Error { message },
+                None => err("flow request failed"),
+            }
+        }
+        IpcCommand::FeedPost {
+            workspace_id,
+            pane_id,
+            value,
+        } => {
+            let resp = dispatch_locked(
+                manager,
+                IpcCommand::FeedPost {
+                    workspace_id,
+                    pane_id,
+                    value: value.clone(),
+                },
+            );
+            if let (Some(flow), false, Ok(v)) = (
+                flow,
+                matches!(resp, IpcResponse::Error { .. }),
+                serde_json::from_str::<serde_json::Value>(&value),
+            ) {
+                flow_blocking(flow, move |f| f.feed(workspace_id, pane_id, &v)).await;
+            }
+            resp
+        }
+        IpcCommand::HookGate {
+            workspace_id,
+            pane_id,
+            value,
+            wait_ms,
+        } => {
+            let resp = dispatch_locked(
+                manager,
+                IpcCommand::FeedPost {
+                    workspace_id,
+                    pane_id,
+                    value: value.clone(),
+                },
+            );
+            if let IpcResponse::Error { .. } = resp {
+                return resp;
+            }
+            let (Some(flow), Ok(v)) = (flow, serde_json::from_str::<serde_json::Value>(&value))
+            else {
+                return IpcResponse::Gate {
+                    allow: true,
+                    reason: None,
+                };
+            };
+            let wait = Duration::from_millis(wait_ms.min(120_000));
+            let decision = flow_blocking(flow, move |f| {
+                f.feed(workspace_id, pane_id, &v);
+                f.gate(workspace_id, pane_id, &v, wait)
+            })
+            .await;
+            match decision {
+                Some(GateDecision::Deny(reason)) => IpcResponse::Gate {
+                    allow: false,
+                    reason: Some(reason),
+                },
+                _ => IpcResponse::Gate {
+                    allow: true,
+                    reason: None,
+                },
+            }
+        }
         IpcCommand::PaneSend {
             workspace_id,
             pane_id,
@@ -576,6 +691,7 @@ fn dispatch_locked(manager: &Arc<Mutex<WorkspaceManager>>, cmd: IpcCommand) -> I
             Ok(None) => IpcResponse::Ok,
             Err(message) => IpcResponse::Error { message },
         },
+        IpcCommand::Flow { .. } | IpcCommand::HookGate { .. } => err("flows are not available"),
     }
 }
 
