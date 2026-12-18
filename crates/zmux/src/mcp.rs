@@ -10,7 +10,8 @@ use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt};
 use zmux_mux::mailbox::MailRecipient;
 
 use crate::board_cli::BoardCommand;
-use crate::cli::{run_ipc_command, Command};
+use crate::cli::{resolve_ws, run_ipc_command, Command};
+use zmux_mux::workspace::SplitAxis;
 
 pub const TOOLS: [&str; 8] = [
     "mail_send",
@@ -23,15 +24,69 @@ pub const TOOLS: [&str; 8] = [
     "pane_tail",
 ];
 
+pub const READ_TOOLS: [&str; 2] = ["ws_list", "pane_list"];
+pub const LAYOUT_TOOLS: [&str; 4] = ["ws_new", "pane_split", "pane_focus", "ws_rename"];
+
+/// Tool level chosen at registration; each level includes the ones before it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
+pub enum Tier {
+    #[default]
+    Base,
+    Read,
+    Layout,
+}
+
+impl Tier {
+    pub fn parse(s: &str) -> Result<Tier, String> {
+        match s {
+            "base" => Ok(Tier::Base),
+            "read" => Ok(Tier::Read),
+            "layout" => Ok(Tier::Layout),
+            "launch" | "all" => Err("tier 'launch' is not implemented yet".to_string()),
+            _ => Err(format!("unknown tier '{s}': use base, read or layout")),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct McpOptions {
+    pub tools: Tier,
+}
+
+const MCP_USAGE: &str = "usage: zmux mcp [--tools base|read|layout]";
+
+pub fn parse_flags(args: &[&str]) -> Result<McpOptions, String> {
+    match args {
+        [] => Ok(McpOptions::default()),
+        ["--tools", t] => Ok(McpOptions {
+            tools: Tier::parse(t)?,
+        }),
+        _ => Err(MCP_USAGE.to_string()),
+    }
+}
+
+/// The tier at which a tool first appears; None for an unknown name.
+fn tool_tier(name: &str) -> Option<Tier> {
+    if TOOLS.contains(&name) {
+        Some(Tier::Base)
+    } else if READ_TOOLS.contains(&name) {
+        Some(Tier::Read)
+    } else if LAYOUT_TOOLS.contains(&name) {
+        Some(Tier::Layout)
+    } else {
+        None
+    }
+}
+
 const VERSIONS: [&str; 3] = ["2025-11-25", "2025-06-18", "2025-03-26"];
 const MAX_LINE: usize = 1024 * 1024;
 const MAX_OUT: usize = 32768;
 
-fn tool_table() -> [(&'static str, &'static str, Value); 8] {
+fn tool_table() -> Vec<(&'static str, &'static str, Value)> {
     let s = |d: &str| json!({"type": "string", "description": d});
     let obj =
         |props: Value, req: Value| json!({"type": "object", "properties": props, "required": req});
-    [
+    vec![
         (
             "mail_send",
             "Send a mail to a pane of this workspace, or to all.",
@@ -108,6 +163,46 @@ fn tool_table() -> [(&'static str, &'static str, Value); 8] {
                 }),
                 json!(["pane"]),
             ),
+        ),
+        (
+            "ws_list",
+            "List all workspaces as JSON.",
+            obj(json!({}), json!([])),
+        ),
+        (
+            "pane_list",
+            "List the panes of this workspace as JSON.",
+            obj(json!({}), json!([])),
+        ),
+        (
+            "ws_new",
+            "Create a workspace, optionally on a new git worktree.",
+            obj(
+                json!({
+                    "name": s("workspace name"),
+                    "cwd": s("existing directory to start in"),
+                    "worktree": s("worktree slug")
+                }),
+                json!(["name"]),
+            ),
+        ),
+        (
+            "pane_split",
+            "Split this pane.",
+            obj(json!({"axis": s("right (default) or down")}), json!([])),
+        ),
+        (
+            "pane_focus",
+            "Focus a pane of this workspace.",
+            obj(
+                json!({"pane": {"type": "integer", "description": "pane number"}}),
+                json!(["pane"]),
+            ),
+        ),
+        (
+            "ws_rename",
+            "Rename this workspace.",
+            obj(json!({"name": s("new name")}), json!(["name"])),
         ),
     ]
 }
@@ -232,15 +327,68 @@ fn build(name: &str, a: &Map<String, Value>) -> Result<Command, String> {
             },
             json: false,
         },
+        "ws_list" => Command::Ls { json: true },
+        "ws_new" => {
+            let cwd = opt_str(a, "cwd")?.map(std::path::PathBuf::from);
+            if cwd.as_ref().is_some_and(|p| !p.is_dir()) {
+                return Err("cwd must be an existing directory".to_string());
+            }
+            Command::New {
+                name: req_str(a, "name")?,
+                worktree: opt_str(a, "worktree")?,
+                cwd,
+            }
+        }
+        "pane_split" => Command::Split {
+            axis: match opt_str(a, "axis")?.as_deref() {
+                None | Some("right") => SplitAxis::Horizontal,
+                Some("down") => SplitAxis::Vertical,
+                Some(_) => return Err("axis must be \"right\" or \"down\"".to_string()),
+            },
+        },
+        "pane_focus" => Command::Focus {
+            workspace_id: resolve_ws(None).unwrap_or(0), // identity checked in call_tool
+            pane_id: req_u64(a, "pane")?,
+        },
+        "ws_rename" => Command::Rename {
+            workspace_id: resolve_ws(None).unwrap_or(0), // identity checked in call_tool
+            name: req_str(a, "name")?,
+        },
         _ => return Err(format!("unknown tool: {name}")),
     })
+}
+
+/// Compact JSON of this workspace's panes, from the `ls --json` text.
+fn panes_of(ls_json: &str, ws: Option<&str>) -> Result<String, String> {
+    let ws = ws
+        .and_then(|w| w.parse::<u64>().ok())
+        .ok_or("ZMUX_WORKSPACE is not set")?;
+    let list: Value = serde_json::from_str(ls_json).map_err(|e| e.to_string())?;
+    list.as_array()
+        .and_then(|l| l.iter().find(|w| w["id"].as_u64() == Some(ws)))
+        .map(|w| w["panes"].to_string())
+        .ok_or_else(|| "ZMUX_WORKSPACE not found".to_string())
 }
 
 fn tool_result(text: &str, is_error: bool) -> Value {
     json!({"content": [{"type": "text", "text": text}], "isError": is_error})
 }
 
-async fn call_tool(home: &Path, params: &Value) -> Result<Value, String> {
+/// Names the unset or non-numeric identity variables pane_split needs, if any.
+fn split_identity_error(get: impl Fn(&str) -> Option<String>) -> Option<String> {
+    let bad: Vec<&str> = ["ZMUX_WORKSPACE", "ZMUX_PANE"]
+        .into_iter()
+        .filter(|k| get(k).and_then(|v| v.parse::<u64>().ok()).is_none())
+        .collect();
+    (!bad.is_empty()).then(|| {
+        format!(
+            "pane_split needs ZMUX_WORKSPACE and ZMUX_PANE (unset: {})",
+            bad.join(", ")
+        )
+    })
+}
+
+async fn call_tool(home: &Path, params: &Value, tier: Tier) -> Result<Value, String> {
     let name = params
         .get("name")
         .and_then(Value::as_str)
@@ -251,10 +399,32 @@ async fn call_tool(home: &Path, params: &Value) -> Result<Value, String> {
         Some(Value::Object(m)) => m,
         Some(_) => return Err("arguments must be an object".to_string()),
     };
-    let cmd = build(name, args)?;
-    let res = tokio::time::timeout(TOOL_TIMEOUT, run_ipc_command(home, &cmd))
+    if tool_tier(name).is_none_or(|t| t > tier) {
+        return Err(format!("unknown tool: {name}"));
+    }
+    let pane_list = name == "pane_list";
+    let cmd = if pane_list {
+        Command::Ls { json: true }
+    } else {
+        build(name, args)?
+    };
+    // identity problems are tool errors, not protocol errors
+    if matches!(cmd, Command::Focus { .. } | Command::Rename { .. }) {
+        if let Err(e) = resolve_ws(None) {
+            return Ok(tool_result(&e, true));
+        }
+    }
+    if name == "pane_split" {
+        if let Some(e) = split_identity_error(|k| std::env::var(k).ok()) {
+            return Ok(tool_result(&e, true));
+        }
+    }
+    let mut res = tokio::time::timeout(TOOL_TIMEOUT, run_ipc_command(home, &cmd))
         .await
         .unwrap_or_else(|_| Err("zmux did not answer within 5s".to_string()));
+    if pane_list {
+        res = res.and_then(|t| panes_of(&t, std::env::var("ZMUX_WORKSPACE").ok().as_deref()));
+    }
     Ok(match res {
         Ok(out) => tool_result(cap_bytes(&zmux_feed::redact(&out), MAX_OUT), false),
         Err(e) => tool_result(
@@ -271,6 +441,10 @@ const TOOL_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// One JSON-RPC message in, one response line out; None for notifications.
 pub async fn handle_line(home: &Path, line: &str) -> Option<String> {
+    handle_line_with(home, line, &McpOptions::default()).await
+}
+
+pub async fn handle_line_with(home: &Path, line: &str, opts: &McpOptions) -> Option<String> {
     let Ok(msg) = serde_json::from_str::<Value>(line) else {
         return Some(rpc_err(&Value::Null, -32700, "parse error"));
     };
@@ -304,11 +478,12 @@ pub async fn handle_line(home: &Path, line: &str) -> Option<String> {
         Some("tools/list") => {
             let tools: Vec<Value> = tool_table()
                 .into_iter()
+                .filter(|(n, _, _)| tool_tier(n).is_some_and(|t| t <= opts.tools))
                 .map(|(n, d, s)| json!({"name": n, "description": d, "inputSchema": s}))
                 .collect();
             reply(id, ("result", json!({"tools": tools})))
         }
-        Some("tools/call") => match call_tool(home, params).await {
+        Some("tools/call") => match call_tool(home, params, opts.tools).await {
             Ok(r) => reply(id, ("result", r)),
             Err(m) => rpc_err(id, -32602, &m),
         },
@@ -353,7 +528,7 @@ async fn read_line<R: AsyncBufRead + Unpin>(
     })
 }
 
-pub async fn serve(home: &Path) -> Result<(), String> {
+pub async fn serve(home: &Path, opts: McpOptions) -> Result<(), String> {
     let mut input = tokio::io::BufReader::new(tokio::io::stdin());
     let mut out = tokio::io::stdout();
     while let Some(line) = read_line(&mut input, MAX_LINE)
@@ -364,7 +539,7 @@ pub async fn serve(home: &Path) -> Result<(), String> {
             None => Some(rpc_err(&Value::Null, -32700, "request line too long")),
             Some(bytes) => match String::from_utf8(bytes) {
                 Ok(s) if s.trim().is_empty() => None,
-                Ok(s) => handle_line(home, s.trim_end_matches('\r')).await,
+                Ok(s) => handle_line_with(home, s.trim_end_matches('\r'), &opts).await,
                 Err(_) => Some(rpc_err(&Value::Null, -32700, "parse error")),
             },
         };
@@ -385,7 +560,13 @@ mod tests {
     #[test]
     fn table_matches_tools() {
         let names: Vec<&str> = tool_table().iter().map(|t| t.0).collect();
-        assert_eq!(names, TOOLS);
+        let all: Vec<&str> = TOOLS
+            .iter()
+            .chain(&READ_TOOLS)
+            .chain(&LAYOUT_TOOLS)
+            .copied()
+            .collect();
+        assert_eq!(names, all);
         for (_, _, s) in tool_table() {
             assert_eq!(s["type"], "object");
         }
@@ -399,6 +580,112 @@ mod tests {
         assert!(build("board_list", &m(json!({"topic": "t"}))).is_ok());
         assert!(build("board_set", &m(json!({"key": "t", "text": "x"}))).is_err());
         assert!(build("board_reply", &m(json!({"key": "t", "text": "x"}))).is_err());
+    }
+
+    #[test]
+    fn tier_parse() {
+        assert_eq!(Tier::parse("base"), Ok(Tier::Base));
+        assert_eq!(Tier::parse("read"), Ok(Tier::Read));
+        assert_eq!(Tier::parse("layout"), Ok(Tier::Layout));
+        assert!(Tier::parse("launch")
+            .unwrap_err()
+            .contains("not implemented"));
+        assert!(Tier::parse("all").is_err());
+        assert!(Tier::parse("x")
+            .unwrap_err()
+            .contains("base, read or layout"));
+        assert!(Tier::Base < Tier::Read && Tier::Read < Tier::Layout);
+    }
+
+    #[test]
+    fn flags() {
+        assert_eq!(parse_flags(&[]), Ok(McpOptions::default()));
+        assert_eq!(
+            parse_flags(&["--tools", "layout"]).map(|o| o.tools),
+            Ok(Tier::Layout)
+        );
+        assert_eq!(parse_flags(&["x"]), Err(MCP_USAGE.to_string()));
+        assert!(parse_flags(&["--tools"]).is_err());
+        assert!(parse_flags(&["--tools", "read", "--tools", "read"]).is_err());
+        assert!(parse_flags(&["--tools", "launch"]).is_err());
+    }
+
+    async fn listed(t: Tier) -> Vec<String> {
+        let o = McpOptions { tools: t };
+        let r = handle_line_with(
+            Path::new("."),
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#,
+            &o,
+        )
+        .await
+        .unwrap();
+        let v: Value = serde_json::from_str(&r).unwrap();
+        v["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap().to_string())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn tool_lists_per_tier() {
+        assert_eq!(listed(Tier::Base).await, TOOLS);
+        let read = listed(Tier::Read).await;
+        assert_eq!(read.len(), 10);
+        assert!(read.contains(&"pane_list".to_string()) && !read.contains(&"ws_new".to_string()));
+        assert_eq!(listed(Tier::Layout).await.len(), 14);
+    }
+
+    #[tokio::test]
+    async fn higher_tier_tool_is_unknown() {
+        let r = handle_line(
+            Path::new("."),
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"ws_list"}}"#,
+        )
+        .await
+        .unwrap();
+        assert!(r.contains("-32602") && r.contains("unknown tool"));
+    }
+
+    #[test]
+    fn layout_args() {
+        let m = |v: Value| v.as_object().cloned().unwrap_or_default();
+        assert_eq!(
+            build("pane_split", &m(json!({"axis": "down"}))),
+            Ok(Command::Split {
+                axis: SplitAxis::Vertical
+            })
+        );
+        assert!(build("pane_split", &m(json!({"axis": "up"}))).is_err());
+        assert!(build("ws_new", &m(json!({"name": "a", "cwd": "/no/such/dir/zz"}))).is_err());
+        assert!(build("ws_new", &m(json!({"cwd": "."}))).is_err());
+        assert!(matches!(
+            build("ws_new", &m(json!({"name": "a", "worktree": "s"}))),
+            Ok(Command::New { .. })
+        ));
+    }
+
+    #[test]
+    fn split_needs_identity() {
+        let env = |ws: Option<&'static str>, pane: Option<&'static str>| {
+            move |k: &str| if k == "ZMUX_PANE" { pane } else { ws }.map(String::from)
+        };
+        assert_eq!(split_identity_error(env(Some("1"), Some("2"))), None);
+        let e = split_identity_error(env(None, Some("2"))).unwrap();
+        assert!(e.ends_with("(unset: ZMUX_WORKSPACE)"));
+        let e = split_identity_error(env(Some("x"), None)).unwrap();
+        assert!(e.ends_with("(unset: ZMUX_WORKSPACE, ZMUX_PANE)"));
+    }
+
+    #[test]
+    fn panes_of_picks_caller_workspace() {
+        let ls = r#"[{"id":1,"panes":{"1":{}}},{"id":2,"panes":{"3":{"x":1}}}]"#;
+        assert_eq!(panes_of(ls, Some("2")).unwrap(), r#"{"3":{"x":1}}"#);
+        assert!(panes_of(ls, None).unwrap_err().contains("ZMUX_WORKSPACE"));
+        assert!(panes_of(ls, Some("9"))
+            .unwrap_err()
+            .contains("ZMUX_WORKSPACE"));
     }
 
     #[test]
@@ -455,6 +742,8 @@ mod tests {
         .unwrap();
         assert!(r.contains("-32602"));
         let r = handle_line(h, r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"mail_ack","arguments":{}}}"#).await.unwrap();
+        assert!(r.contains("-32602"));
+        let r = handle_line(h, r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"pane_focus","arguments":{}}}"#).await.unwrap();
         assert!(r.contains("-32602"));
     }
 }
