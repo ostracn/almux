@@ -6,7 +6,7 @@ use zmux_mux::ipc::{IpcClient, IpcCommand, IpcResponse};
 use zmux_mux::mailbox::{MailRecipient, MessageId};
 use zmux_mux::workspace::{PaneId, SplitAxis, WorkspaceId};
 
-const USAGE: &str = "usage: zmux | zmux new [name] [--worktree <slug>] [--cwd <dir>] | zmux split [--right|--down] | zmux ls [--json] | zmux focus <ws> <pane> | zmux close <ws> <pane> | zmux move <ws> <pane> --to <ws> | zmux detach <ws> <pane> [--name <n>] | zmux rename <ws> <name> | zmux notify [--workspace <ws>] [--pane <pane>] [--title <t>] <body> | zmux mail send [--workspace <ws>] [--from|--pane <pane>] --to <pane|all> [--subject <t>] <body> | zmux mail inbox [--workspace <ws>] [--pane <pane>] [--unread] [--json] | zmux mail ack [--workspace <ws>] [--pane <pane>] <id> | zmux barn ls [--workspace <ws>] [--json] | zmux barn rm [--workspace <ws>] <key> | zmux barn clear [--workspace <ws>] | zmux board set [--workspace <ws>] [--pane <pane>] [--pin] <key> <text> | zmux board reply [--workspace <ws>] [--pane <pane>] <key> <text> | zmux board show [--workspace <ws>] [--json] <key> | zmux board ls [--workspace <ws>] [--json] | zmux board rm [--workspace <ws>] <key> | zmux board clear [--workspace <ws>] | zmux board digest [--workspace <ws>] | zmux pane run [--workspace <ws>] [--pane <pane>] [--right|--down] [--keep-open] [--env K=V]... -- <program> [args...] | zmux pane send [--workspace <ws>] [--enter] <pane> <text>... | zmux pane tail [--workspace <ws>] [--lines <n>] [--json] <pane> | zmux diff [path] | zmux hook [--json] | zmux hook --gate --check <command> [--wait <t>] [--json] | zmux hook --mail | zmux hook --digest | zmux skill | zmux shell-init <bash|zsh|fish|powershell>";
+const USAGE: &str = "usage: zmux | zmux new [name] [--worktree <slug>] [--cwd <dir>] | zmux split [--right|--down] | zmux ls [--json] | zmux focus <ws> <pane> | zmux close <ws> <pane> | zmux move <ws> <pane> --to <ws> | zmux detach <ws> <pane> [--name <n>] | zmux rename <ws> <name> | zmux notify [--workspace <ws>] [--pane <pane>] [--title <t>] <body> | zmux mail send [--workspace <ws>] [--from|--pane <pane>] --to <pane|all> [--subject <t>] <body> | zmux mail inbox [--workspace <ws>] [--pane <pane>] [--unread] [--json] | zmux mail ack [--workspace <ws>] [--pane <pane>] <id> | zmux barn ls [--workspace <ws>] [--json] | zmux barn rm [--workspace <ws>] <key> | zmux barn clear [--workspace <ws>] | zmux board set [--workspace <ws>] [--pane <pane>] [--pin] <key> <text> | zmux board reply [--workspace <ws>] [--pane <pane>] <key> <text> | zmux board show [--workspace <ws>] [--json] <key> | zmux board ls [--workspace <ws>] [--json] | zmux board rm [--workspace <ws>] <key> | zmux board clear [--workspace <ws>] | zmux board digest [--workspace <ws>] | zmux pane run [--workspace <ws>] [--pane <pane>] [--right|--down] [--keep-open] [--env K=V]... -- <program> [args...] | zmux pane send [--workspace <ws>] [--enter] <pane> <text>... | zmux pane tail [--workspace <ws>] [--lines <n>] [--json] <pane> | zmux diff [path] | zmux hook [--json] | zmux hook --gate --check <command> [--wait <t>] [--json] | zmux hook --mail | zmux hook --digest | zmux mcp | zmux skill | zmux shell-init <bash|zsh|fish|powershell>";
 
 pub const AGENT_SKILL_MARKDOWN: &str = r#"---
 name: zmux-tools
@@ -39,6 +39,7 @@ Every pane spawned by `zmux` receives `ZMUX_HOME`, `ZMUX_WORKSPACE`, and `ZMUX_P
 - Split active pane: `zmux split --right` or `zmux split --down`
 - Notify user with unread ring: `zmux notify --title Done "Tests passed"`
 - Inspect staged + unstaged git diff: `zmux diff`
+- Or use the zmux MCP tools (`zmux mcp`) if your agent has them registered
 "#;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -141,6 +142,7 @@ pub enum Command {
     },
     HookMail,
     HookDigest,
+    Mcp,
     Board(crate::board_cli::BoardCommand),
     HookGate {
         json: bool,
@@ -256,6 +258,7 @@ pub fn parse_args(args: &[String]) -> Result<Command, String> {
         ["hook", rest @ ..] => Ok(Command::Hook {
             json: rest.contains(&"--json"),
         }),
+        ["mcp"] => Ok(Command::Mcp),
         ["skill"] => Ok(Command::Skill),
         ["shell-init", shell] => {
             crate::shell_init::snippet(shell)?;
@@ -1158,6 +1161,12 @@ mod consistency_tests {
             p(&["hook", "--wait", "2m", "--gate", "--json", "--check", c]),
             g(true, Some(120000))
         );
+    }
+
+    #[test]
+    fn mcp_routing() {
+        assert_eq!(p(&["mcp"]), Ok(Command::Mcp));
+        assert!(p(&["mcp", "x"]).is_err());
     }
 
     #[test]
