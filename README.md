@@ -74,7 +74,7 @@ Press `Ctrl+Space`, then one key. `Esc` or any other key cancels, and the leader
 Needs a recent stable Rust toolchain. There are no prebuilt releases yet.
 
 ```bash
-git clone <this repository> zmux && cd zmux
+git clone https://github.com/sehdv/zmux.git && cd zmux
 cargo run -p zmux --release          # launch the GUI
 cargo install --path crates/zmux     # or install the `zmux` binary
 ```

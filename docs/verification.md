@@ -17,6 +17,18 @@ Method: a small Node script put the pane in bracketed-paste mode (`ESC[?2004h`),
 
 `Ctrl+Shift+V` did not paste in this test. The same injected key events did trigger `Ctrl+Shift+N` (a new workspace), so the test input was reaching the window. The Ctrl+Space then `v` route was also tried but is inconclusive because CapsLock was on. The key mapping and the paste function read correctly in the source, so the cause is not yet known.
 
+## App icon legibility (2026-12-18)
+
+`crates/zmux/assets/zmux.ico` holds six PNG-compressed images (16, 24, 32, 48, 64 and 256 px). The header was parsed directly: the entries are contiguous and the last one ends at the file length (7272 bytes). The strip below draws each image on a dark and a light background.
+
+![The six icon sizes on dark and light backgrounds](assets/icon-sizes.png)
+
+- The Z stays recognisable at every size.
+- At 16 px the orange diagonal is only a couple of pixels thick, so the three strokes start to merge into one blob.
+- On a dark background the icon's dark rounded tile disappears and only the Z remains; on a light background the tile shows.
+
+Not checked: how Windows renders the icon in the taskbar and Alt+Tab at 100 % and 200 % scaling.
+
 ## Not verified
 
 - The paste checks above were made on Windows only; the `sh` branch of the PTY test ran only in CI.
