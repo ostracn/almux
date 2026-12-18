@@ -294,3 +294,35 @@ async fn broadcast_mail_reaches_each_other_pane_once() {
     // the sender never gets its own broadcast
     assert_eq!(run_for(&f, f.p2, ev("UserPromptSubmit")).await.stdout, None);
 }
+
+// Mail cut by the 32 KiB cap must not be marked read: every message is either
+// shown in full to the agent or left unread for the next hook.
+#[tokio::test(flavor = "multi_thread")]
+async fn mail_cut_by_the_cap_stays_unread() {
+    for event in ["UserPromptSubmit", "SessionStart", "Stop", "SubagentStop"] {
+        let f = fx().await;
+        let bodies: Vec<String> = (0..5)
+            .map(|i| format!("BEGIN{i} {} END{i}", "ab ".repeat(4_000)))
+            .collect();
+        for b in &bodies {
+            send(&f, f.p2, MailRecipient::Pane(f.p1), Some("big"), b);
+        }
+        let out = run_for(&f, f.p1, ev(event)).await;
+        let v: Value = serde_json::from_str(out.stdout.as_deref().expect("stdout")).unwrap();
+        let text = if event.ends_with("Stop") {
+            v["reason"].as_str().unwrap().to_string()
+        } else {
+            v["hookSpecificOutput"]["additionalContext"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        };
+        let shown = (0..5).filter(|i| text.contains(&format!("END{i}"))).count();
+        assert_eq!(
+            shown + unread(&f, f.p1),
+            5,
+            "{event}: {shown} shown in full, {} unread; the rest were marked read but lost",
+            unread(&f, f.p1)
+        );
+    }
+}
