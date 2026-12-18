@@ -74,7 +74,7 @@ Press `Ctrl+Space`, then one key. `Esc` or any other key cancels, and the leader
 Needs a recent stable Rust toolchain. There are no prebuilt releases yet.
 
 ```bash
-git clone <this repository> zmux && cd zmux
+git clone https://github.com/sehdv/zmux.git && cd zmux
 cargo run -p zmux --release          # launch the GUI
 cargo install --path crates/zmux     # or install the `zmux` binary
 ```
@@ -127,6 +127,11 @@ The same hook works for other agents through template files in `plugins/zmux-fee
 - **Releases**: prebuilt binaries and package-manager installs.
 
 Non-goals: an embedded browser, multiplayer or remote collaboration, and saving workspaces, mail or the whiteboard to disk.
+
+## Documentation
+
+- [Benchmarks](docs/benchmarks.md): idle CPU and memory, with the script to reproduce them.
+- [Live verification](docs/verification.md): what has been checked in the running app, and what failed.
 
 ## Development
 
