@@ -425,3 +425,47 @@ async fn pane_focus_of_a_missing_pane_is_a_one_line_error() {
     let (err, _) = a.tool("pane_focus", json!({"pane": f.p1})).await;
     assert!(!err);
 }
+
+/// A relative ws_new cwd is checked against the MCP server's own directory, so the
+/// workspace must be created there too, not left relative for the GUI to resolve
+/// against its own directory. Every cwd the mux receives must be absolute.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ws_new_relative_cwd_resolves_against_the_mcp_servers_dir() {
+    let f = fx().await;
+    let base = tempdir().unwrap();
+    std::fs::create_dir(base.path().join("sub")).unwrap();
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_zmux"));
+    cmd.args(["mcp", "--tools", "layout"])
+        .current_dir(base.path())
+        .env("ZMUX_HOME", f.home.path())
+        .env("ZMUX_WORKSPACE", f.ws.to_string())
+        .env("ZMUX_PANE", f.p1.to_string())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .kill_on_drop(true);
+    let mut child = cmd.spawn().unwrap();
+    let stdin = child.stdin.take().unwrap();
+    let out = BufReader::new(child.stdout.take().unwrap()).lines();
+    let mut a = Mcp {
+        _child: child,
+        stdin,
+        out,
+        next: 1,
+    };
+    for (name, rel) in [
+        ("rel-sub", "sub"),
+        ("rel-dot", "."),
+        ("rel-dotdot", "sub/.."),
+    ] {
+        a.ok("ws_new", json!({"name": name, "cwd": rel})).await;
+        let all = a.workspaces().await;
+        let w = all.iter().find(|w| w["name"] == name).expect(name);
+        let got = PathBuf::from(w["cwd"].as_str().unwrap());
+        assert!(got.is_absolute(), "{name}: mux got relative cwd {got:?}");
+        assert_eq!(
+            got.canonicalize().unwrap(),
+            base.path().join(rel).canonicalize().unwrap(),
+            "{name}"
+        );
+    }
+}
