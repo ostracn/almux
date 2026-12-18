@@ -115,7 +115,7 @@ async fn layout_tool_on_base_tier_is_unknown_and_server_survives() {
 
 #[tokio::test]
 async fn unsupported_tiers_exit_nonzero_with_text_on_stderr_only() {
-    for tier in ["launch", "all", "bogus"] {
+    for tier in ["bogus"] {
         let out = Command::new(env!("CARGO_BIN_EXE_zmux"))
             .args(["mcp", "--tools", tier])
             .stdin(Stdio::null())

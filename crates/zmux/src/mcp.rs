@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use serde_json::{json, Map, Value};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt};
-use zmux_mux::ipc::{IpcClient, IpcCommand, IpcResponse};
+use zmux_mux::ipc::{AgentRun, AgentSend, IpcClient, IpcCommand, IpcResponse};
 use zmux_mux::mailbox::MailRecipient;
 
 use crate::board_cli::BoardCommand;
@@ -34,6 +34,8 @@ pub const LAYOUT_TOOLS: [&str; 5] = [
     "pane_close",
 ];
 
+pub const LAUNCH_TOOLS: [&str; 2] = ["pane_run", "pane_send"];
+
 /// Tool level chosen at registration; each level includes the ones before it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
 pub enum Tier {
@@ -41,6 +43,7 @@ pub enum Tier {
     Base,
     Read,
     Layout,
+    Launch,
 }
 
 impl Tier {
@@ -49,17 +52,21 @@ impl Tier {
             "base" => Ok(Tier::Base),
             "read" => Ok(Tier::Read),
             "layout" => Ok(Tier::Layout),
-            "launch" | "all" => Err("tier 'launch' is not implemented yet".to_string()),
-            _ => Err(format!("unknown tier '{s}': use base, read or layout")),
+            "launch" | "all" => Ok(Tier::Launch),
+            _ => Err(format!(
+                "unknown tier '{s}': use base, read, layout, launch or all"
+            )),
         }
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct McpOptions {
     pub tools: Tier,
     pub max_panes: usize,
     pub max_depth: usize,
+    /// Programs pane_run may start; without any, pane_run and pane_send are not offered.
+    pub allow: Vec<AllowEntry>,
 }
 
 impl Default for McpOptions {
@@ -68,12 +75,150 @@ impl Default for McpOptions {
             tools: Tier::default(),
             max_panes: AgentLimits::DEFAULT.max_panes,
             max_depth: AgentLimits::DEFAULT.max_depth,
+            allow: Vec::new(),
         }
     }
 }
 
-const MCP_USAGE: &str =
-    "usage: zmux mcp [--tools base|read|layout] [--max-panes N] [--max-depth N]";
+const MCP_USAGE: &str = "usage: zmux mcp [--tools base|read|layout|launch|all] [--max-panes N] [--max-depth N] [--allow '<program> [fixed args] [{prompt}]']...";
+
+const PROMPT_SLOT: &str = "{prompt}";
+const PROMPT_MAX: usize = 8192;
+const SHOWN_PROMPT: usize = 80;
+const LAUNCH_TIMEOUT: Duration = Duration::from_secs(90);
+
+/// One allowlisted program: fixed words, with at most one whole-word `{prompt}` slot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AllowEntry {
+    pub text: String,
+    pub words: Vec<String>,
+}
+
+impl AllowEntry {
+    pub fn name(&self) -> &str {
+        &self.words[0]
+    }
+    pub fn has_prompt(&self) -> bool {
+        self.words.iter().any(|w| w == PROMPT_SLOT)
+    }
+}
+
+/// Shell-style words: single or double quotes group, no escapes, no expansion.
+/// shortcut: a quote char inside a word needs the other quote kind, upgrade if escapes are asked for.
+pub fn split_words(s: &str) -> Result<Vec<String>, String> {
+    let (mut words, mut cur, mut quote, mut open) = (Vec::new(), String::new(), None, false);
+    for c in s.chars() {
+        match (quote, c) {
+            (Some(q), c) if c == q => quote = None,
+            (Some(_), c) => cur.push(c),
+            (None, '\'' | '"') => (quote, open) = (Some(c), true),
+            (None, c) if c.is_whitespace() => {
+                if open {
+                    words.push(std::mem::take(&mut cur));
+                    open = false;
+                }
+            }
+            (None, c) => (cur.push(c), open = true).0,
+        }
+    }
+    if quote.is_some() {
+        return Err(format!("unterminated quote in allow entry: {s}"));
+    }
+    if open {
+        words.push(cur);
+    }
+    Ok(words)
+}
+
+pub fn parse_entry(s: &str) -> Result<AllowEntry, String> {
+    let words = split_words(s)?;
+    if words
+        .first()
+        .is_none_or(|w| w.is_empty() || w == PROMPT_SLOT)
+    {
+        return Err(format!("allow entry needs a program name first: {s}"));
+    }
+    if words
+        .iter()
+        .any(|w| w != PROMPT_SLOT && w.contains(PROMPT_SLOT))
+    {
+        return Err(format!("{PROMPT_SLOT} must be a whole word: {s}"));
+    }
+    if words.iter().filter(|w| *w == PROMPT_SLOT).count() > 1 {
+        return Err(format!("at most one {PROMPT_SLOT} per allow entry: {s}"));
+    }
+    Ok(AllowEntry {
+        text: s.trim().to_string(),
+        words,
+    })
+}
+
+/// What pane_run sends: the program, its arguments and the text shown to the human.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunPlan {
+    pub program: String,
+    pub args: Vec<String>,
+    pub entry: String,
+    pub command: String,
+}
+
+fn show_words(words: &[String]) -> String {
+    let w = |w: &String| {
+        if w.is_empty() || w.contains(char::is_whitespace) {
+            format!("\"{w}\"")
+        } else {
+            w.clone()
+        }
+    };
+    words.iter().map(w).collect::<Vec<_>>().join(" ")
+}
+
+/// argv for a launch: the entry's words, the prompt as exactly one argument in the slot.
+pub fn plan_run(
+    allow: &[AllowEntry],
+    program: &str,
+    prompt: Option<&str>,
+) -> Result<RunPlan, String> {
+    let Some(e) = allow.iter().find(|e| e.name() == program) else {
+        let names: Vec<&str> = allow.iter().map(AllowEntry::name).collect();
+        return Err(format!(
+            "program not allowed: {program}; allowed: {}",
+            names.join(", ")
+        ));
+    };
+    let prompt = match (e.has_prompt(), prompt) {
+        (true, None) => return Err(format!("{program} needs a prompt")),
+        (false, Some(_)) => return Err(format!("{program} takes no prompt")),
+        (_, p) => p,
+    };
+    if prompt.is_some_and(|p| p.len() > PROMPT_MAX) {
+        return Err(format!("prompt too large (max {PROMPT_MAX} bytes)"));
+    }
+    let prompt = prompt.map(zmux_feed::redact);
+    let fill = |shown: Option<String>| -> Vec<String> {
+        e.words[1..]
+            .iter()
+            .map(|w| match (w == PROMPT_SLOT, &shown) {
+                (true, Some(p)) => p.clone(),
+                _ => w.clone(),
+            })
+            .collect()
+    };
+    let cut = prompt.as_deref().map(|p| {
+        let mut s: String = p.chars().take(SHOWN_PROMPT).collect();
+        if s.len() < p.len() {
+            s.push_str("...");
+        }
+        s
+    });
+    let shown = [vec![program.to_string()], fill(cut)].concat();
+    Ok(RunPlan {
+        program: program.to_string(),
+        args: fill(prompt),
+        entry: e.text.clone(),
+        command: show_words(&shown),
+    })
+}
 
 pub fn parse_flags(args: &[&str]) -> Result<McpOptions, String> {
     let mut o = McpOptions::default();
@@ -81,6 +226,14 @@ pub fn parse_flags(args: &[&str]) -> Result<McpOptions, String> {
     let mut it = args.iter();
     while let Some(flag) = it.next() {
         let v = it.next().ok_or_else(|| MCP_USAGE.to_string())?;
+        if *flag == "--allow" {
+            let e = parse_entry(v)?;
+            if o.allow.iter().any(|x| x.name() == e.name()) {
+                return Err(format!("duplicate allow entry for {}", e.name()));
+            }
+            o.allow.push(e);
+            continue;
+        }
         let seen = match *flag {
             "--tools" => &mut tools,
             "--max-panes" => &mut panes,
@@ -102,6 +255,9 @@ pub fn parse_flags(args: &[&str]) -> Result<McpOptions, String> {
             _ => o.max_depth = n()?,
         }
     }
+    if !o.allow.is_empty() && o.tools < Tier::Launch {
+        return Err("--allow needs --tools launch or all".to_string());
+    }
     Ok(o)
 }
 
@@ -113,6 +269,8 @@ fn tool_tier(name: &str) -> Option<Tier> {
         Some(Tier::Read)
     } else if LAYOUT_TOOLS.contains(&name) {
         Some(Tier::Layout)
+    } else if LAUNCH_TOOLS.contains(&name) {
+        Some(Tier::Launch)
     } else {
         None
     }
@@ -250,6 +408,31 @@ fn tool_table() -> Vec<(&'static str, &'static str, Value)> {
             obj(
                 json!({"pane": {"type": "integer", "description": "pane number"}}),
                 json!(["pane"]),
+            ),
+        ),
+        (
+            "pane_run",
+            "Launch an allowlisted program in a new pane. The human confirms every launch in the zmux GUI (and may deny it); only programs on the allowlist can run, with their fixed arguments.",
+            obj(
+                json!({
+                    "program": s("allowlisted program name"),
+                    "prompt": s("text passed as one argument, only for programs that take a prompt"),
+                    "direction": s("right (default) or down"),
+                    "from_pane": {"type": "integer", "description": "pane to split: this pane (default) or one it launched"}
+                }),
+                json!(["program"]),
+            ),
+        ),
+        (
+            "pane_send",
+            "Type text into a pane this pane launched, as a bracketed paste. Secrets are redacted; the human is notified in the GUI.",
+            obj(
+                json!({
+                    "pane": {"type": "integer", "description": "pane number"},
+                    "text": s("text to type (max 8192 bytes)"),
+                    "enter": {"type": "boolean", "description": "press Enter afterwards"}
+                }),
+                json!(["pane", "text"]),
             ),
         ),
     ]
@@ -535,8 +718,11 @@ async fn call_tool(
         Some(Value::Object(m)) => m,
         Some(_) => return Err("arguments must be an object".to_string()),
     };
-    if tool_tier(name).is_none_or(|t| t > tier) {
+    if !offered(name, tier, opts) {
         return Err(format!("unknown tool: {name}"));
+    }
+    if LAUNCH_TOOLS.contains(&name) {
+        return launch_tool(home, name, args, opts).await;
     }
     if name == "pane_split" || name == "pane_close" {
         return agent_layout(home, name, args, opts).await;
@@ -578,6 +764,118 @@ async fn call_tool(
 
 const TOOL_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// Launch tools need the tier and at least one allowlist entry.
+fn offered(name: &str, tier: Tier, opts: &McpOptions) -> bool {
+    tool_tier(name).is_some_and(|t| t <= tier)
+        && (!LAUNCH_TOOLS.contains(&name) || !opts.allow.is_empty())
+}
+
+fn finish(res: Result<String, String>) -> Value {
+    match res {
+        Ok(out) => tool_result(cap_bytes(&zmux_feed::redact(&out), MAX_OUT), false),
+        Err(e) => tool_result(
+            cap_bytes(
+                zmux_feed::redact(e.lines().next().unwrap_or("error")).as_str(),
+                MAX_OUT,
+            ),
+            true,
+        ),
+    }
+}
+
+async fn ipc_call(home: &Path, cmd: &IpcCommand) -> Result<IpcResponse, String> {
+    tokio::time::timeout(LAUNCH_TIMEOUT, async {
+        match IpcClient::from_home(home)?.send(cmd).await? {
+            IpcResponse::Error { message } => Err(message),
+            r => Ok(r),
+        }
+    })
+    .await
+    .unwrap_or_else(|_| Err("zmux did not answer within 90s".to_string()))
+}
+
+/// pane_run / pane_send: allowlisted launch (confirmed by the human in the GUI) and typing.
+async fn launch_tool(
+    home: &Path,
+    name: &str,
+    a: &Map<String, Value>,
+    opts: &McpOptions,
+) -> Result<Value, String> {
+    let id = |k: &str| std::env::var(k).ok().and_then(|v| v.parse::<u64>().ok());
+    let (Some(ws), Some(me)) = (id("ZMUX_WORKSPACE"), id("ZMUX_PANE")) else {
+        let m = format!("{name} needs ZMUX_WORKSPACE and ZMUX_PANE");
+        return Ok(tool_result(&m, true));
+    };
+    if name == "pane_send" {
+        let (pane, enter) = (req_u64(a, "pane")?, opt_bool(a, "enter")?);
+        let text = zmux_feed::redact(&req_str(a, "text")?);
+        let cmd = IpcCommand::PaneSend {
+            workspace_id: Some(ws),
+            pane_id: pane,
+            text: text.clone(),
+            enter,
+            agent: Some(AgentSend { as_pane: me }),
+        };
+        let mut res = ipc_call(home, &cmd).await;
+        // the PTY of a just-launched pane starts asynchronously
+        for _ in 0..10 {
+            if !res.as_ref().is_err_and(|e| e.contains("no terminal")) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            res = ipc_call(home, &cmd).await;
+        }
+        return Ok(finish(
+            res.map(|_| format!("sent {} bytes to pane {pane}", text.len())),
+        ));
+    }
+    let program = req_str(a, "program")?;
+    let prompt = opt_str(a, "prompt")?;
+    let axis = match opt_str(a, "direction")?.as_deref() {
+        None | Some("right") => SplitAxis::Horizontal,
+        Some("down") => SplitAxis::Vertical,
+        Some(_) => return Err("direction must be \"right\" or \"down\"".to_string()),
+    };
+    let from = match a.get("from_pane") {
+        None | Some(Value::Null) => me,
+        Some(v) => v
+            .as_u64()
+            .ok_or("from_pane must be a non-negative integer")?,
+    };
+    let plan = match plan_run(&opts.allow, &program, prompt.as_deref()) {
+        Ok(p) => p,
+        Err(e) => return Ok(tool_result(&e, true)),
+    };
+    let cmd = IpcCommand::PaneRun {
+        workspace_id: Some(ws),
+        pane_id: Some(from),
+        axis,
+        program: plan.program,
+        args: plan.args,
+        env: Default::default(),
+        keep_open: false,
+        agent: Some(AgentRun {
+            limits: AgentLimits {
+                max_panes: opts.max_panes,
+                max_depth: opts.max_depth,
+            },
+            as_pane: me,
+            entry: plan.entry,
+            command: plan.command,
+        }),
+    };
+    Ok(finish(match ipc_call(home, &cmd).await {
+        Ok(IpcResponse::PaneCreated {
+            workspace_id,
+            pane_id,
+        }) => Ok(format!(
+            "launched {program} in pane {pane_id} (workspace {workspace_id})"
+        )),
+        Ok(other) => Err(format!("unexpected response: {other:?}")),
+        Err(e) => Err(e),
+    }))
+}
+
 /// One JSON-RPC message in, one response line out; None for notifications.
 pub async fn handle_line(home: &Path, line: &str) -> Option<String> {
     handle_line_with(home, line, &McpOptions::default()).await
@@ -617,8 +915,18 @@ pub async fn handle_line_with(home: &Path, line: &str, opts: &McpOptions) -> Opt
         Some("tools/list") => {
             let tools: Vec<Value> = tool_table()
                 .into_iter()
-                .filter(|(n, _, _)| tool_tier(n).is_some_and(|t| t <= opts.tools))
-                .map(|(n, d, s)| json!({"name": n, "description": d, "inputSchema": s}))
+                .filter(|(n, _, _)| offered(n, opts.tools, opts))
+                .map(|(n, d, s)| {
+                    let d = match n {
+                        "pane_run" => {
+                            let names: Vec<&str> =
+                                opts.allow.iter().map(AllowEntry::name).collect();
+                            format!("{d} Allowed programs: {}.", names.join(", "))
+                        }
+                        _ => d.to_string(),
+                    };
+                    json!({"name": n, "description": d, "inputSchema": s})
+                })
                 .collect();
             reply(id, ("result", json!({"tools": tools})))
         }
@@ -703,6 +1011,7 @@ mod tests {
             .iter()
             .chain(&READ_TOOLS)
             .chain(&LAYOUT_TOOLS)
+            .chain(&LAUNCH_TOOLS)
             .copied()
             .collect();
         assert_eq!(names, all);
@@ -727,14 +1036,12 @@ mod tests {
         assert_eq!(Tier::parse("base"), Ok(Tier::Base));
         assert_eq!(Tier::parse("read"), Ok(Tier::Read));
         assert_eq!(Tier::parse("layout"), Ok(Tier::Layout));
-        assert!(Tier::parse("launch")
-            .unwrap_err()
-            .contains("not implemented"));
-        assert!(Tier::parse("all").is_err());
-        assert!(Tier::parse("x")
-            .unwrap_err()
-            .contains("base, read or layout"));
-        assert!(Tier::Base < Tier::Read && Tier::Read < Tier::Layout);
+        assert_eq!(Tier::parse("launch"), Ok(Tier::Launch));
+        assert_eq!(Tier::parse("all"), Ok(Tier::Launch));
+        assert!(Tier::parse("x").unwrap_err().contains("launch or all"));
+        assert!(
+            Tier::Base < Tier::Read && Tier::Read < Tier::Layout && Tier::Layout < Tier::Launch
+        );
     }
 
     #[test]
@@ -747,7 +1054,10 @@ mod tests {
         assert_eq!(parse_flags(&["x"]), Err(MCP_USAGE.to_string()));
         assert!(parse_flags(&["--tools"]).is_err());
         assert!(parse_flags(&["--tools", "read", "--tools", "read"]).is_err());
-        assert!(parse_flags(&["--tools", "launch"]).is_err());
+        assert_eq!(
+            parse_flags(&["--tools", "all"]).map(|o| o.tools),
+            Ok(Tier::Launch)
+        );
     }
 
     #[test]

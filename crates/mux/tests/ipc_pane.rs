@@ -79,6 +79,7 @@ fn run_cmd(ws: WorkspaceId, axis: SplitAxis, program: &str) -> IpcCommand {
         args: vec![],
         env: BTreeMap::new(),
         keep_open: false,
+        agent: None,
     }
 }
 
@@ -105,6 +106,7 @@ async fn pane_run_splits_and_records_launch() {
             args: vec!["--model".into(), "x".into()],
             env: env.clone(),
             keep_open: true,
+            agent: None,
         })
         .await
         .unwrap();
@@ -158,6 +160,7 @@ async fn pane_run_respects_the_vertical_cap() {
                 args: vec![],
                 env: BTreeMap::new(),
                 keep_open: false,
+                agent: None,
             })
             .await
             .unwrap();
@@ -180,6 +183,7 @@ async fn pane_send_reaches_the_io() {
         pane_id: pane,
         text,
         enter: true,
+        agent: None,
     };
     let resp = r.client.send(&send(r.p1, "hi".into())).await.unwrap();
     assert!(matches!(resp, IpcResponse::Ok));
@@ -242,6 +246,7 @@ async fn pane_commands_without_io_say_unavailable() {
         pane_id: r.p1,
         text: "hi".into(),
         enter: false,
+        agent: None,
     };
     let tail = IpcCommand::PaneTail {
         workspace_id: Some(r.ws),
@@ -264,6 +269,7 @@ async fn pane_commands_need_the_key() {
             pane_id: r.p1,
             text: "hi".into(),
             enter: true,
+            agent: None,
         })
         .await
         .unwrap_err();
