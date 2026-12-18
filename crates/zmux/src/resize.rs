@@ -3,7 +3,8 @@ use zmux_mux::workspace::{SplitAxis, SplitNode};
 
 pub const GAP_PX: f32 = 3.0;
 const MIN_W_PX: f32 = 380.0;
-const MIN_H_PX: f32 = 220.0;
+// Height floor: the canvas never scrolls vertically, so panes shrink to this, then clip.
+pub const MIN_H_PX: f32 = 100.0;
 
 /// Smallest extent of `node` along `axis`: a leaf needs the pane minimum; a split on the same
 /// axis needs both children plus the gap; a split on the other axis needs its larger child.
@@ -93,6 +94,11 @@ mod tests {
     }
 
     #[test]
+    fn height_floor_is_small() {
+        assert!((64.0..=120.0).contains(&MIN_H_PX));
+    }
+
+    #[test]
     fn vertical_minimums_are_shorter() {
         let lo = ratio_from_pointer(0.0, 0.0, 900.0 + GAP_PX, 220.0, 220.0);
         assert!((lo - 220.0 / 900.0).abs() < 1e-4, "{lo}");
@@ -126,7 +132,7 @@ mod tests {
         assert_eq!(min_extent(&same, h), 380.0 * 2.0 + GAP_PX);
         let cross = split(v, Leaf(1), Leaf(2));
         assert_eq!(min_extent(&cross, h), 380.0);
-        assert_eq!(min_extent(&cross, v), 220.0 * 2.0 + GAP_PX);
+        assert_eq!(min_extent(&cross, v), MIN_H_PX * 2.0 + GAP_PX);
         let deep = split(h, same, Leaf(3));
         assert_eq!(min_extent(&deep, h), 380.0 * 3.0 + GAP_PX * 2.0);
     }

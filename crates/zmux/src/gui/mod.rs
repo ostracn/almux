@@ -1078,7 +1078,7 @@ impl ZmuxView {
                     .flex()
                     .flex_col()
                     .min_w(px(380.))
-                    .min_h(px(220.))
+                    .min_h(px(crate::resize::MIN_H_PX))
                     .bg(t.bg_pane())
                     .border_1()
                     .border_color(border_color)
@@ -1260,7 +1260,8 @@ impl Render for ZmuxView {
                         .flex_1()
                         .min_h(px(0.))
                         .scrollbar_width(px(0.))
-                        .overflow_scroll()
+                        .overflow_x_scroll()
+                        .overflow_y_hidden()
                         .flex()
                         .child(canvas),
                 )

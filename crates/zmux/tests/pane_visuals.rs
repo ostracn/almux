@@ -71,3 +71,25 @@ fn mouse_move_uses_the_hover_rule() {
 fn divider_exposes_drag_state() {
     assert!(read("src/gui/resize.rs").contains("fn is_dragging"));
 }
+
+#[test]
+fn canvas_scrolls_horizontally_only() {
+    let src = read("src/gui/mod.rs");
+    let body = between(&src, ".id(\"canvas-scroll\")", ".child(canvas)");
+    assert!(
+        body.contains(".overflow_x_scroll()"),
+        "canvas must scroll horizontally"
+    );
+    assert!(
+        !body.contains(".overflow_scroll()"),
+        "canvas must not scroll vertically"
+    );
+}
+
+#[test]
+fn pane_card_has_no_tall_minimum() {
+    assert!(
+        !read("src/gui/mod.rs").contains("min_h(px(220.))"),
+        "pane card must not force a tall minimum"
+    );
+}
