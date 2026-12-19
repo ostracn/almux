@@ -79,6 +79,11 @@ pub enum IpcCommand {
         #[serde(default)]
         agent: Option<AgentSend>,
     },
+    PaneWake {
+        workspace_id: Option<WorkspaceId>,
+        pane_id: PaneId,
+        on: bool,
+    },
     PaneTail {
         workspace_id: Option<WorkspaceId>,
         pane_id: PaneId,
@@ -460,6 +465,11 @@ fn fix_workspace(manager: &Arc<Mutex<WorkspaceManager>>, mut cmd: IpcCommand) ->
             ..
         }
         | IpcCommand::PaneSend {
+            workspace_id: Some(w),
+            pane_id: p,
+            ..
+        }
+        | IpcCommand::PaneWake {
             workspace_id: Some(w),
             pane_id: p,
             ..
@@ -851,6 +861,19 @@ fn dispatch_locked(manager: &Arc<Mutex<WorkspaceManager>>, cmd: IpcCommand) -> I
                     workspace_id: ws_id,
                     pane_id: new_pane,
                 },
+                Err(message) => IpcResponse::Error { message },
+            }
+        }
+        IpcCommand::PaneWake {
+            workspace_id,
+            pane_id,
+            on,
+        } => {
+            let Some(ws) = workspace_id.or_else(|| mgr.active_workspace_id()) else {
+                return err("no active workspace");
+            };
+            match mgr.set_pane_wake(ws, pane_id, on) {
+                Ok(()) => IpcResponse::Ok,
                 Err(message) => IpcResponse::Error { message },
             }
         }

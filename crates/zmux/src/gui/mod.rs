@@ -2,6 +2,7 @@ mod approval;
 pub mod cwd;
 pub mod feed_view;
 mod mail_view;
+mod mail_wake;
 mod menu;
 mod mouse;
 use mouse::wire_pane_mouse;
@@ -379,6 +380,7 @@ impl ZmuxView {
         if !cwd_reports.is_empty() {
             cwd::apply_reports(&mut mgr, cwd_reports);
         }
+        mail_wake::fire(&mut mgr, &ptys, &self.last_activity, Instant::now());
         if self.last_rss_refresh.elapsed() >= Duration::from_secs(2) {
             self.last_rss_refresh = Instant::now();
             if let Some(bytes) = process_rss_bytes() {
