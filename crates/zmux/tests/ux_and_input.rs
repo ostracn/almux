@@ -138,15 +138,42 @@ fn terminal_input_maps_printable_special_ctrl_and_app_shortcuts() {
         InputAction::Ignore
     );
     assert_eq!(
-        map_keystroke("v", None, true, true, false),
+        map_keystroke("y", None, true, true, false),
         InputAction::Shortcut(AppShortcut::PasteClipboard)
     );
 }
 
 #[test]
-fn leader_moved_chords_are_ignored_and_plain_ctrl_keys_still_reach_pty() {
+fn ctrl_shift_y_pastes_and_ctrl_shift_v_does_not() {
+    let paste = InputAction::Shortcut(AppShortcut::PasteClipboard);
+    assert_eq!(map_keystroke("y", None, true, true, false), paste);
+    assert_eq!(map_keystroke("Y", None, true, true, false), paste);
     assert_eq!(
         map_keystroke("v", None, true, true, false),
+        map_keystroke("q", None, true, true, false)
+    );
+}
+
+#[test]
+fn shift_insert_pastes_and_other_insert_chords_are_unchanged() {
+    let paste = InputAction::Shortcut(AppShortcut::PasteClipboard);
+    assert_eq!(map_keystroke("insert", None, false, true, false), paste);
+    assert_eq!(map_keystroke("Insert", None, false, true, false), paste);
+    assert_eq!(map_keystroke("y", None, true, true, false), paste);
+    for (c, s, a) in [
+        (false, false, false),
+        (true, false, false),
+        (false, true, true),
+        (true, true, false),
+    ] {
+        assert_ne!(map_keystroke("insert", None, c, s, a), paste, "{c}{s}{a}");
+    }
+}
+
+#[test]
+fn leader_moved_chords_are_ignored_and_plain_ctrl_keys_still_reach_pty() {
+    assert_eq!(
+        map_keystroke("y", None, true, true, false),
         InputAction::Shortcut(AppShortcut::PasteClipboard)
     );
     for (k, b) in [("h", 0x08u8), ("i", 0x09), ("l", 0x0c), ("m", 0x0d)] {

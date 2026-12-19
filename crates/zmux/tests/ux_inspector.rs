@@ -265,7 +265,7 @@ fn map_keystroke_handles_shifted_c0_control_punctuation() {
         InputAction::Shortcut(AppShortcut::ToggleFrost)
     );
     assert_eq!(
-        map_keystroke("v", None, true, true, false),
+        map_keystroke("y", None, true, true, false),
         InputAction::Shortcut(AppShortcut::PasteClipboard)
     );
 }

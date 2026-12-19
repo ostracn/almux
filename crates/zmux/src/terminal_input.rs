@@ -51,9 +51,13 @@ pub fn map_keystroke(
             "z" => return InputAction::Shortcut(AppShortcut::ToggleZen),
             "t" => return InputAction::Shortcut(AppShortcut::ToggleFrost),
             "c" => return InputAction::Shortcut(AppShortcut::CopyBuffer),
-            "v" => return InputAction::Shortcut(AppShortcut::PasteClipboard),
+            "y" => return InputAction::Shortcut(AppShortcut::PasteClipboard),
             _ => {}
         }
+    }
+
+    if shift && !control && !alt && lower == "insert" {
+        return InputAction::Shortcut(AppShortcut::PasteClipboard);
     }
 
     // AltGr printable glyphs (Windows / international keyboards set control=true, alt=true).

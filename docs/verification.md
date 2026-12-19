@@ -15,7 +15,14 @@ Method: a small Node script put the pane in bracketed-paste mode (`ESC[?2004h`),
 
 ### Known failure
 
-`Ctrl+Shift+V` did not paste in this test. The same injected key events did trigger `Ctrl+Shift+N` (a new workspace), so the test input was reaching the window. The Ctrl+Space then `v` route was also tried but is inconclusive because CapsLock was on. The key mapping and the paste function read correctly in the source, so the cause is not yet known.
+`Ctrl+Shift+V` did not paste in this test. The same injected key events did trigger `Ctrl+Shift+N` (a new workspace), so the test input was reaching the window. The Ctrl+Space then `v` route was also tried but is inconclusive because CapsLock was on. The key mapping and the paste function read correctly in the source.
+
+### Cause of the failure, and the fix (2026-12-19, `main` at `27f35b8`)
+
+Not a zmux bug on this machine. A throwaway build that appended every key event reaching `handle_key_down` to a file recorded `Ctrl+Shift+N`, `Ctrl+Shift+D`, `Ctrl+V` and `Shift+Insert`, and recorded **nothing** for `Ctrl+Shift+V` in five attempts with three injection methods (the repo's `ui-input.ps1`, `SendInput` scancodes, `keybd_event`). PowerToys Advanced Paste was running, and its settings bind `advanced-paste-ui-hotkey` to `Ctrl+Shift+V` (virtual key 86). A system-wide hotkey takes the key before the window sees it. Other paste routes work: the right-click menu, middle click, and `Ctrl+Space` then `v`. `Shift+Insert` arrived as `key="insert" shift=true` and was ignored until it was mapped to paste. Not tested: running with PowerToys Advanced Paste's hotkey disabled, so the attribution is from the settings file and the missing key event, not from a with-and-without run.
+
+Fix: paste is now `Ctrl+Shift+Y` (a free letter, so no other tool owns it), and `Shift+Insert` also pastes. `Ctrl+Shift+V` is no longer mapped by zmux. Live check of the new chord in the running GUI: not yet done.
+
 
 ## App icon legibility (2026-12-18)
 
