@@ -156,6 +156,52 @@ Neither grows with the amount of output. After 242 MB (zmux) and 1.65 GB (Window
 - WezTerm, Alacritty, kitty and the stable Windows Terminal were not compared. They are not installed here, and installing software on your machine was not part of the task.
 - Latency used 100 samples per case and the throughput and CPU figures are single 30 s windows, so small differences between rows are within noise.
 
+## Re-measurement with the mail wake (2026-12-19)
+
+Same protocol as above (release builds, three idle `cmd.exe` panes, empty `ZMUX_HOME`, 8 s settle, 30 s `idle-cost.ps1` sample, three runs per row, nominal 2400 MHz), same machine, no cargo or rustc running during any sample. Two binaries, kept apart by hash: **main** at `86af474` (after the MCP tiers, before the wake) and **wake** at `a1ea684` (main plus the opt-in mail wake, PR 44). The wake rows have wake on in every pane and mail already sent, so nudges had fired.
+
+### Idle CPU and memory
+
+| Build | Window | Run 1 | Run 2 | Run 3 | Private MB | Working set MB |
+|---|---|---|---|---|---|---|
+| main | visible | 1.62 % | 1.54 % | 1.57 % | 63.9 | 76.6 |
+| main | minimised | 2.42 % | 2.39 % | 2.39 % | 63.9 | 76.7 |
+| wake | visible | 1.59 % | 1.60 % | 1.60 % | 65.0 | 78.1 |
+| wake | minimised | 2.46 % | 2.47 % | 2.47 % | 64.5 | 77.5 |
+
+Both builds are still **above the 1 % goal**, and minimising raises idle CPU by about 0.8 % on both. The wake adds about 0.0 to 0.1 % CPU and about 1 MB, which is inside run-to-run noise. It adds no timer: it reuses the existing 2 s tick and the mail revision bump.
+
+### Six panes, each running `zmux mcp`
+
+Whole process tree, 10 s settle, two 60 s runs, compared with six idle shells above (about 98 MB, 1.68 %).
+
+| Build | CPU run 1 | CPU run 2 | Private MB | Processes |
+|---|---|---|---|---|
+| main | 1.63 % | 1.61 % | 114.2 | 20 |
+| wake | 1.63 % | 1.64 % | 114.0 | 20 |
+
+Only the GUI process uses CPU (1.71 to 1.75 % in a 20 s per-process sample). The six `zmux mcp` processes, the console helpers and the shells read 0.00 %, so the MCP server does not poll. Each MCP process costs about 2.4 MB private, which accounts for the 16 MB over the idle-shell figure.
+
+### Five-minute soak (wake build, six panes, wake on)
+
+498 loop iterations of mail send, `board set`, `board reply`, `hook --mail`, plus a 2000-line output burst every 10 s. Private memory: 65.0 MB at 0 s, 69.5 at 30 s, 70.6 at 120 s, 72.7 at 270 s, 72.0 at 300 s. Handles (543 to 537) and threads (38 to 35) stayed flat; the mailbox cap held (35 messages on the busiest pane after 498 sends); nudges did not pile up. The memory slope is about +0.4 to +0.6 MB/min, small but positive. Five minutes cannot tell scrollback filling from a leak, so this is **inconclusive**; a 30 to 60 minute soak is needed.
+
+### Typing latency (wake build)
+
+| Panes (1 typing, rest flooding) | Median | p95 | Max | Earlier median |
+|---|---|---|---|---|
+| 1 | 2.7 ms | 5.7 ms | 32.3 ms | 2.8 ms |
+| 4 (3 flooding) | 5.1 ms | 8.0 ms | 37.3 ms | 7.7 ms |
+
+### Checks of known problems
+
+- **`Ctrl+Shift+V` still does not paste** on either build, with CapsLock off and the pane clicked first. The right-click menu Paste works on both. This is the failure already listed in `verification.md`; the cause is not known.
+- **bash `zmux shell-init bash`** in Git Bash: the pane's live cwd followed `cd` (to `C:/Users`, then `C:/Windows`) on both builds. zsh and fish were not tested; they are not installed.
+
+### Limits
+
+Windows only, one machine, synthetic load. No real agent CLIs were run (they spend account quota). The soak was five minutes. The mail-wake idle signal is output silence, so a silent long-running command looks idle.
+
 ## Not measured
 
 See "Limits of the comparison" above. Beyond that, idle CPU for zmux alone was only measured on Windows.
