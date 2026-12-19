@@ -92,7 +92,7 @@ const SHORTCUT_KEYS: &[(&str, AppShortcut)] = &[
     ("z", AppShortcut::ToggleZen),
     ("t", AppShortcut::ToggleFrost),
     ("c", AppShortcut::CopyBuffer),
-    ("v", AppShortcut::PasteClipboard),
+    ("y", AppShortcut::PasteClipboard),
 ];
 
 fn gen_utf8_string(rng: &mut Rng, max_chars: usize) -> String {

@@ -52,10 +52,10 @@ Pasting wraps the text in `ESC[200~ … ESC[201~` only in panes whose program tu
 | `Ctrl+Shift+T` | Toggle frosted/transparent glass mode |
 | `Shift+PageUp` / `PageDown` | Scroll active terminal history |
 | `Ctrl+Shift+C` | Copy the selection, or the whole buffer when nothing is selected |
-| `Ctrl+Shift+V` | Paste clipboard into active terminal |
+| `Ctrl+Shift+Y` | Paste clipboard into active terminal |
 | `Shift+Insert` | Paste clipboard into active terminal |
 
-If another program already owns `Ctrl+Shift+V` (for example PowerToys Advanced Paste), use `Shift+Insert`, the right-click menu, or `Ctrl+Space` then `v`.
+`Ctrl+Shift+V` is not used for paste because terminals send it to other tools and Windows utilities such as PowerToys Advanced Paste take it system-wide. Paste with `Ctrl+Shift+Y`, `Shift+Insert`, the right-click menu, or `Ctrl+Space` then `v`.
 
 ### Leader (Ctrl+Space, then a key)
 
@@ -70,7 +70,6 @@ Press `Ctrl+Space`, then one key. `Esc` or any other key cancels, and the leader
 
 ## Known issues
 
-- On Windows, `Ctrl+Shift+V` did not paste in a manual test of the running app, while the right-click menu and middle-click paste both worked. Use those until it is fixed.
 
 ## Install and run
 

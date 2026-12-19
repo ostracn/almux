@@ -15,7 +15,7 @@ pub const CHORDS: [(AppShortcut, char); 12] = [
     (AppShortcut::ToggleZen, 'Z'),
     (AppShortcut::ToggleFrost, 'T'),
     (AppShortcut::CopyBuffer, 'C'),
-    (AppShortcut::PasteClipboard, 'V'),
+    (AppShortcut::PasteClipboard, 'Y'),
 ];
 
 /// Actions reached by pressing Ctrl+Space, then one plain letter.
