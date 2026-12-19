@@ -157,6 +157,7 @@ async fn stale_workspace_id_still_reaches_a_moved_pane() {
         pane_id: r.p2,
         text: "hi".into(),
         enter: true,
+        agent: None,
     };
     assert!(matches!(
         r.client.send(&send).await.unwrap(),

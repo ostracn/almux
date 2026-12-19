@@ -1,3 +1,4 @@
+mod approval;
 pub mod cwd;
 pub mod feed_view;
 mod mail_view;
@@ -22,6 +23,7 @@ use gpui::{
     IntoElement, KeyDownEvent, MouseButton, Render, Rgba, TitlebarOptions, Window, WindowBounds,
     WindowOptions,
 };
+use zmux_mux::approval::Approvals;
 use zmux_mux::git::{allocate_worktree, inspect_git};
 use zmux_mux::ipc::IpcServer;
 use zmux_mux::osc::OscEvent;
@@ -84,6 +86,8 @@ pub(super) struct ZmuxView {
     git_cwd: Option<(WorkspaceId, PathBuf)>,
     last_pty_gens: BTreeMap<PaneId, u64>,
     last_pty_sizes: BTreeMap<PaneId, (u16, u16)>,
+    approvals: Arc<Approvals>,
+    approval_seen: Option<(u64, Instant)>,
     _ipc: Option<IpcServer>,
     _runtime: Arc<tokio::runtime::Runtime>,
 }
@@ -132,11 +136,15 @@ impl ZmuxView {
             ptys: Arc::clone(&ptys),
             failures: Arc::clone(&spawn_failures),
         });
+        let approvals = Approvals::new();
+        let approval_wake = wake.clone();
+        approvals.set_notify(Arc::new(move || approval_wake.notify()));
         let ipc = runtime
-            .block_on(IpcServer::start_with_services(
+            .block_on(IpcServer::start_with_approvals(
                 &home,
                 Arc::clone(&manager),
                 Some(io),
+                Some(Arc::clone(&approvals)),
             ))
             .ok();
 
@@ -154,7 +162,7 @@ impl ZmuxView {
                 .await;
             let keep_going = view
                 .update(cx, |this, cx| {
-                    if this.poll_dirty_events() {
+                    if this.poll_dirty_events() | this.approval_changed() {
                         cx.notify();
                     }
                 })
@@ -220,6 +228,8 @@ impl ZmuxView {
             git_cwd: None,
             last_pty_gens: BTreeMap::new(),
             last_pty_sizes: BTreeMap::new(),
+            approvals,
+            approval_seen: None,
             _ipc: ipc,
             _runtime: runtime,
         }
@@ -842,6 +852,9 @@ impl ZmuxView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.approval_key(event, window, cx) {
+            return; // a pending agent launch captures every key
+        }
         let armed = leader_live(self.leader_armed, Instant::now());
         if !armed {
             self.leader_armed = None; // a stale arm must never swallow a key
@@ -1375,6 +1388,9 @@ impl Render for ZmuxView {
         }
         if let Some(menu) = self.render_context_menu(cx) {
             root = root.child(menu);
+        }
+        if let Some(overlay) = self.render_approval_overlay() {
+            root = root.child(overlay);
         }
 
         root
