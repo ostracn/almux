@@ -53,6 +53,9 @@ Pasting wraps the text in `ESC[200~ … ESC[201~` only in panes whose program tu
 | `Shift+PageUp` / `PageDown` | Scroll active terminal history |
 | `Ctrl+Shift+C` | Copy the selection, or the whole buffer when nothing is selected |
 | `Ctrl+Shift+V` | Paste clipboard into active terminal |
+| `Shift+Insert` | Paste clipboard into active terminal |
+
+If another program already owns `Ctrl+Shift+V` (for example PowerToys Advanced Paste), use `Shift+Insert`, the right-click menu, or `Ctrl+Space` then `v`.
 
 ### Leader (Ctrl+Space, then a key)
 

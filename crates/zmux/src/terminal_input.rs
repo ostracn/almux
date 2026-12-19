@@ -56,6 +56,10 @@ pub fn map_keystroke(
         }
     }
 
+    if shift && !control && !alt && lower == "insert" {
+        return InputAction::Shortcut(AppShortcut::PasteClipboard);
+    }
+
     // AltGr printable glyphs (Windows / international keyboards set control=true, alt=true).
     if control && alt {
         if let Some(ch) = key_char {
